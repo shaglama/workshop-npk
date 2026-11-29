@@ -18,17 +18,16 @@ States: `next` (first unblocked line for that worker) · `ready` (can start when
 
 ### Neon (Google)
 
-1. `ready` — **references budget charging fix** (src/references/): `refmap_lookup` charges each successful hit's stored size against the map's budget and reports not found when a hit would exceed it, exactly as cmark's `cmark_reference_lookup` does; the budget itself is set through the pending Part 6 addition `refmap_set_budget` (manager's next contract PR — code against it and flag it in your notes). Extend the writer harness to show charging, exhaustion, and that definitions themselves are never charged.
+1. `ready` — **references budget fix** (src/references/): two pieces. (a) Add `refmap_set_budget(m: RefMap*, max_total: int64) never fails` to cm_refs, per the Part 6 amendment (manager's contract PR opened 2026-11-29; the amended text syncs to this branch when it merges — if it has not landed when you start, code against the signature exactly as written here and flag it in your notes). (b) `refmap_lookup` charges each successful hit's stored size (stored destination bytes + stored title bytes, cmark's ref->size) against the budget and reports not found, charging nothing, when a hit's size exceeds the budget remaining — exactly as cmark's `cmark_reference_lookup` does. Extend the writer harness to show charging, exhaustion, and that definitions themselves are never charged. This line unblocks Astra's blocks part.
 2. `blocked: line 1` — **html part** (src/html/). Brief: `briefs/html.md` (posted 2026-11-29). Starts when the budget-charging fix lands.
 
 ### Sol (OpenAI)
 
-1. `next` — **node surgery bool fix** (src/node/): implement the amended Part 5 signatures — the five surgery calls (`node_append_child`, `node_prepend_child`, `node_insert_before`, `node_insert_after`, `node_replace`) return `bool` — and extend the writer checks to assert that refused calls return false and change nothing. Ruling in `reviews/node.md`. The amendment text is on `main` (PR #5, merged 2026-11-29) and synced to this branch.
-2. `blocked: surgery fix` — nothing further queued for Sol until the surgery fix lands; the manager will post the next line then.
+1. `blocked: manager` — **node surgery bool fix: DONE, manager review sound** (`reviews/node-surgery-fix.md`, 2026-11-29: writer checks PASS at both levels on the manager's re-run; a self-insertion mutant is caught). Nothing further queued for Sol right now; his next lines are the part reviews of inlines and blocks, which post when those parts land.
 
 ### Astra (OpenAI)
 
-1. `next` — **blocks part** (src/blocks/). Brief: `briefs/blocks.md` (posted 2026-11-29). Note the scan seam from `reviews/scan.md`: scanners return match lengths, not cmark's classification codes — derive heading level / block type from the matched text. The brief also answers the reference-expansion budget question (below) and codes against one pending contract addition, `refmap_set_budget` — flag it in your notes, do not edit the contract.
+1. `blocked: refmap_set_budget` — **blocks part** (src/blocks/). Brief: `briefs/blocks.md` (posted 2026-11-29). Astra's 2026-11-29 session correctly reported this line blocked: `parser_finish` must call `refmap_set_budget`, which does not exist in `cm_refs` yet (her probe: RESOLVE-007). The chain that unblocks it: the manager's contract PR adding the function to Part 6 (opened 2026-11-29), then Neon's line 1 implementing it in cm_refs alongside the lookup charging. Her second probe (node_append_child returning NIL) is stale — Sol's surgery fix has landed and is reviewed sound. Note the scan seam from `reviews/scan.md`: scanners return match lengths, not cmark's classification codes — derive heading level / block type from the matched text.
 2. `ready` — **buffer seam additions** (tests/seams/buffer/): two small cases from `reviews/seams-buffer.md` — clear on a fresh empty buffer, and detach right after clear. Everything else in the suite stands as reviewed.
 
 ### Carbon (Google)
