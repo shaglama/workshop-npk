@@ -259,7 +259,9 @@ node_insert_after(doc: Document*, sibling: NodeRef, n: NodeRef) -> bool never fa
 node_unlink(doc: Document*, n: NodeRef) never fails
 node_replace(doc: Document*, target: NodeRef, replacement: NodeRef) -> bool never fails  // replacement takes target's place; target is unlinked
 consolidate_text_nodes(doc: Document*, root: NodeRef) never fails  // merge adjacent Text siblings, as cmark_consolidate_text_nodes does
-doc_ref_lookup(doc: Document, base: string, label: Chunk) -> Result<RefHit>   // see cm_refs for RefHit
+doc_ref_lookup(doc: Document*, base: string, label: Chunk) -> Result<RefHit>   // see cm_refs for RefHit
+    // the document is taken mutably because a lookup charges the document's
+    // RefMap (Part 6); the charge touches neither the tree nor any node
 ```
 
 A surgery call returns true when it performed the surgery and false when it refused, having changed nothing. A call refuses when: either ref is invalid (`NO_NODE`, or outside the store); parent == child; the child is an ancestor of the parent (the move would make a cycle); the child is a `DocumentNode`; containment by kind fails cmark's table; or, for `node_insert_before` / `node_insert_after` / `node_replace`, the sibling or target has no parent (the root, or any unattached node). Insertion also refuses when the node being inserted is the sibling or target itself (`n` == `sibling`; `replacement` == `target`): cmark does not check this and corrupts its tree on it — the unlinked node ends up linked to itself — so the port refuses, a deliberate departure from cmark recorded like the label cap in Part 6. `node_unlink` is the exception: it returns nothing, because its postcondition — the node is detached — holds whether or not the node had anything to detach from.
@@ -298,9 +300,23 @@ refmap_add(m: RefMap*, base: string, label: Chunk, raw_url_base: string, url: Ch
     // clean_title before storing — cmark's cmark_reference_create does the same
     // cleaning at store time. The first definition of a label wins; a later one
     // is cleaned and dropped.
-refmap_lookup(m: RefMap, base: string, label: Chunk) -> Result<RefHit>
+refmap_lookup(m: RefMap*, base: string, label: Chunk) -> Result<RefHit>
+    // the map is taken mutably (RefMap*, not a lent RefMap) because a
+    // successful lookup charges the map's running total, below
     // url and title are owned clones — the map keeps its own copies, so what a
-    // caller does with the results cannot reach them
+    // caller does with the results cannot reach them.
+    // A successful lookup charges the expansion budget (see refmap_set_budget):
+    // the reference's stored size — the byte length of its stored destination
+    // plus the byte length of its stored title, as cmark computes ref->size at
+    // store time — is added to the map's running total; if that size exceeds
+    // the budget remaining, the lookup reports not found and charges nothing.
+    // With no budget set, a lookup never refuses for size (cmark still
+    // accumulates its total then; unobservable in the pipeline, where
+    // parser_finish sets the budget before any lookup runs).
+refmap_set_budget(m: RefMap*, max_total: int64) never fails
+    // sets the expansion budget described above (cmark's max_ref_size).
+    // cm_blocks' parser_finish calls it before doc_set_refs with
+    // max(total input bytes, 100000), following cmark's finalize_document.
 RefParse = { consumed: int64 }           // plain data; consumed = 0 means "no definition here"
 parse_ref_definition(m: RefMap*, base: string, c: Chunk) -> Result<RefParse>
     // cmark's parse_reference_inline, homed here so the block parser never imports
@@ -325,7 +341,9 @@ parser_feed(p: Parser*, bytes: string) -> Result<NIL>
     // backslash unescaping, as cmark's finalize step does) before it is stored
     // with node_set_code_info.
 parser_finish(move p: Parser) -> Result<Document>
-    // closes all open blocks, installs the parser's RefMap into the document
+    // closes all open blocks, sets the reference expansion budget on the
+    // parser's RefMap with refmap_set_budget (max(total input bytes, 100000),
+    // as cmark's finalize_document does), installs the map into the document
     // with doc_set_refs, and returns the document
 ```
 
@@ -338,7 +356,9 @@ process_inlines(doc: Document*, opts: Options) -> Result<NIL>
     // walks the tree under the iterator's mutation rule; for every Paragraph and
     // Heading node, parses its stored content into inline child nodes (Text, Code,
     // Emph, Strong, Link, Image, breaks, HtmlInline, CustomInline), looking link
-    // references up through doc_ref_lookup, cleaning inline link destinations and
+    // references up through doc_ref_lookup — a lookup charges the document's
+    // RefMap, which the walk rule permits: the charge is not a tree mutation
+    // and does not touch the walked node — cleaning inline link destinations and
     // titles through cm_escape, and using the buffer/utf8/scan services as the
     // import graph assigns them.
 ```
