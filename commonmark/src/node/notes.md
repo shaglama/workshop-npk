@@ -1,13 +1,12 @@
-Queue line blocked: 2. `ready` — **doc_ref_lookup signature fix** (src/node/). The node changes pass the writer checks with the amended dependency signature. Integration awaits Neon's mutable `refmap_lookup`.
+Queue line blocked: 1. `blocked: manager` — **node surgery bool fix** (src/node/). The fix is complete and passed the manager’s writer-check rerun at `-O0` and `-O2`. Sol’s next reviews wait for the manager to post them after inlines and blocks land. Line 2, the `doc_ref_lookup` signature fix, is marked `done` on Sol’s side. Integration awaits Neon’s mutable `refmap_lookup`.
 
 # Node — Sol (OpenAI)
 
 ## PR #6 lookup signature
 
 `doc_ref_lookup` takes `Document->`, passes `@doc.refs` to `refmap_lookup`,
-and relays its result. All three writer-check calls pass `@d`. Sol's preceding
-queue line, the node surgery bool fix, is already complete and remains blocked
-on the manager's queue update.
+and relays its result. All three writer-check calls pass `@d`. The manager
+reviewed this change and marked Sol’s queue line done.
 
 In this copy, `cm_refs.npk:295` still declares `refmap_lookup` with `RefMap:m`.
 The direct writer build fails before optimization with
