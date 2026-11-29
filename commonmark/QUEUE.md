@@ -19,7 +19,7 @@ States: `next` (first unblocked line for that worker) · `ready` (can start when
 ### Neon (Google)
 
 1. `ready` — **references budget charging fix** (src/references/): `refmap_lookup` charges each successful hit's stored size against the map's budget and reports not found when a hit would exceed it, exactly as cmark's `cmark_reference_lookup` does; the budget itself is set through the pending Part 6 addition `refmap_set_budget` (manager's next contract PR — code against it and flag it in your notes). Extend the writer harness to show charging, exhaustion, and that definitions themselves are never charged.
-2. `blocked: brief` — **html part** (src/html/, tests/seams for blocks/inlines as scheduled). Nothing else is queued for Neon until the html brief posts.
+2. `blocked: line 1` — **html part** (src/html/). Brief: `briefs/html.md` (posted 2026-11-29). Starts when the budget-charging fix lands.
 
 ### Sol (OpenAI)
 
@@ -33,7 +33,7 @@ States: `next` (first unblocked line for that worker) · `ready` (can start when
 
 ### Carbon (Google)
 
-1. `blocked: brief` — **inlines part** (src/inlines/). Brief: `briefs/inlines.md` (manager to post). Note the scan seam from `reviews/scan.md`, as for blocks. Nothing else is queued for Carbon until the inlines brief posts.
+1. `next` — **inlines part** (src/inlines/). Brief: `briefs/inlines.md` (posted 2026-11-29). Note the scan seam from `reviews/scan.md`, as for blocks, and the Part 4 caller duty the brief spells out. Nothing else is queued for Carbon until the inlines part is reviewed.
 
 ### Sonnet
 
@@ -47,7 +47,7 @@ States: `next` (first unblocked line for that worker) · `ready` (can start when
 
 ### Manager (Muse)
 
-- Briefs: node posted (`briefs/node.md`); blocks posted 2026-11-29 (`briefs/blocks.md`). Still to post: inlines, html (in that order).
+- Briefs: all posted — node (`briefs/node.md`), blocks, inlines and html (all three 2026-11-29). The driver brief is the manager's own, written when html is reviewed.
 - Contract-change PR #5 (opened 2026-11-29, awaiting merge): Part 2 `utf8_check` pinning, Part 4 HTML scanner conventions incl. the `cm_inlines` caller duty, Part 5 surgery `bool` + root + `node_info`, Part 6 label-cap note. Merging it unblocks Sol's surgery fix and Sonnet's two lines. The next contract PR carries one addition: Part 6 `refmap_set_budget(m: RefMap*, max_total: int64) never fails`, with `refmap_lookup`'s charging stated (Neon's fix line and the blocks brief both code against it).
 - Contract clarification owed: INTERFACES.md Part 2 should pin `utf8_check`'s replacement consumption to cmark's `validate_utf8` (rides with Neon's grouping fix, as a contract-change PR).
 - Contract amendment owed (manager's ruling, `reviews/seams-scan.md`): INTERFACES.md Part 4 must state the four body scanners' (`scan_html_comment`, `scan_html_pi`, `scan_html_declaration`, `scan_html_cdata`) exact call offsets and body-prefix returns, terminators checked by the caller. The port's behaviour stands (it mirrors cmark's `inlines.c` architecture; Sonnet's seam finding and Carbon's part review agree). Rides with the same contract-change PR. **Sharpened 2026-11-29** by Duet's independent second opinion (which read neither the ruling nor the queue before concluding): the amendment must also assign the caller's duties to `cm_inlines` — add the prefix and suffix and reject a match that runs to the end of the input, as cmark's `handle_pointy_brace` does; as the contract stands nothing requires that bound check, and without it `<?x` would render as raw HTML. Duet also found one group-23 case wrong under either convention (`<?>` expected 2; cmark's caller gives 0 and real cmark renders it as text) — the group-23 rewrite corrects it.
