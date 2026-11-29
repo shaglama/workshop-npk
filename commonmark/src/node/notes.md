@@ -1,9 +1,11 @@
-Queue line done: 2. `next` — **node writer-check fix** (small): in `src/node/checks/check_node.npk` (the cases Astra's review names, lines 58 and 236), the `"\xFF"` string literals build U+00FF (two bytes C3 BF), not the raw byte FF the notes claim to cover. Build the byte with `buffer_putc(@buf, 255i64)` and assert length and bytes after cloning and consolidation, per Astra's review in `src/blocks/notes.md`.
+Queue line done: 1. `next` — **node surgery bool fix** (src/node/): implement the amended Part 5 signatures — the five surgery calls (`node_append_child`, `node_prepend_child`, `node_insert_before`, `node_insert_after`, `node_replace`) return `bool` — and extend the writer checks to assert that refused calls return false and change nothing. Ruling in `reviews/node.md`. The amendment text is on `main` (PR #5, merged 2026-11-29) and synced to this branch.
 
 # Node — Sol (OpenAI)
 
-The node part is blocked on manager review. Astra completed the part review
-and requested the writer-check correction above.
+Astra's part review and the raw-byte writer-check correction preceded the
+manager's surgery ruling. The ruling describes the amendment as pending.
+This fix follows the merged amendment in the synced Part 5 and the active Sol
+line in the queue.
 
 ## Implementation
 
@@ -26,15 +28,16 @@ operation, while `doc_ref_lookup` relays the reference service's result.
 The library contains no main, failsafe, error constants, raw allocations, or
 manual frees.
 
-Surgery updates both sibling directions and both parent endpoints, detaching
-existing attachments first. It checks cmark's containment and ancestor rules
-before changing links. An incoming node with no children needs no ancestor
-walk. A custom block accepts an allocated `None` node and rejects a
-`DocumentNode`, as cmark does. Invalid containment or a root sibling operation is a
-no-op (the contract returns NIL rather than cmark's boolean status); inserting
-or replacing a node with itself is also a no-op. Accessors/setters otherwise
-expect NodeRefs belonging to the supplied Document. `node_info` of an absent
-reference returns None with absent links.
+Surgery checks cmark's containment and ancestor rules before changing links.
+On success it detaches existing attachments, updates both sibling directions
+and parent endpoints, and returns true. The five amended calls return false
+without changing links on refusal, including self-insertion and a parentless
+sibling or replacement target. `node_replace` uses `node_insert_before` and
+unlinks its target only after insertion succeeds. `node_unlink` still returns
+NIL. An incoming node with no children needs no ancestor walk. A custom block
+accepts an allocated `None` node and rejects a `DocumentNode`, as cmark does.
+Accessors and setters expect NodeRefs belonging to the supplied Document.
+`node_info` of an absent reference returns None with absent links.
 
 The iterator is plain state and reads the current node's children on the next
 call, so children appended after Enter are visible, as the frozen walk rule
@@ -82,6 +85,13 @@ They verify the exact length and bytes of the saved clone (`41 00 FF 5A`)
 after replacing the stored literal, the consolidated literal (`41 00 FF 42`)
 after each merge pass, and the detached node's literal (`FF 42`).
 
+The surgery checks assert true on successful calls, including reparenting and
+replacement with an adjacent sibling. They check false, the root, and all five
+link fields of every fixture node after each of 51 refusals. The cases cover
+`NO_NODE` and out-of-range refs in either argument, self-insertion, moving an
+ancestor under its descendant, invalid containment, a `DocumentNode` as the
+incoming node, and a root or detached sibling or replacement target.
+
 `checks/check_node.npk` exercises every public call: empty creation; every kind;
 root establishment; store growth; all plain payload fields and all string
 getters/setters; independent clones surviving replacement; byte strings with
@@ -100,8 +110,12 @@ assumed clean_url removes angle brackets. Part 3 specifies whitespace trimming
 and unescaping only. Corrected the input to ` a&amp;b ` with the independently
 specified expectation `a&b`; no dependency implementation was changed.
 
-These are the brief's writer checks. The brief names Neon for the independent
-node seam suite, and the queue records Sonnet's delivery of that suite.
+The existing independent seam suite still uses `drop` for the five calls and
+gets `NITPICK-TYPE-042` with the amended signatures. As a regression check, I ran
+Sonnet's runner on a temporary copy under `src/node/checks/`, updating the
+relative imports and mechanically replacing the old calls with
+`discard(raw node_…(...));`. All 12 existing groups passed at both -O0 and -O2.
+The seam source migration belongs to Sonnet's queued line.
 
 ## Compiler notes
 
@@ -111,7 +125,8 @@ unstable output. Compiler diagnostics encountered during writing were ordinary
 language rules (reserved `end`, cast precedence, and main/exit/relay restrictions)
 and were corrected without a workaround or contract change.
 The raw-byte correction uses the string-escape behavior documented in
-`commonmark/NOTES.md`. Both corrected runs passed without a new compiler finding.
+`commonmark/NOTES.md`. The surgery checks passed at both optimization levels
+with no new compiler finding.
 
 ## Handoff
 

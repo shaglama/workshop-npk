@@ -152,7 +152,6 @@ pub func:doc_ref_lookup = RefHit(Document:doc, string:base, Chunk:label) {
 };
 
 // cmark's containment checks, including ancestor rejection before any unlink.
-// Invalid surgery is a no-op: the port's NIL signature has no status result.
 func:can_contain = bool(Document:doc, int64:parent, int64:child) never fails {
     if (!(raw valid(doc, parent)) || !(raw valid(doc, child)) || parent == child) { pass false; }
     if (doc.nodes[child].info.first_child != NO_NODE) {
@@ -192,53 +191,54 @@ pub func:node_unlink = NIL(Document->:doc, int64:n) never fails {
     doc.nodes[n].info.parent = NO_NODE; doc.nodes[n].info.prev = NO_NODE;
     doc.nodes[n].info.next = NO_NODE; pass NIL;
 };
-pub func:node_append_child = NIL(Document->:doc, int64:parent, int64:child) never fails {
-    if (!(raw can_contain(<-doc, parent, child))) { pass NIL; }
+pub func:node_append_child = bool(Document->:doc, int64:parent, int64:child) never fails {
+    if (!(raw can_contain(<-doc, parent, child))) { pass false; }
     drop node_unlink(doc, child);
     int64:last = doc.nodes[parent].info.last_child;
     doc.nodes[child].info.parent = parent; doc.nodes[child].info.prev = last;
     if (last != NO_NODE) { doc.nodes[last].info.next = child; }
     else { doc.nodes[parent].info.first_child = child; }
-    doc.nodes[parent].info.last_child = child; pass NIL;
+    doc.nodes[parent].info.last_child = child;
+    pass true;
 };
-pub func:node_prepend_child = NIL(Document->:doc, int64:parent, int64:child) never fails {
-    if (!(raw can_contain(<-doc, parent, child))) { pass NIL; }
+pub func:node_prepend_child = bool(Document->:doc, int64:parent, int64:child) never fails {
+    if (!(raw can_contain(<-doc, parent, child))) { pass false; }
     drop node_unlink(doc, child);
     int64:first = doc.nodes[parent].info.first_child;
     doc.nodes[child].info.parent = parent; doc.nodes[child].info.next = first;
     if (first != NO_NODE) { doc.nodes[first].info.prev = child; }
     else { doc.nodes[parent].info.last_child = child; }
-    doc.nodes[parent].info.first_child = child; pass NIL;
+    doc.nodes[parent].info.first_child = child;
+    pass true;
 };
-pub func:node_insert_before = NIL(Document->:doc, int64:sibling, int64:n) never fails {
-    if (sibling == n || !(raw valid(<-doc, sibling))) { pass NIL; }
+pub func:node_insert_before = bool(Document->:doc, int64:sibling, int64:n) never fails {
+    if (sibling == n || !(raw valid(<-doc, sibling))) { pass false; }
     int64:parent = doc.nodes[sibling].info.parent;
-    if (!(raw can_contain(<-doc, parent, n))) { pass NIL; }
+    if (!(raw can_contain(<-doc, parent, n))) { pass false; }
     drop node_unlink(doc, n);
     int64:prev = doc.nodes[sibling].info.prev;
     doc.nodes[n].info.parent = parent; doc.nodes[n].info.prev = prev;
     doc.nodes[n].info.next = sibling; doc.nodes[sibling].info.prev = n;
     if (prev != NO_NODE) { doc.nodes[prev].info.next = n; }
     else { doc.nodes[parent].info.first_child = n; }
-    pass NIL;
+    pass true;
 };
-pub func:node_insert_after = NIL(Document->:doc, int64:sibling, int64:n) never fails {
-    if (sibling == n || !(raw valid(<-doc, sibling))) { pass NIL; }
+pub func:node_insert_after = bool(Document->:doc, int64:sibling, int64:n) never fails {
+    if (sibling == n || !(raw valid(<-doc, sibling))) { pass false; }
     int64:parent = doc.nodes[sibling].info.parent;
-    if (!(raw can_contain(<-doc, parent, n))) { pass NIL; }
+    if (!(raw can_contain(<-doc, parent, n))) { pass false; }
     drop node_unlink(doc, n);
     int64:next = doc.nodes[sibling].info.next;
     doc.nodes[n].info.parent = parent; doc.nodes[n].info.next = next;
     doc.nodes[n].info.prev = sibling; doc.nodes[sibling].info.next = n;
     if (next != NO_NODE) { doc.nodes[next].info.prev = n; }
     else { doc.nodes[parent].info.last_child = n; }
-    pass NIL;
+    pass true;
 };
-pub func:node_replace = NIL(Document->:doc, int64:target, int64:replacement) never fails {
-    if (target == replacement || !(raw valid(<-doc, target))) { pass NIL; }
-    if (!(raw can_contain(<-doc, doc.nodes[target].info.parent, replacement))) { pass NIL; }
-    drop node_insert_before(doc, target, replacement);
-    drop node_unlink(doc, target); pass NIL;
+pub func:node_replace = bool(Document->:doc, int64:target, int64:replacement) never fails {
+    if (!(raw node_insert_before(doc, target, replacement))) { pass false; }
+    drop node_unlink(doc, target);
+    pass true;
 };
 
 func:is_leaf = bool(NodeKind:k) never fails {

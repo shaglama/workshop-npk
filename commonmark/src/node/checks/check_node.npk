@@ -55,11 +55,11 @@ func:payloads = int32() {
     int64:custom = raw node_new(@d, NodeKind.CustomInline);
     int64:html = raw node_new(@d, NodeKind.HtmlBlock);
     if ((raw node_info(d, h)).heading.level != 1i64) { pass 7i32; }
-    drop node_append_child(@d, r, h); drop node_append_child(@d, r, p);
-    drop node_append_child(@d, p, t); drop node_append_child(@d, p, l);
-    drop node_append_child(@d, r, ls); drop node_append_child(@d, ls, item);
-    drop node_append_child(@d, item, code); drop node_append_child(@d, p, custom);
-    drop node_append_child(@d, r, html);
+    if (!(raw node_append_child(@d, r, h)) || !(raw node_append_child(@d, r, p))
+        || !(raw node_append_child(@d, p, t)) || !(raw node_append_child(@d, p, l))
+        || !(raw node_append_child(@d, r, ls)) || !(raw node_append_child(@d, ls, item))
+        || !(raw node_append_child(@d, item, code)) || !(raw node_append_child(@d, p, custom))
+        || !(raw node_append_child(@d, r, html))) { pass 18i32; }
     Buffer:buf = relay buffer_create();
     relay buffer_puts(@buf, "A\0");
     relay buffer_putc(@buf, 255i64);
@@ -127,26 +127,30 @@ func:surgery = int32() {
     int64:b = raw node_new(@d, NodeKind.Text);
     int64:c = raw node_new(@d, NodeKind.Text);
     int64:x = raw node_new(@d, NodeKind.Text);
-    drop node_append_child(@d, r, p); drop node_append_child(@d, r, q);
-    drop node_append_child(@d, p, b); drop node_prepend_child(@d, p, a);
-    drop node_append_child(@d, p, c); // p: a b c
+    if (!(raw node_append_child(@d, r, p)) || !(raw node_append_child(@d, r, q))
+        || !(raw node_append_child(@d, p, b)) || !(raw node_prepend_child(@d, p, a))
+        || !(raw node_append_child(@d, p, c))) { pass 20i32; } // p: a b c
     if (!(raw links(d, p, r, NO_NODE, q, a, c)) || !(raw links(d, a, p, NO_NODE, b, NO_NODE, NO_NODE))
         || !(raw links(d, b, p, a, c, NO_NODE, NO_NODE)) || !(raw links(d, c, p, b, NO_NODE, NO_NODE, NO_NODE))) { pass 20i32; }
-    drop node_append_child(@d, q, b); // p: a c; q: b
-    if ((raw node_info(d, a)).next != c || (raw node_info(d, c)).prev != a
+    // p: a c; q: b
+    if (!(raw node_append_child(@d, q, b))
+        || (raw node_info(d, a)).next != c || (raw node_info(d, c)).prev != a
         || !(raw links(d, q, r, p, NO_NODE, b, b))) { pass 21i32; }
-    drop node_insert_before(@d, a, b); // p: b a c; q: empty
-    if ((raw node_info(d, p)).first_child != b || !(raw links(d, b, p, NO_NODE, a, NO_NODE, NO_NODE))
+    // p: b a c; q: empty
+    if (!(raw node_insert_before(@d, a, b))
+        || (raw node_info(d, p)).first_child != b || !(raw links(d, b, p, NO_NODE, a, NO_NODE, NO_NODE))
         || (raw node_info(d, q)).first_child != NO_NODE || (raw node_info(d, q)).last_child != NO_NODE) { pass 22i32; }
-    drop node_insert_after(@d, c, b); // p: a c b
-    if ((raw node_info(d, p)).first_child != a || (raw node_info(d, p)).last_child != b
+    // p: a c b
+    if (!(raw node_insert_after(@d, c, b))
+        || (raw node_info(d, p)).first_child != a || (raw node_info(d, p)).last_child != b
         || !(raw links(d, c, p, a, b, NO_NODE, NO_NODE)) || !(raw links(d, b, p, c, NO_NODE, NO_NODE, NO_NODE))) { pass 23i32; }
-    drop node_insert_after(@d, a, x); // p: a x c b
-    drop node_replace(@d, c, b); // adjacent replacement already in tree: p: a x b
-    if (!(raw links(d, b, p, x, NO_NODE, NO_NODE, NO_NODE)) || !(raw links(d, c, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE))) { pass 24i32; }
-    drop node_prepend_child(@d, p, b); // p: b a x
-    drop node_replace(@d, b, c); // p: c a x
-    if ((raw node_info(d, p)).first_child != c || (raw node_info(d, c)).next != a
+    // Replace with an adjacent sibling already in the tree: p: a x b
+    if (!(raw node_insert_after(@d, a, x)) || !(raw node_replace(@d, c, b))
+        || !(raw links(d, b, p, x, NO_NODE, NO_NODE, NO_NODE))
+        || !(raw links(d, c, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE))) { pass 24i32; }
+    // Move b to the front, then replace it with detached c: p: c a x
+    if (!(raw node_prepend_child(@d, p, b)) || !(raw node_replace(@d, b, c))
+        || (raw node_info(d, p)).first_child != c || (raw node_info(d, c)).next != a
         || (raw node_info(d, a)).prev != c) { pass 25i32; }
     drop node_unlink(@d, a); // middle
     drop node_unlink(@d, c); // first
@@ -155,33 +159,82 @@ func:surgery = int32() {
     drop node_unlink(@d, x); // idempotent
     if ((raw node_info(d, p)).first_child != NO_NODE || (raw node_info(d, p)).last_child != NO_NODE) { pass 27i32; }
     // Same-parent moves of the only node preserve both endpoints.
-    drop node_append_child(@d, p, a); drop node_append_child(@d, p, a); drop node_prepend_child(@d, p, a);
-    drop node_insert_before(@d, a, a); drop node_insert_after(@d, a, a); drop node_replace(@d, a, a);
-    if (!(raw links(d, a, p, NO_NODE, NO_NODE, NO_NODE, NO_NODE))
+    if (!(raw node_append_child(@d, p, a)) || !(raw node_append_child(@d, p, a))
+        || !(raw node_prepend_child(@d, p, a))
+        || !(raw links(d, a, p, NO_NODE, NO_NODE, NO_NODE, NO_NODE))
         || (raw node_info(d, p)).first_child != a || (raw node_info(d, p)).last_child != a) { pass 28i32; }
-    // Invalid containment, root sibling operations and cycles must leave links intact.
-    drop node_append_child(@d, a, p); drop node_append_child(@d, p, r);
-    drop node_insert_before(@d, r, q); drop node_replace(@d, r, q);
-    int64:quote = raw node_new(@d, NodeKind.BlockQuote);
-    int64:inner = raw node_new(@d, NodeKind.BlockQuote);
-    drop node_append_child(@d, r, quote); drop node_append_child(@d, quote, inner);
-    drop node_append_child(@d, inner, quote); drop node_prepend_child(@d, quote, quote);
-    if ((raw node_info(d, quote)).parent != r || (raw node_info(d, inner)).parent != quote
-        || (raw doc_root(d)) != r || (raw node_info(d, p)).parent != r) { pass 29i32; }
-    // Slots are never reused, even for completely detached nodes.
-    int64:last = raw node_new(@d, NodeKind.Code);
-    if (last <= inner || (raw node_info(d, b)).kind != NodeKind.Text) { pass 30i32; }
     // An allocated None node is distinct from the absent index. cmark allows
     // it in a custom block, but not in a paragraph.
     int64:custom = raw node_new(@d, NodeKind.CustomBlock);
     int64:none = raw node_new(@d, NodeKind.None);
-    drop node_append_child(@d, r, custom);
-    drop node_prepend_child(@d, custom, none);
-    drop node_append_child(@d, p, none);
-    drop node_append_child(@d, custom, r);
-    if (!(raw links(d, custom, r, quote, NO_NODE, none, none))
+    if (!(raw node_append_child(@d, r, custom)) || !(raw node_prepend_child(@d, custom, none))
+        || (raw node_append_child(@d, p, none)) || (raw node_append_child(@d, custom, r))
+        || !(raw links(d, custom, r, q, NO_NODE, none, none))
         || !(raw links(d, none, custom, NO_NODE, NO_NODE, NO_NODE, NO_NODE))
         || (raw node_info(d, r)).parent != NO_NODE) { pass 31i32; }
+    // Slots are never reused, even for completely detached nodes.
+    int64:last = raw node_new(@d, NodeKind.Code);
+    if (last <= none || (raw node_info(d, b)).kind != NodeKind.Text) { pass 30i32; }
+    pass 0i32;
+};
+
+struct:SurgeryArgs = { int64:anchor; int64:incoming; };
+
+func:surgery_refusals = int32() {
+    Document:d = relay doc_new();
+    int64:r = raw node_new(@d, NodeKind.DocumentNode);
+    int64:outer = raw node_new(@d, NodeKind.BlockQuote);
+    int64:inner = raw node_new(@d, NodeKind.BlockQuote);
+    int64:deep = raw node_new(@d, NodeKind.BlockQuote);
+    int64:p = raw node_new(@d, NodeKind.Paragraph);
+    int64:t = raw node_new(@d, NodeKind.Text);
+    int64:unattached = raw node_new(@d, NodeKind.BlockQuote);
+    int64:other_doc = raw node_new(@d, NodeKind.DocumentNode);
+    int64:outside = other_doc + 1i64;
+    if (!(raw node_append_child(@d, r, outer)) || !(raw node_append_child(@d, outer, inner))
+        || !(raw node_append_child(@d, inner, deep)) || !(raw node_append_child(@d, r, p))
+        || !(raw node_append_child(@d, p, t))) { pass 32i32; }
+
+    fixed SurgeryArgs[11]:cases = [
+        SurgeryArgs{ anchor: NO_NODE, incoming: outer },
+        SurgeryArgs{ anchor: outside, incoming: outer },
+        SurgeryArgs{ anchor: inner, incoming: NO_NODE },
+        SurgeryArgs{ anchor: inner, incoming: outside },
+        SurgeryArgs{ anchor: inner, incoming: inner }, // self-insertion
+        SurgeryArgs{ anchor: inner, incoming: outer }, // incoming is the sibling's parent
+        SurgeryArgs{ anchor: deep, incoming: outer }, // cycle even through the sibling's parent
+        SurgeryArgs{ anchor: inner, incoming: other_doc },
+        SurgeryArgs{ anchor: inner, incoming: t }, // inadmissible kind, already attached
+        SurgeryArgs{ anchor: r, incoming: outer }, // parentless sibling or target
+        SurgeryArgs{ anchor: unattached, incoming: outer }
+    ];
+    for (int64:operation in 0i64...5i64) {
+        int64:count = 9i64;
+        if (operation >= 2i64) { count = 11i64; }
+        for (int64:i in 0i64...count) {
+            SurgeryArgs:args = cases[i];
+            bool:accepted = false;
+            pick (operation) {
+                (0i64) { accepted = raw node_append_child(@d, args.anchor, args.incoming); },
+                (1i64) { accepted = raw node_prepend_child(@d, args.anchor, args.incoming); },
+                (2i64) { accepted = raw node_insert_before(@d, args.anchor, args.incoming); },
+                (3i64) { accepted = raw node_insert_after(@d, args.anchor, args.incoming); },
+                (*) { accepted = raw node_replace(@d, args.anchor, args.incoming); }
+            }
+            // Check the root and all five link fields of every node after each refusal.
+            if (accepted || (raw doc_root(d)) != r
+                || !(raw links(d, r, NO_NODE, NO_NODE, NO_NODE, outer, p))
+                || !(raw links(d, outer, r, NO_NODE, p, inner, inner))
+                || !(raw links(d, inner, outer, NO_NODE, NO_NODE, deep, deep))
+                || !(raw links(d, deep, inner, NO_NODE, NO_NODE, NO_NODE, NO_NODE))
+                || !(raw links(d, p, r, outer, NO_NODE, t, t))
+                || !(raw links(d, t, p, NO_NODE, NO_NODE, NO_NODE, NO_NODE))
+                || !(raw links(d, unattached, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE))
+                || !(raw links(d, other_doc, NO_NODE, NO_NODE, NO_NODE, NO_NODE, NO_NODE))) {
+                pass ((110i64 + operation * 11i64 + i) =>! int32);
+            }
+        }
+    }
     pass 0i32;
 };
 
@@ -197,10 +250,11 @@ func:walk = int32() {
     int64:ls = raw node_new(@d, NodeKind.List);
     int64:item = raw node_new(@d, NodeKind.Item);
     int64:html = raw node_new(@d, NodeKind.HtmlBlock);
-    drop node_append_child(@d, r, h); drop node_append_child(@d, h, t);
-    drop node_append_child(@d, r, p); drop node_append_child(@d, p, l); drop node_append_child(@d, l, u);
-    drop node_append_child(@d, r, code); drop node_append_child(@d, r, ls);
-    drop node_append_child(@d, ls, item); drop node_append_child(@d, r, html);
+    if (!(raw node_append_child(@d, r, h)) || !(raw node_append_child(@d, h, t))
+        || !(raw node_append_child(@d, r, p)) || !(raw node_append_child(@d, p, l))
+        || !(raw node_append_child(@d, l, u)) || !(raw node_append_child(@d, r, code))
+        || !(raw node_append_child(@d, r, ls)) || !(raw node_append_child(@d, ls, item))
+        || !(raw node_append_child(@d, r, html))) { pass 48i32; }
     Iter:it = raw iter_new(r);
     // Leaves (text, code block, HTML block) have Enter only. Empty Item has Exit.
     fixed int64[16]:nodes = [r,h,t,h,p,l,u,l,p,code,ls,item,item,ls,html,r];
@@ -223,9 +277,10 @@ func:walk = int32() {
     // when the entered node was childless and a push relocates the node store.
     Iter:mut = raw iter_new(item);
     if (!(raw step_is(d, @mut, Event.Enter, item))) { pass 45i32; }
-    int64:newp = raw node_new(@d, NodeKind.Paragraph); drop node_append_child(@d, item, newp);
-    if (!(raw step_is(d, @mut, Event.Enter, newp))) { pass 46i32; }
-    int64:nt = raw node_new(@d, NodeKind.Text); drop node_append_child(@d, newp, nt);
+    int64:newp = raw node_new(@d, NodeKind.Paragraph);
+    if (!(raw node_append_child(@d, item, newp)) || !(raw step_is(d, @mut, Event.Enter, newp))) { pass 46i32; }
+    int64:nt = raw node_new(@d, NodeKind.Text);
+    if (!(raw node_append_child(@d, newp, nt))) { pass 49i32; }
     string:v = "added on Enter"; drop node_set_literal(@d, newp, move(v));
     if (!(raw step_is(d, @mut, Event.Enter, nt)) || !(raw step_is(d, @mut, Event.Exit, newp))
         || !(raw step_is(d, @mut, Event.Exit, item)) || !(raw step_is(d, @mut, Event.Done, NO_NODE))) { pass 47i32; }
@@ -234,14 +289,15 @@ func:walk = int32() {
 
 func:consolidation = int32() {
     Document:d = relay doc_new(); int64:r = raw node_new(@d, NodeKind.DocumentNode);
-    int64:p = raw node_new(@d, NodeKind.Paragraph); drop node_append_child(@d, r, p);
+    int64:p = raw node_new(@d, NodeKind.Paragraph);
     int64:a = raw node_new(@d, NodeKind.Text); int64:b = raw node_new(@d, NodeKind.Text);
     int64:c = raw node_new(@d, NodeKind.Text); int64:em = raw node_new(@d, NodeKind.Emph);
     int64:x = raw node_new(@d, NodeKind.Text); int64:y = raw node_new(@d, NodeKind.Text);
     int64:z = raw node_new(@d, NodeKind.Text);
-    drop node_append_child(@d, p, a); drop node_append_child(@d, p, b); drop node_append_child(@d, p, c);
-    drop node_append_child(@d, p, em); drop node_append_child(@d, em, x); drop node_append_child(@d, em, y);
-    drop node_append_child(@d, p, z);
+    if (!(raw node_append_child(@d, r, p)) || !(raw node_append_child(@d, p, a))
+        || !(raw node_append_child(@d, p, b)) || !(raw node_append_child(@d, p, c))
+        || !(raw node_append_child(@d, p, em)) || !(raw node_append_child(@d, em, x))
+        || !(raw node_append_child(@d, em, y)) || !(raw node_append_child(@d, p, z))) { pass 58i32; }
     Buffer:buf = relay buffer_create();
     relay buffer_putc(@buf, 255i64);
     relay buffer_puts(@buf, "B");
@@ -273,17 +329,20 @@ func:consolidation = int32() {
     if (!(raw binary_literal_matches(merged_again, 66u8))) { pass 53i32; }
     // cmark also merges following Text siblings when the chosen root is Text.
     int64:last = raw node_new(@d, NodeKind.Text); string:tail = "!";
-    drop node_set_literal(@d, last, move(tail)); drop node_append_child(@d, p, last);
+    drop node_set_literal(@d, last, move(tail));
+    if (!(raw node_append_child(@d, p, last))) { pass 54i32; }
     drop consolidate_text_nodes(@d, z);
     if (!(relay literal_is(d, z, "z!")) || (raw node_info(d, z)).next != NO_NODE
         || (raw node_info(d, last)).parent != NO_NODE) { pass 54i32; }
     drop consolidate_text_nodes(@d, NO_NODE);
     // Large adjacent run: checks growth, stable refs and exact byte count.
-    int64:q = raw node_new(@d, NodeKind.Paragraph); drop node_append_child(@d, r, q);
+    int64:q = raw node_new(@d, NodeKind.Paragraph);
+    if (!(raw node_append_child(@d, r, q))) { pass 59i32; }
     int64:count = 0i64; int64:first = NO_NODE; int64:final_node = NO_NODE;
     while (count < 1024i64) decreases 1024i64 - count {
         int64:n = raw node_new(@d, NodeKind.Text); string:piece = "ab";
-        drop node_set_literal(@d, n, move(piece)); drop node_append_child(@d, q, n);
+        drop node_set_literal(@d, n, move(piece));
+        if (!(raw node_append_child(@d, q, n))) { pass 59i32; }
         if (count == 0i64) { first = n; } final_node = n; count = count + 1i64;
     }
     drop consolidate_text_nodes(@d, q);
@@ -318,7 +377,9 @@ func:main = int32(cstring[]:_~argv) {
     Result<int32>:p = payloads(); if (p.is_error) { exit 97i32; } if (p.value != 0i32) { exit p.value; }
     drop out("PASS: all kinds, payloads, owned string getters and setters\n");
     Result<int32>:s = surgery(); if (s.is_error) { exit 97i32; } if (s.value != 0i32) { exit s.value; }
-    drop out("PASS: every tree surgery, reparenting and stable indices\n");
+    Result<int32>:f = surgery_refusals();
+    if (f.is_error) { exit 97i32; } if (f.value != 0i32) { exit f.value; }
+    drop out("PASS: tree surgery successes, refusals, reparenting and stable indices\n");
     Result<int32>:w = walk(); if (w.is_error) { exit 97i32; } if (w.value != 0i32) { exit w.value; }
     drop out("PASS: subtree walks, leaves and children added on Enter\n");
     Result<int32>:c = consolidation(); if (c.is_error) { exit 97i32; } if (c.value != 0i32) { exit c.value; }

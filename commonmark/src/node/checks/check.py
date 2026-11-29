@@ -19,7 +19,7 @@ RUNTIME = ROOT / "pin/npkrt.o"
 BUILD = HERE / "build"
 EXPECTED = (
     "PASS: all kinds, payloads, owned string getters and setters\n"
-    "PASS: every tree surgery, reparenting and stable indices\n"
+    "PASS: tree surgery successes, refusals, reparenting and stable indices\n"
     "PASS: iterator event sequence E(root) E(heading) E(text) X(heading) E(paragraph) E(link) E(text) X(link) X(paragraph) E(code) E(list) E(item) X(item) X(list) E(html) X(root) Done\n"
     "PASS: subtree walks, leaves and children added on Enter\n"
     "PASS: text consolidation, detached nodes, binary bytes and growth\n"
