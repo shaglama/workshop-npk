@@ -300,7 +300,17 @@ refmap_add(m: RefMap*, base: string, label: Chunk, raw_url_base: string, url: Ch
     // is cleaned and dropped.
 refmap_lookup(m: RefMap, base: string, label: Chunk) -> Result<RefHit>
     // url and title are owned clones — the map keeps its own copies, so what a
-    // caller does with the results cannot reach them
+    // caller does with the results cannot reach them.
+    // A successful lookup charges the expansion budget (see refmap_set_budget):
+    // the reference's stored size — the byte length of its stored destination
+    // plus the byte length of its stored title, as cmark computes ref->size at
+    // store time — is added to the map's running total; if that size exceeds
+    // the budget remaining, the lookup reports not found and charges nothing.
+    // With no budget set, lookups never charge and never refuse for size.
+refmap_set_budget(m: RefMap*, max_total: int64) never fails
+    // sets the expansion budget described above (cmark's max_ref_size).
+    // cm_blocks' parser_finish calls it before doc_set_refs with
+    // max(total input bytes, 100000), following cmark's finalize_document.
 RefParse = { consumed: int64 }           // plain data; consumed = 0 means "no definition here"
 parse_ref_definition(m: RefMap*, base: string, c: Chunk) -> Result<RefParse>
     // cmark's parse_reference_inline, homed here so the block parser never imports
@@ -325,7 +335,9 @@ parser_feed(p: Parser*, bytes: string) -> Result<NIL>
     // backslash unescaping, as cmark's finalize step does) before it is stored
     // with node_set_code_info.
 parser_finish(move p: Parser) -> Result<Document>
-    // closes all open blocks, installs the parser's RefMap into the document
+    // closes all open blocks, sets the reference expansion budget on the
+    // parser's RefMap with refmap_set_budget (max(total input bytes, 100000),
+    // as cmark's finalize_document does), installs the map into the document
     // with doc_set_refs, and returns the document
 ```
 
