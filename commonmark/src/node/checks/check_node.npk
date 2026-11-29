@@ -358,17 +358,17 @@ func:consolidation = int32() {
 
 func:references = int32() {
     Document:d = relay doc_new();
-    RefHit:miss = relay doc_ref_lookup(d, "label", raw chunk_all("label"));
+    RefHit:miss = relay doc_ref_lookup(@d, "label", raw chunk_all("label"));
     if (miss.found) { pass 60i32; }
     RefMap:m = relay refmap_new();
     discard(relay refmap_add(@m, "My Label", raw chunk_all("My Label"),
         " a&amp;b ", raw chunk_all(" a&amp;b "), "\"title\"", raw chunk_all("\"title\"")));
     drop doc_set_refs(@d, move(m));
-    RefHit:h = relay doc_ref_lookup(d, "xxMY\tLABELyy", Chunk{ off: 2i64, len: 8i64 });
+    RefHit:h = relay doc_ref_lookup(@d, "xxMY\tLABELyy", Chunk{ off: 2i64, len: 8i64 });
     if (!h.found || !string_equals(h.url, "a&b") || !string_equals(h.title, "title")) { pass 61i32; }
     // Lookup clones survive replacing (and dropping) the Document's old map.
     RefMap:empty = relay refmap_new(); drop doc_set_refs(@d, move(empty));
-    RefHit:gone = relay doc_ref_lookup(d, "my label", raw chunk_all("my label"));
+    RefHit:gone = relay doc_ref_lookup(@d, "my label", raw chunk_all("my label"));
     if (gone.found || !string_equals(h.url, "a&b") || !string_equals(h.title, "title")) { pass 62i32; }
     pass 0i32;
 };

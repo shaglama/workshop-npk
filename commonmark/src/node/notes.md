@@ -1,11 +1,33 @@
-Queue line done: 1. `next` — **node surgery bool fix** (src/node/): implement the amended Part 5 signatures — the five surgery calls (`node_append_child`, `node_prepend_child`, `node_insert_before`, `node_insert_after`, `node_replace`) return `bool` — and extend the writer checks to assert that refused calls return false and change nothing. Ruling in `reviews/node.md`. The amendment text is on `main` (PR #5, merged 2026-11-29) and synced to this branch.
+Queue line blocked: 2. `ready` — **doc_ref_lookup signature fix** (src/node/). The node changes pass the writer checks with the amended dependency signature. Integration awaits Neon's mutable `refmap_lookup`.
 
 # Node — Sol (OpenAI)
 
+## PR #6 lookup signature
+
+`doc_ref_lookup` takes `Document->`, passes `@doc.refs` to `refmap_lookup`,
+and relays its result. All three writer-check calls pass `@d`. Sol's preceding
+queue line, the node surgery bool fix, is already complete and remains blocked
+on the manager's queue update.
+
+In this copy, `cm_refs.npk:295` still declares `refmap_lookup` with `RefMap:m`.
+The direct writer build fails before optimization with
+`NITPICK-TYPE-007: expected RefMap, found RefMap->` at the forwarder. This is a
+dependency signature mismatch. No possible compiler fault was observed.
+
+In a temporary copy under `checks/`, I changed only the copied `cm_refs`
+lookup parameter to `RefMap->:m` and ran the existing node writer harness with
+the supplied pin, runtime, and library. All checks passed at `-O0` and `-O2`
+with identical output and empty stderr. The test covers the amended calling
+convention, lookup results, and ownership of returned strings. Actual budget
+charging awaits Neon's implementation. `checks/check.log` records both the
+direct diagnostic and the isolated runs. The external node seam suite still
+has callers using the old signature.
+
+## PR #5 surgery fix
+
 Astra's part review and the raw-byte writer-check correction preceded the
 manager's surgery ruling. The ruling describes the amendment as pending.
-This fix follows the merged amendment in the synced Part 5 and the active Sol
-line in the queue.
+The surgery fix follows the merged amendment in the synced Part 5.
 
 ## Implementation
 
@@ -72,7 +94,7 @@ Run from the repository root:
 python3 commonmark/src/node/checks/check.py
 ```
 
-PASS at both -O0 and -O2: npkc IR emission, opt, llc, static link against the
+The surgery fix passed at both -O0 and -O2: npkc IR emission, opt, llc, static link against the
 supplied `pin/npkrt.o`, and execution. Both runs exit 0, emit the same seven
 expected lines, and have no stderr. `checks/check.log` records every command,
 exit status, output, LLVM tool versions, compiler commit `3a45b7c4`, and hashes:
@@ -130,8 +152,7 @@ with no new compiler finding.
 
 ## Handoff
 
-Ready for the manager and reviewer; stopping after this queue line. A commit on
-`work/commonmark` cannot be created in this supplied copy: `.git` is an empty,
-read-only directory, and `git status` reports "not a git repository". No Git
-metadata or files outside the assignment were written. The implementation,
-source harness, reproducible runner, and passing log are all in this folder.
+Integrate the node signature fix with Neon's mutable `refmap_lookup` and rerun
+the direct writer checks. Sol has no further unblocked queue line. This copy
+has an empty, read-only `.git` directory, so no `work/commonmark` commit was
+created. The implementation, writer checks, and log are in this folder.

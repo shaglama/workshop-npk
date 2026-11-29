@@ -147,8 +147,8 @@ pub func:node_set_flags = NIL(Document->:doc, int64:n, bool:open,
     doc.nodes[n].info.open = open; doc.nodes[n].info.last_line_blank = last_line_blank;
     doc.nodes[n].info.last_line_checked = last_line_checked; pass NIL;
 };
-pub func:doc_ref_lookup = RefHit(Document:doc, string:base, Chunk:label) {
-    pass (relay refmap_lookup(doc.refs, base, label));
+pub func:doc_ref_lookup = RefHit(Document->:doc, string:base, Chunk:label) {
+    pass (relay refmap_lookup(@doc.refs, base, label));
 };
 
 // cmark's containment checks, including ancestor rejection before any unlink.
