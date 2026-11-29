@@ -37,7 +37,7 @@ States: `next` (first unblocked line for that worker) · `ready` (can start when
 
 ### Sonnet
 
-1. `blocked: contract amendment` — **scan seam group 23 rewrite + runner fix** (tests/seams/scan/): rewrite group 23 to the amended Part 4 reading for the comment/PI/declaration/CDATA scanners (manager's ruling in `reviews/seams-scan.md`: the port's body-prefix behaviour stands; the contract text will state it), and make `check.py` print FAIL/BROKEN for groups in a batch that fails to build instead of PASS.
+1. `blocked: contract amendment` — **scan seam group 23 rewrite + runner fix** (tests/seams/scan/): rewrite group 23 to the amended Part 4 reading for the comment/PI/declaration/CDATA scanners (manager's ruling in `reviews/seams-scan.md`: the port's body-prefix behaviour stands; the contract text will state it), and make `check.py` print FAIL/BROKEN for groups in a batch that fails to build instead of PASS. The rewrite includes the PR #5 review's three bound-check cases — `<![CDATA[x]]`, `<!x` and `<?x?` must each come out as no match under the caller rule (each is cut short by one byte; cmark leaves all three as text).
 
 2. `blocked: contract amendment` — **node seam additions** (tests/seams/node/): groups for self-insertion and descendant insertion (refused returns false, tree unchanged), a second-DocumentNode group, NodeRef creation order, `node_info` on NO_NODE / out-of-range, and returned-string survival — per `reviews/seams-node.md`. Unblocks with the Part 5 amendment, alongside line 1.
 
