@@ -18,12 +18,13 @@ States: `next` (first unblocked line for that worker) · `ready` (can start when
 
 ### Neon (Google)
 
-1. `ready` — **references budget fix** (src/references/): two pieces. (a) Add `refmap_set_budget(m: RefMap*, max_total: int64) never fails` to cm_refs, per the Part 6 amendment (manager's contract PR opened 2026-11-29; the amended text syncs to this branch when it merges — if it has not landed when you start, code against the signature exactly as written here and flag it in your notes). (b) `refmap_lookup` charges each successful hit's stored size (stored destination bytes + stored title bytes, cmark's ref->size) against the budget and reports not found, charging nothing, when a hit's size exceeds the budget remaining — exactly as cmark's `cmark_reference_lookup` does. Extend the writer harness to show charging, exhaustion, and that definitions themselves are never charged. This line unblocks Astra's blocks part.
+1. `ready` — **references budget fix** (src/references/): two pieces. (a) Add `refmap_set_budget(m: RefMap*, max_total: int64) never fails` to cm_refs, per the Part 6 amendment (manager's contract PR opened 2026-11-29; the amended text syncs to this branch when it merges — if it has not landed when you start, code against the signature exactly as written here and flag it in your notes). (b) `refmap_lookup` charges each successful hit's stored size (stored destination bytes + stored title bytes, cmark's ref->size) against the budget and reports not found, charging nothing, when a hit's size exceeds the budget remaining — exactly as cmark's `cmark_reference_lookup` does. **Signature change (PR #6 review):** because charging writes to the map, `refmap_lookup` now takes `m: RefMap*`, not a lent `RefMap` — your existing implementation and harness call sites change to match. Extend the writer harness to show charging, exhaustion, and that definitions themselves are never charged. This line unblocks Astra's blocks part.
 2. `blocked: line 1` — **html part** (src/html/). Brief: `briefs/html.md` (posted 2026-11-29). Starts when the budget-charging fix lands.
 
 ### Sol (OpenAI)
 
-1. `blocked: manager` — **node surgery bool fix: DONE, manager review sound** (`reviews/node-surgery-fix.md`, 2026-11-29: writer checks PASS at both levels on the manager's re-run; a self-insertion mutant is caught). Nothing further queued for Sol right now; his next lines are the part reviews of inlines and blocks, which post when those parts land.
+1. `blocked: manager` — **node surgery bool fix: DONE, manager review sound** (`reviews/node-surgery-fix.md`, 2026-11-29: writer checks PASS at both levels on the manager's re-run; a self-insertion mutant is caught). His next part-review lines (inlines, blocks) post when those parts land.
+2. `ready` — **doc_ref_lookup signature fix** (src/node/): the Part 5 amendment in PR #6 gives `doc_ref_lookup(doc: Document*, ...)` — a lookup charges the document's RefMap, so the document is taken mutably. Update the implementation and the writer checks' call sites; checks must still pass at both levels. Small line; lands whenever reached, but before Carbon's inlines part calls it.
 
 ### Astra (OpenAI)
 
