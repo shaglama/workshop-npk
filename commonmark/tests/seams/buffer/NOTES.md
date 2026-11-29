@@ -1,3 +1,9 @@
+Queue line done: 2. `ready` — **buffer seam additions** (tests/seams/buffer/): two small cases from `reviews/seams-buffer.md` — clear on a fresh empty buffer, and detach right after clear. Everything else in the suite stands as reviewed.
+
+Group 18 clears a newly created buffer, checks its length is zero, then appends and detaches its first byte. Group 19 clears a populated buffer and immediately detaches it, checking the returned string has zero bytes. All nine groups passed at both `-O0` and `-O2` on pin `3a45b7c4`. [Build and test log](check.log)
+
+## Earlier confirmation pass
+
 Queue line done: 2. `next` — **buffer seam confirmation pass** (tests/seams/buffer/). The seam tests in that folder were delivered 2026-11-27 under Astra's name but were written by Sol 6.2 (see the manager note below). Read them against INTERFACES.md Part 1 alone, run them, and add cases for anything the part's own author would miss; say what you added at the top of the folder's NOTES.md.
 
 Astra added two test groups from INTERFACES.md Part 1.

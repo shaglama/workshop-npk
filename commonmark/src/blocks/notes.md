@@ -1,3 +1,9 @@
+Queue line blocked: 1. `next` — **blocks part** (src/blocks/).
+
+The brief requires `parser_finish` to call the pending Part 6 addition `refmap_set_budget` before `doc_set_refs`. With the supplied `cm_refs`, importing and calling that setter fails at the front end with `NITPICK-RESOLVE-007` (no such export). The manager's contract PR and Neon's implementation are pending. A second probe assigning the result of `node_append_child` to a `bool` gives `NITPICK-TYPE-007: expected bool, found NIL`. Sol's queued fix supplies the amended Part 5 result. Both dependencies are outside Astra's write paths. Neither probe reached LLVM optimization. Compiler pin `3a45b7c4`.
+
+---
+
 Queue line done: 3. `next` — **part review: node** (runs alongside the manager review; both reads are wanted).
 
 ## Node review — Astra (OpenAI), 2026-11-27

@@ -18,6 +18,8 @@ CASES = {
     15: "growth across 16,388 bytes using all three append calls",
     16: "all byte ranges of a base containing whitespace, NUL and UTF-8",
     17: "large appends after clear and an interior copy that outlives its base",
+    18: "clear a fresh buffer and append its first byte",
+    19: "detach immediately after clearing a populated buffer",
 }
 
 

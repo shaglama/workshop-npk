@@ -224,6 +224,18 @@ func:check_all = int32() {
     if (!(relay check_growth())) { pass 15i32; }
     if (!(relay check_slice_windows())) { pass 16i32; }
     if (!(relay check_bulk_ownership())) { pass 17i32; }
+    Buffer:fresh = relay buffer_create();
+    drop buffer_clear(@fresh);
+    if (raw buffer_len(fresh) != 0i64) { pass 18i32; }
+    relay buffer_putc(@fresh, 65i64);
+    string:after_clear = raw buffer_detach(move(fresh));
+    if (!(raw nstr_eq(after_clear, "A"))) { pass 18i32; }
+
+    Buffer:filled = relay buffer_create();
+    relay buffer_puts(@filled, "before clear");
+    drop buffer_clear(@filled);
+    string:cleared = raw buffer_detach(move(filled));
+    if (cleared.len != 0i64) { pass 19i32; }
     pass 0i32;
 };
 
