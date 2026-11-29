@@ -102,7 +102,11 @@ utf8_iterate(base: string, c: Chunk, pos: int64) -> Utf8Char never fails
     // pos at or past the end of the chunk gives { 0, 0 }
 utf8_encode(cp: int64, buf: Buffer*) -> Result<NIL>   // append cp as UTF-8; cp is a valid scalar or 0xFFFD
 utf8_check(base: string, c: Chunk, buf: Buffer*) -> Result<NIL>
-    // append the chunk with every invalid sequence replaced by U+FFFD
+    // append the chunk with every invalid sequence replaced by U+FFFD.
+    // Replacement consumption is pinned to cmark's validate_utf8 (utf8.c,
+    // utf8proc_valid): the nominal width is checked against the remaining
+    // bytes first, the continuation bytes in order, and the scalar-value
+    // restrictions last, so the U+FFFD grouping matches cmark's exactly.
 utf8_is_space(cp: int64) -> bool never fails          // cmark_utf8proc_is_space
 utf8_is_punct(cp: int64) -> bool never fails          // cmark_utf8proc_is_punctuation_or_symbol
 utf8_case_fold(base: string, c: Chunk, buf: Buffer*) -> Result<NIL>  // append the case-folded form
@@ -165,6 +169,13 @@ scan_html_cdata(base: string, at: int64) -> int64 never fails
 scan_link_title(base: string, at: int64) -> int64 never fails
 scan_dangerous_url(base: string, at: int64) -> int64 never fails
 ```
+
+The four HTML scanners are called at cmark's own offsets and return exactly the `scanners.re` match — which is not the same convention for all four:
+
+- `scan_html_comment` is called at the first `-` of `<!--`, and its pattern includes the terminator: the return covers the whole comment through `-->`, or 0 if there is none. (The short forms `<!-->` and `<!--->` are the caller's special cases, not this scanner's.)
+- `scan_html_pi` is called just after `<?`, `scan_html_declaration` just after `<!`, and `scan_html_cdata` at the `C` of `CDATA[`. Their patterns are body only: the return is the matched body-prefix length, with the terminator (`?>`, `>`, `]]>`) neither counted nor required.
+
+The caller (`cm_inlines`, as cmark's `handle_pointy_brace` does) adds the prefix and suffix lengths itself and rejects a match that runs to the end of the input: a body match is not yet an HTML node. No other scanner in this part carries a caller-side duty of this kind.
 
 ## Part 5 — `node` (module `cm_node`)
 
@@ -239,15 +250,19 @@ node_set_sourcepos(doc: Document*, n: NodeRef, start_line: int64, start_column: 
                    end_line: int64, end_column: int64) never fails
 node_set_flags(doc: Document*, n: NodeRef, open: bool, last_line_blank: bool,
                last_line_checked: bool) never fails               // the blocks part's working flags
-node_append_child(doc: Document*, parent: NodeRef, child: NodeRef) never fails  // detaches child from any siblings first
-node_prepend_child(doc: Document*, parent: NodeRef, child: NodeRef) never fails
-node_insert_before(doc: Document*, sibling: NodeRef, n: NodeRef) never fails
-node_insert_after(doc: Document*, sibling: NodeRef, n: NodeRef) never fails
+node_append_child(doc: Document*, parent: NodeRef, child: NodeRef) -> bool never fails  // detaches child from any siblings first
+node_prepend_child(doc: Document*, parent: NodeRef, child: NodeRef) -> bool never fails
+node_insert_before(doc: Document*, sibling: NodeRef, n: NodeRef) -> bool never fails
+node_insert_after(doc: Document*, sibling: NodeRef, n: NodeRef) -> bool never fails
 node_unlink(doc: Document*, n: NodeRef) never fails
-node_replace(doc: Document*, target: NodeRef, replacement: NodeRef) never fails  // replacement takes target's place; target is unlinked
+node_replace(doc: Document*, target: NodeRef, replacement: NodeRef) -> bool never fails  // replacement takes target's place; target is unlinked
 consolidate_text_nodes(doc: Document*, root: NodeRef) never fails  // merge adjacent Text siblings, as cmark_consolidate_text_nodes does
 doc_ref_lookup(doc: Document, base: string, label: Chunk) -> Result<RefHit>   // see cm_refs for RefHit
 ```
+
+A surgery call returns true when it performed the surgery and false when it refused, having changed nothing. A call refuses when: either ref is invalid (`NO_NODE`, or outside the store); parent == child; the child is an ancestor of the parent (the move would make a cycle); the child is a `DocumentNode`; containment by kind fails cmark's table; or, for `node_insert_before` / `node_insert_after` / `node_replace`, the sibling or target is the root, which has no parent to hang the result on. `node_unlink` is the exception: it returns nothing, because its postcondition — the node is detached — holds whether or not the node had anything to detach from.
+
+The root: `doc_new` leaves the document rootless. The first `node_new(doc, DocumentNode)` makes that node the root; any later `DocumentNode` is an ordinary unattached node. There is no root setter. `node_info` on `NO_NODE` or on a ref outside the store returns a `NodeInfo` whose kind is `None` and whose links are all `NO_NODE`.
 
 The node's tree links change only through the surgery calls (`node_append_child` … `node_replace`); `NodeInfo`'s link fields are a read view, not a handle to write through. One exception to the walk rule below, by name: `consolidate_text_nodes` unlinks merged nodes, and it does not walk with the iterator — it traverses child lists directly, and it runs after `process_inlines` and before rendering, when no walk is in progress. The no-unlink rule binds walks, not it.
 
@@ -268,7 +283,7 @@ Ownership: the `Document` owns every node and every string inside them. No other
 
 ## Part 6 — `references` (module `cm_refs`)
 
-Link reference definitions, keyed by normalised label: case-folded (via `utf8_case_fold`), whitespace-collapsed, at most 1000 bytes of label (longer labels are not definitions and never match, per the spec).
+Link reference definitions, keyed by normalised label: case-folded (via `utf8_case_fold`), whitespace-collapsed, at most 1000 bytes of label (longer labels are not definitions and never match). The 1,000-byte cap is cmark's; the spec's own text says 999 characters — the port follows cmark, deliberately (manager's ruling, 2026-11-29).
 
 ```
 RefMap                                   // owning
