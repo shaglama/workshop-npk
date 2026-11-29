@@ -103,8 +103,9 @@ utf8_iterate(base: string, c: Chunk, pos: int64) -> Utf8Char never fails
 utf8_encode(cp: int64, buf: Buffer*) -> Result<NIL>   // append cp as UTF-8; cp is a valid scalar or 0xFFFD
 utf8_check(base: string, c: Chunk, buf: Buffer*) -> Result<NIL>
     // append the chunk with every invalid sequence replaced by U+FFFD.
-    // Replacement consumption is pinned to cmark's validate_utf8 (utf8.c,
-    // utf8proc_valid): the nominal width is checked against the remaining
+    // Replacement consumption is pinned to cmark's utf8proc_valid (utf8.c,
+    // the static checker cmark_utf8proc_check calls): the nominal width is
+    // checked against the remaining
     // bytes first, the continuation bytes in order, and the scalar-value
     // restrictions last, so the U+FFFD grouping matches cmark's exactly.
 utf8_is_space(cp: int64) -> bool never fails          // cmark_utf8proc_is_space
@@ -174,8 +175,9 @@ The four HTML scanners are called at cmark's own offsets and return exactly the 
 
 - `scan_html_comment` is called at the first `-` of `<!--`, and its pattern includes the terminator: the return covers the whole comment through `-->`, or 0 if there is none. (The short forms `<!-->` and `<!--->` are the caller's special cases, not this scanner's.)
 - `scan_html_pi` is called just after `<?`, `scan_html_declaration` just after `<!`, and `scan_html_cdata` at the `C` of `CDATA[`. Their patterns are body only: the return is the matched body-prefix length, with the terminator (`?>`, `>`, `]]>`) neither counted nor required.
+- `scan_html_pi`'s pattern can match empty, and an empty match is a match: a 0 return from this scanner is an empty body, not a no-match — cmark adds the 3 prefix/suffix bytes anyway, so `<??>` is an HTML node. The other three return 0 only for no match.
 
-The caller (`cm_inlines`, as cmark's `handle_pointy_brace` does) adds the prefix and suffix lengths itself and rejects a match that runs to the end of the input: a body match is not yet an HTML node. No other scanner in this part carries a caller-side duty of this kind.
+The caller (`cm_inlines`, as cmark's `handle_pointy_brace` does) adds the prefix and suffix lengths itself and rejects the match when `pos + total` exceeds the input length, where `pos` is the position of the `<` and `total` includes the prefix and suffix it added: a body match is not yet an HTML node. `scan_html_comment` needs no such check — its pattern includes `-->`, so a return already ends inside the input. No other scanner in this part carries a caller-side duty of this kind. (cmark also sets `FLAG_SKIP_*` guards after a failed scan, purely to avoid quadratic re-scanning; the output does not depend on them, and this contract does not prescribe the mechanism.)
 
 ## Part 5 — `node` (module `cm_node`)
 
@@ -260,7 +262,7 @@ consolidate_text_nodes(doc: Document*, root: NodeRef) never fails  // merge adja
 doc_ref_lookup(doc: Document, base: string, label: Chunk) -> Result<RefHit>   // see cm_refs for RefHit
 ```
 
-A surgery call returns true when it performed the surgery and false when it refused, having changed nothing. A call refuses when: either ref is invalid (`NO_NODE`, or outside the store); parent == child; the child is an ancestor of the parent (the move would make a cycle); the child is a `DocumentNode`; containment by kind fails cmark's table; or, for `node_insert_before` / `node_insert_after` / `node_replace`, the sibling or target is the root, which has no parent to hang the result on. `node_unlink` is the exception: it returns nothing, because its postcondition — the node is detached — holds whether or not the node had anything to detach from.
+A surgery call returns true when it performed the surgery and false when it refused, having changed nothing. A call refuses when: either ref is invalid (`NO_NODE`, or outside the store); parent == child; the child is an ancestor of the parent (the move would make a cycle); the child is a `DocumentNode`; containment by kind fails cmark's table; or, for `node_insert_before` / `node_insert_after` / `node_replace`, the sibling or target has no parent (the root, or any unattached node). Insertion also refuses when the node being inserted is the sibling or target itself (`n` == `sibling`; `replacement` == `target`): cmark does not check this and corrupts its tree on it — the unlinked node ends up linked to itself — so the port refuses, a deliberate departure from cmark recorded like the label cap in Part 6. `node_unlink` is the exception: it returns nothing, because its postcondition — the node is detached — holds whether or not the node had anything to detach from.
 
 The root: `doc_new` leaves the document rootless. The first `node_new(doc, DocumentNode)` makes that node the root; any later `DocumentNode` is an ordinary unattached node. There is no root setter. `node_info` on `NO_NODE` or on a ref outside the store returns a `NodeInfo` whose kind is `None` and whose links are all `NO_NODE`.
 
@@ -283,7 +285,7 @@ Ownership: the `Document` owns every node and every string inside them. No other
 
 ## Part 6 — `references` (module `cm_refs`)
 
-Link reference definitions, keyed by normalised label: case-folded (via `utf8_case_fold`), whitespace-collapsed, at most 1000 bytes of label (longer labels are not definitions and never match). The 1,000-byte cap is cmark's; the spec's own text says 999 characters — the port follows cmark, deliberately (manager's ruling, 2026-11-29).
+Link reference definitions, keyed by normalised label: case-folded (via `utf8_case_fold`), whitespace-collapsed, at most 1000 bytes of label (longer labels are not definitions and never match). The 1,000-byte cap is cmark's; the spec's own text says 999 characters — the port follows cmark, deliberately (manager's ruling, 2026-11-29). The cap applies to the raw label in bytes — the bytes between the brackets as scanned, backslashes included — not to the normalised key: case folding can change a label's length (ß folds to ss), and it is the raw length that is refused past 1,000.
 
 ```
 RefMap                                   // owning
