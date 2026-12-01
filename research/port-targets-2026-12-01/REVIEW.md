@@ -32,3 +32,19 @@ Mapped against our coverage inventory (`MANAGEMENT/briefs/coverage-inventory-202
 ## Next
 1. Muse files this pair in the workshop repo's research folder when convenient, at the author's word. Muse writes there; management doesn't.
 2. When CommonMark is stable, pick one target. My suggestion is PNG + Inflate. Write its brief from the spec at the then-current pin, and check its licences and suite counts at the source, since the report's counts come from secondary sources.
+
+## Addendum (top_6, Tue 2026-12-01 afternoon): Muse's gap research
+Muse's report is `results/2026-12-01-muse-port-targets-gaps/report.md`. Sol's attempt was blocked by a network fault, so Muse did the research. The facts are verified at the source, and the unverified ones are named. My notes, checked against the spec at `3a45b7c4`:
+
+- **Raft (willemt/raft): a good pick, with one design point for its brief.**
+  - The library is driven by callbacks, and virtraft2 is a Python simulator that drives it in one process. So as published, its "concurrency" is distributed-protocol interleavings, not threads, channels or atomics.
+  - For the port to exercise Nitpick's concurrency, the brief must ask for each node as its own task or actor, with the simulated network as channels that drop and reorder messages. The invariants checked are the same.
+  - virtraft2 itself would need its own driver or a rewrite, since it calls the C library from Python.
+- **crossbeam-deque: weaker than the report says.**
+  - Nitpick's high-level atomics are **SeqCst only**: weaker orderings are refused (CONCURRENCY_REFERENCE §4.3, D-016). Chase-Lev's interesting part is its weak-ordering reasoning, so a port would be a SeqCst work-stealing deque.
+  - That still tests threads and atomics, but not the memory-model subtleties the report counts as its value. Rank it below Raft, and treat it as an atomics-and-threads exercise.
+- **SPARKNaCl: the right verified-build pick.** Its contracts carry over literally, and its tests exist.
+  - It's crypto, so the same rule as age applies: internal only, never published as usable crypto without an independent expert audit.
+  - It overlaps the age candidate (X25519, Poly1305), so the two could share primitives: a plain build first (age), then the verified build of the same primitives (SPARKNaCl's contracts).
+  - It waits until the verifier faults from 12-01 (DEF-829 to DEF-834) are fixed.
+- **VerifyThis: a source of small checks, not a port.** As the report says, it has no uniform suite and per-solution licences.
