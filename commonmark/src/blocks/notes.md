@@ -1,6 +1,6 @@
 Queue line done: 2. `next` — **Options re-point fix** (src/blocks/): import `Options` from `cm_buffer` (the 2026-12-01 ruling; Sol's declaration landed 2026-12-02, manager-reviewed sound — this line is unblocked), delete `src/blocks/cm_options.npk`, and re-run the blocks writer harness to 120/120 at both levels. Nothing else in the part changes.
 
-Removed `src/blocks/cm_options.npk`. The writer check constructs `cm_buffer`’s `Options` and passes it to `parser_new`. After the deletion, `python3 -B commonmark/src/blocks/checks/check.py` passed all 120 tree and lookup comparisons at each of `-O0` and `-O2` with compiler pin `3a45b7c4`. [Test log](checks/check.log)
+Removed `src/blocks/cm_options.npk`. The parser and its writer check already used the shared `Options` through their `cm_buffer` imports. After the deletion, the blocks writer harness passed all 120 tree and lookup comparisons at each of `-O0` and `-O2` with compiler pin `3a45b7c4`. [Test log](checks/check.log)
 
 ---
 
@@ -10,7 +10,7 @@ Queue line done: 1. `next` — **blocks part** (src/blocks/). Brief: `briefs/blo
 
 Both dependencies cited in the earlier session have landed. The parser installs the budget on the filled map before transferring it to the document. The budget-setter amendment is present in Part 6, superseding the brief's request to mark it pending.
 
-The three Part 7 entry points are in `cm_blocks.npk`. The shared six-flag `Options` declaration lives in the standalone `cm_options.npk` beside it. The driver, inlines and renderer can import that type directly. Positions are byte-based even with tab indentation. Each scanner receives a complete normalized line. Fenced info is entity-decoded, ASCII-whitespace-trimmed and backslash-unescaped at close. Setext conversion uses Part 5's replacement operation to preserve the paragraph's position among its siblings.
+The three Part 7 entry points are in `cm_blocks.npk`. The shared six-flag `Options` declaration lives in `cm_buffer` (the 2026-12-01 ownership ruling); the parser and its check import it from there, and the driver, inlines and renderer do the same. (The part's own `cm_options.npk` was removed by the re-point fix, 2026-12-02.) Positions are byte-based even with tab indentation. Each scanner receives a complete normalized line. Fenced info is entity-decoded, ASCII-whitespace-trimmed and backslash-unescaped at close. Setext conversion uses Part 5's replacement operation to preserve the paragraph's position among its siblings.
 
 ### Writer checks
 
