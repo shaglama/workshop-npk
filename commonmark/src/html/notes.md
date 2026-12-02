@@ -1,86 +1,63 @@
-Queue line blocked: 2. `next` — **html part** (src/html/). Brief: `briefs/html.md` (posted 2026-11-29). Starts when the budget-charging fix lands.
+Queue line done: 2. `next` — **html part** (src/html/). Brief: `briefs/html.md` (posted 2026-11-29).
 
 # Notes — Part 9: `html` (module `cm_html`)
 
 Writer: Neon (Google)
-Date: 2026-12-01
+Date: 2026-12-02
 Compiler pin: `3a45b7c4` (`pin/npkc` sha256 `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`, `pin/npkrt.o` sha256 `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`), Ubuntu LLVM / LLD `20.1.2`.
 
-## Blocker: `Options` has no owning module in `INTERFACES.md` or any landed part
+## Summary
 
-`commonmark/INTERFACES.md` ("Shared conventions", lines 41–52) specifies **one** shared plain-data struct passed by value:
+Implemented `cm_html` in `commonmark/src/html/cm_html.npk` against `commonmark/INTERFACES.md` Part 9 (as amended 2026-12-01), `commonmark/briefs/html.md`, and cmark 0.31.2 `src/html.c`.
 
-```
-Options = {
-    sourcepos: bool,
-    hardbreaks: bool,
-    nobreaks: bool,
-    unsafe: bool,
-    validate_utf8: bool,
-    smart: bool
-}
-```
+### Contract & Architecture
 
-and uses that same `Options` type across four modules:
+- **Exported signature:** `pub func:render_html = string(Document:doc, int64:root, Options:opts)` (returns `Result<string>`). Takes `doc` lent, walks the tree exclusively with `cm_node`'s `iter_new` / `iter_next`, and mutates nothing.
+- **Imports (acyclic, subset of frozen graph):** `cm_buffer` (including the single shared `Options` declaration), `cm_scan` (`scan_dangerous_url`), `cm_node`, and `cm_escape` (`escape_html_into`, `escape_href_into`).
+- **Error relay rule:** Every fallible call inside `cm_html.npk` (`buffer_create`, `buffer_puts`, `buffer_putc`, `escape_html_into`, `escape_href_into`, `node_literal`, `node_code_info`, `node_link_url`, `node_link_title`, `node_custom_on_enter`, `node_custom_on_exit`, and internal helpers) uses `relay` so any error propagates unchanged to `render_html`'s caller. No `main`, no `failsafe`, and no error constants.
 
-- Part 7 (`cm_blocks`): `parser_new(opts: Options) -> Result<Parser>`
-- Part 8 (`cm_inlines`): `process_inlines(doc: Document*, opts: Options) -> Result<NIL>`
-- Part 9 (`cm_html`): `render_html(doc: Document, root: NodeRef, opts: Options) -> Result<string>`
-- Part 10 (`cm_main`): constructs one `opts` and passes it to `parser_new(opts)`, `process_inlines(@document, opts)`, and `render_html(document, doc_root(document), opts)`.
+### cmark 0.31.2 `src/html.c` Behaviour Implemented
 
-However:
+- **Conditional newline (`cr`):** Because `cm_buffer.Buffer`'s backing storage is hidden, `RenderCtx.last_was_nl` tracks whether the most recently appended byte was `'\n'`, checked together with `buffer_len > 0`. Every output wrapper (`emit_str`, `emit_byte`, `emit_html_escaped`, `emit_href_escaped`, `emit_int`) maintains `last_was_nl` identically to `html->size && html->ptr[html->size - 1] != '\n'`.
+- **Non-secure HTML escaping:** All text, inline code, code blocks, code info first-word classes, link/image titles, and image alt text call `escape_html_into(..., false)`, escaping only `"`, `&`, `<`, `>` and leaving `'` and `/` literal (matching `houdini_escape_html0(..., 0)` and `reviews/escape.md`).
+- **Raw HTML (`HtmlBlock` / `HtmlInline`):** Under `opts.unsafe`, emitted raw (`HtmlBlock` bracketed by `cr()`, `HtmlInline` without). Under `!opts.unsafe`, emits the literal placeholder `<!-- raw HTML omitted -->` (`HtmlBlock` bracketed by `cr()`, `HtmlInline` without). Inside an `Image`'s alt text (`ctx.plain != NO_NODE`), `HtmlInline` is HTML-escaped regardless of `opts.unsafe`.
+- **Image alt-text plain mode (`ctx.plain`):** Stores the outer `Image` `NodeRef` so nested `Image` nodes do not exit plain mode early. Inside plain mode, `Text`, `Code`, and `HtmlInline` are HTML-escaped, `Softbreak` and `Linebreak` emit a single space `' '` (even under `opts.hardbreaks`), and container tags (`Emph`, `Strong`, `Link`, nested `Image`, `CustomInline`) are suppressed while their children are visited.
+- **Dangerous URLs (`Link` / `Image`):** Checked at offset 0 with `cm_scan.scan_dangerous_url` on the stored cleaned destination (`node_link_url`). Unless `opts.unsafe`, dangerous schemes (`javascript:`, `vbscript:`, `file:`, and `data:` other than `data:image/png|gif|jpeg|webp`, case-insensitive) emit an empty `href=""` / `src=""` while still rendering any `title` attribute. Safe destinations are escaped via `cm_escape.escape_href_into`.
+- **Breaks:** `Linebreak` always renders `"<br />\n"`. `Softbreak` renders `"<br />\n"` when `opts.hardbreaks`, else `" "` when `opts.nobreaks`, else `"\n"` (`hardbreaks` takes precedence over `nobreaks`).
+- **Code blocks:** Gated on `code_info.len > 0` (matching `html.c`, not `fenced`), extracting the prefix up to the first ASCII whitespace (`cmark_isspace`: `' '`, `'\t'`, `'\n'`, `'\v'`, `'\f'`, `'\r'`, not Unicode space) and HTML-escaping it into `class="language-..."`. `data-sourcepos` is placed on `<pre>`, not `<code>`.
+- **Lists & paragraphs:** Tightness checks whether the paragraph's grandparent is a `List` with `tight == true` (so a paragraph inside a `BlockQuote` inside a tight list item still renders `<p>`). Ordered lists omit `start` only when `start == 1`; when `opts.sourcepos` is set, `data-sourcepos` precedes `start="..."`.
+- **Sourcepos:** Emitted as ` data-sourcepos="sl:sc-el:ec"` on the seven block HTML elements `html.c` annotates (`BlockQuote`, `List`, `Item`, `Heading`, `CodeBlock`'s `<pre>`, `ThematicBreak`, and non-tight `Paragraph`) and never on `DocumentNode`, tight `Paragraph`, `HtmlBlock`, `CustomBlock`, or any inline.
+- **Custom nodes:** `CustomBlock` emits `on_enter` / `on_exit` raw bracketed by `cr()`; `CustomInline` emits `on_enter` / `on_exit` raw without `cr()`.
 
-1. **No module is designated to own `Options`.** Unlike `Chunk` (the other struct in "Shared conventions", which `PLAN.md` and `INTERFACES.md` explicitly place in `cm_buffer`), neither `INTERFACES.md` nor `PLAN.md` assigns `Options` to any module.
-2. **None of the six landed modules exports `Options`.** Searching `commonmark/src/` (`cm_buffer.npk`, `cm_scan.npk`, `cm_utf8.npk`, `cm_escape.npk`, `cm_refs.npk`, `cm_node.npk`) finds zero `Options` declarations.
-3. **Defining `Options` locally in `cm_html` cannot satisfy the contract.** In Nitpick, structs are **nominally typed per module**. Because `cm_blocks`, `cm_inlines`, and `cm_html` are siblings in the frozen acyclic import graph (none may import another), if each defines its own `pub struct:Options`:
-   - Passing one `Options` value across two modules fails type checking with `NITPICK-TYPE-007`.
-   - Wildcard-importing two modules that both export `Options` fails with `NITPICK-RESOLVE-008`.
-   - The manager's independent seam suite (`tests/seams/html/`, written from `INTERFACES.md` alone) has no contract-defined module from which to import `Options`.
-4. **Probes run at pin `3a45b7c4` (LLVM/LLD 20.1.2):**
-   - **Probe 1a (cross-module nominal mismatch):** two modules `a.npk` and `b.npk` each defining identical `pub struct:Options` (all six contract fields), imported into `m1.npk` (`use "./a.npk".{Options, fa}; use "./b.npk".{fb};`), passing one `Options` value to `fa(o)` and `fb(o)`:
-     - `pin/npkc m1.npk -o m1.ll` -> exit `1`:
-       `NITPICK-TYPE-007 m1.npk:10:22: expected \`Options\`, found \`Options\``
-   - **Probe 1b (wildcard collision):** `m2.npk` with `use "./a.npk".*; use "./b.npk".*;`:
-     - `pin/npkc m2.npk -o m2.ll` -> exit `1`:
-       `warning NITPICK-RESOLVE-008 m2.npk:3:1: \`Options\` is exported by an earlier import and also by \`./b.npk\`; the earlier import is bound — import one of them by name to say which`
-   - **Probe 2 (single shared `Options` + field-name check):** one module `a.npk` exporting `pub struct:Options` with all six contract field names (`sourcepos`, `hardbreaks`, `nobreaks`, `unsafe`, `validate_utf8`, `smart`), imported by both `shared_b.npk` and `m3.npk`, built and run at `-O0` and `-O2`:
-     - `npkc` exit `0` (empty stderr); `-O0` exit `0` (empty stderr); `-O2` exit `0` (empty stderr).
-     - Confirms `Options` and all six field names (including `unsafe`, which is not a reserved keyword) are valid Nitpick identifiers and require no renaming.
+## Writer Checks & Spec Section Coverage
 
-### What is needed to unblock
+`commonmark/src/html/checks/check_html.npk` (runner `commonmark/src/html/checks/check.py`, log `commonmark/src/html/checks/check.log`) builds documents directly via `cm_node` and checks `render_html` byte-for-byte across 10 groups at both `-O0` and `-O2`:
 
-A manager contract PR naming the single owning module for `Options` and landing the declaration there. In the existing acyclic import graph, two natural homes require **zero** new edges:
+1. Empty / rootless / out-of-range roots, subtree roots (`Paragraph`, `Text`), repeated rendering with different `Options` (non-mutation).
+2. Leaf blocks & escaping — covers **§4.1 Thematic breaks** (spec ex 77), **§4.2 ATX headings / §4.3 Setext headings** (`<h1>`–`<h6>`, spec ex 62), **§5.1 Block quotes** (nested & empty), **§2.2 / §6.9 Textual content** (non-secure escaping of `& < > "` with literal `'` and `/`, plus UTF-8 multibyte preservation).
+3. Lists — covers **§5.2 List items** and **§5.3 Lists** (tight and loose bullet lists, empty items per spec ex 280 & 314, ordered starts 1 / 0 / 3 per spec ex 266 & 301, nested mixed lists per spec ex 298, tight paragraph followed by nested list, and blockquote inside tight list item).
+4. Code blocks — covers **§4.4 Indented code blocks** (spec ex 112) and **§4.5 Fenced code blocks** (no info per spec ex 119, multi-word info per spec ex 143, empty body per spec ex 144, non-secure escaping in info, tab delimiter, U+00A0 NBSP non-splitting, info-gated `fenced=false`, leading-space info).
+5. Inlines, links & images — covers **§6.1 Code spans**, **§6.2 Emphasis and strong emphasis**, **§6.3 Links** (href percent-escaping including UTF-8, `&amp;`, `&#x27;`, preserved `%20`, empty URL, HTML-escaped title), and **§6.4 Images** (empty alt per spec ex 580, title & emphasis alt per spec ex 572, nested image + link + code + inline HTML + softbreak + linebreak + custom inline in plain alt mode under default and `hardbreaks+unsafe`, plus direct `Image` subtree root).
+6. Raw HTML — covers **§4.6 HTML blocks** and **§6.6 Raw HTML** under `unsafe=false` (`<!-- raw HTML omitted -->`) and `unsafe=true` (verbatim, with `cr()` handling trailing-newline and no-trailing-newline HTML blocks and tight list items).
+7. Dangerous & safe URLs — covers cmark's `UNSAFE` filtering on both `Link` and `Image` (`javascript:`, mixed-case `JaVaScRiPt:`, `vbscript:`, `file:`, `data:text/html`, `data:image/svg+xml` blocked under `unsafe=false` while preserving `title`; `data:image/png|gif|jpeg|webp` case-insensitively allowed; all emitted under `unsafe=true`).
+8. Breaks — covers **§6.7 Hard line breaks** and **§6.8 Soft line breaks** across all four `(hardbreaks, nobreaks)` combinations, including `hardbreaks` precedence over `nobreaks`.
+9. Sourcepos — covers `opts.sourcepos` on and off across all block elements (`h1`, `blockquote`, loose `p`, `hr`, `pre`, `ol` with `start`, `ul`, `li`) and verifying omission on `DocumentNode`, tight `p`, `HtmlBlock`, and inlines, including multi-digit line/column numbers.
+10. Custom nodes — covers `CustomBlock` (with and without trailing `\n` on `on_enter`/`on_exit`, empty strings, unaffected by `unsafe=false`) and `CustomInline`.
 
-- **`cm_node` (`src/node/cm_node.npk`)** — already imported by `cm_blocks`, `cm_inlines`, `cm_html`, and `cm_main`, and already owns the document/AST types.
-- **`cm_buffer` (`src/buffer/cm_buffer.npk`)** — already owns `Chunk` from the same "Shared conventions" section and is imported by `cm_blocks`, `cm_inlines`, `cm_html`, and `cm_main`.
-- (Alternatively, a new leaf `cm_options` module if the manager prefers adding an import-graph edge.)
+(Not applicable to `cm_html` directly because handled by upstream parsers: §2.1–2.4 tabs/backslash/entity unescaping, §4.7 link reference definitions, §6.5 autolink parsing, `validate_utf8`, `smart`.)
 
-None of `src/node/`, `src/buffer/`, or a new module path is in `commonmark/assign/neon.txt`. Placing `Options` in `src/utf8/` or `src/escape/` would be silent contract drift into an unrelated utility module. Per `INTERFACES.md` ("If a writer finds this contract cannot be implemented as written, they stop and raise it with the manager rather than deviating silently") and `briefs/html.md`, work stops here until `Options` has an approved home. Note that this same blocker affects `cm_blocks` (`parser_new`) and `cm_inlines` (`process_inlines`).
+### Cross-module `Options` integration check
 
-## Secondary contract question to settle in the same PR (raw HTML when `!opts.unsafe`)
+Also verified via a standalone temporary probe importing `cm_buffer`, `cm_node`, `cm_blocks`, and `cm_html` together: a single `Options` value constructed from `cm_buffer.Options` passes cleanly into both `cm_blocks.parser_new` and `cm_html.render_html` and produces identical HTML output at `-O0` and `-O2` with zero compiler diagnostics, confirming the 2026-12-01 `Options` ownership ruling end to end.
 
-Before writing `cm_html` and `tests/seams/html/`, please also rule on a discrepancy between `INTERFACES.md` / `briefs/html.md` and cmark 0.31.2 `src/html.c`:
+### Results
 
-- **`INTERFACES.md` Part 9 (line 377):** *"raw HTML is escaped unless `opts.unsafe`"*
-- **`briefs/html.md` (line 22):** *"Raw HTML is escaped unless `opts.unsafe` — `HtmlBlock` and `HtmlInline` content renders verbatim only under the flag; otherwise it goes through the same escaping as text."*
-- **cmark 0.31.2 `src/html.c`:** When `!(options & CMARK_OPT_UNSAFE)`, cmark does **not** HTML-escape raw HTML; it emits the literal placeholder comment `<!-- raw HTML omitted -->` for both `CMARK_NODE_HTML_BLOCK` (bracketed by `cr(html)` before and after) and `CMARK_NODE_HTML_INLINE` (no `cr`). Only inside an image's `alt="..."` (`state->plain != NULL`) does `html.c` HTML-escape `CMARK_NODE_HTML_INLINE`.
+- `python3 commonmark/src/html/checks/check.py`: **PASS** at `-O0` and `-O2` (all 10 groups, zero compiler warnings/diagnostics, byte-identical output; full log in `commonmark/src/html/checks/check.log`).
 
-Please confirm whether `cm_html` should match **cmark 0.31.2** (`<!-- raw HTML omitted -->`, amending Part 9 and `briefs/html.md` as was done for `clean_url`/`clean_title`) or deliberately diverge from cmark by HTML-escaping raw HTML nodes when `opts.unsafe == false`.
+## Previous Session History (Resolved)
 
-### Minor `html.c` details checked alongside (non-blocking)
-
-- **`Linebreak` and `hardbreaks` `Softbreak`:** `briefs/html.md` line 25 abbreviates `<br />`; cmark `html.c` and the CommonMark spec examples (e.g. examples 633–650) emit `"<br />\n"` (with trailing newline), and `hardbreaks` takes precedence over `nobreaks` if both flags are true.
-- **`CodeBlock` info class:** cmark `html.c` checks `info.len > 0` (emitting `class="language-<first-word>"` up to the first ASCII whitespace `cmark_isspace`) rather than gating on `info.fenced`, because indented code blocks carry an empty `info`. Confirming whether `cm_html` should follow `html.c` (`info.len > 0`) or gate on `fenced && info.len > 0` avoids any mismatch on hand-built seam fixtures.
-- **`Link`/`Image` URLs:** `node_link_url` already holds the `clean_url`-cleaned destination stored by `cm_refs` / `cm_inlines`. `cm_html` checks `scan_dangerous_url(url, 0)` on that stored URL and writes it via `escape_href_into` without calling `clean_url` a second time, matching `html.c`.
-
-## Other dependencies audited (all ready)
-
-All other `cm_html` dependencies in `cm_buffer`, `cm_scan` (`scan_dangerous_url`), `cm_escape` (`escape_html_into` non-secure mode, `escape_href_into`), and `cm_node` (all 21 `NodeKind` values, `ListType`, `NodeInfo`, all string getters, `iter_new`/`iter_next` accepting lent `Document`) were checked against `INTERFACES.md` and `html.c` and have no missing exports or signature conflicts.
-
-## Queue status
-
-Neon has no further `next` or `ready` queue line after line 2 in `commonmark/QUEUE.md`.
+The 2026-12-01 session stopped and raised the missing owning module for `Options` and the raw-HTML `!opts.unsafe` contract discrepancy. Both were resolved by the manager's 2026-12-01 contract amendment (`0137b789`) and Sol's 2026-12-02 `cm_buffer.Options` declaration, unblocking this implementation.
 
 ## Compiler notes
 
-None. Nominal per-module struct typing (`NITPICK-TYPE-007`) and wildcard ambiguity (`NITPICK-RESOLVE-008`) are documented Nitpick semantics, not compiler faults. Probe 2 compiled and ran cleanly with identical exit 0 at `-O0` and `-O2` on compiler pin `3a45b7c4`.
+None. `cm_html` and its writer check harness compiled cleanly with zero warnings and produced identical passing results at `-O0` and `-O2` on compiler pin `3a45b7c4`.

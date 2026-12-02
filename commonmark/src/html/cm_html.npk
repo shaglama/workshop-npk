@@ -1,0 +1,432 @@
+// cm_html — HTML renderer for CommonMark documents.
+// Part 9 of the Nitpick port of cmark 0.31.2 (CommonMark -> HTML).
+// Written by Neon (Google).
+//
+// Ported from cmark 0.31.2 (src/html.c, John MacFarlane and contributors),
+// under the BSD-2-Clause notices in ../../LICENSES/COPYING.
+
+mod:cm_html;
+
+use "../buffer/cm_buffer.npk".{
+    Buffer, Chunk, Options,
+    buffer_create, buffer_puts, buffer_putc, buffer_len, buffer_detach,
+    chunk_of, chunk_all
+};
+use "../scan/cm_scan.npk".{scan_dangerous_url};
+use "../node/cm_node.npk".{
+    NO_NODE, NodeKind, ListType, NodeInfo, Document, Event, Step, Iter,
+    node_info, node_literal, node_code_info, node_link_url, node_link_title,
+    node_custom_on_enter, node_custom_on_exit, iter_new, iter_next
+};
+use "../escape/cm_escape.npk".{escape_html_into, escape_href_into};
+
+struct:RenderCtx = {
+    int64:plain;
+    bool:last_was_nl;
+    Options:opts;
+};
+
+// cmark_isspace: ASCII whitespace (' ', '\t', '\n', '\v', '\f', '\r').
+func:is_ascii_space = bool(uint8:b) never fails {
+    pass (b == 32u8 || (b >= 9u8 && b <= 13u8));
+};
+
+func:emit_str = NIL(Buffer->:html, RenderCtx->:ctx, string:s) {
+    if (s.len == 0i64) {
+        pass NIL;
+    }
+    discard(relay buffer_puts(html, s));
+    fixed uint8[]:bs = string_bytes(s);
+    ctx.last_was_nl = (bs[s.len - 1i64] == 10u8);
+    pass NIL;
+};
+
+func:emit_byte = NIL(Buffer->:html, RenderCtx->:ctx, int64:b) {
+    discard(relay buffer_putc(html, b));
+    ctx.last_was_nl = (b == 10i64);
+    pass NIL;
+};
+
+// Conditional newline: matches cmark html.c's cr(html).
+func:emit_cr = NIL(Buffer->:html, RenderCtx->:ctx) {
+    if ((raw buffer_len(<-html)) > 0i64 && !ctx.last_was_nl) {
+        discard(relay buffer_putc(html, 10i64));
+        ctx.last_was_nl = true;
+    }
+    pass NIL;
+};
+
+// Non-secure HTML escaping (houdini_escape_html0 with secure = 0):
+// escapes only '"', '&', '<', '>', leaving '\'' and '/' literal.
+// Because '\n' is never escaped and no escape sequence ends in '\n',
+// the output ends with '\n' iff the effective input slice ends with '\n'.
+func:emit_html_escaped = NIL(Buffer->:html, RenderCtx->:ctx, string:base, Chunk:c) {
+    if (c.off < 0i64 || c.len <= 0i64 || c.off >= base.len) {
+        pass NIL;
+    }
+    int64:eff_len = c.len;
+    int64:avail = base.len - c.off;
+    if (avail < eff_len) {
+        eff_len = avail;
+    }
+    discard(relay escape_html_into(html, base, Chunk{ off: c.off, len: eff_len }, false));
+    fixed uint8[]:bs = string_bytes(base);
+    ctx.last_was_nl = (bs[c.off + eff_len - 1i64] == 10u8);
+    pass NIL;
+};
+
+// Percent-escaped href output (houdini_escape_href).
+// '\n' is always percent-encoded as "%0A", so any non-empty output never ends in '\n'.
+func:emit_href_escaped = NIL(Buffer->:html, RenderCtx->:ctx, string:base, Chunk:c) {
+    if (c.off < 0i64 || c.len <= 0i64 || c.off >= base.len) {
+        pass NIL;
+    }
+    int64:eff_len = c.len;
+    int64:avail = base.len - c.off;
+    if (avail < eff_len) {
+        eff_len = avail;
+    }
+    discard(relay escape_href_into(html, base, Chunk{ off: c.off, len: eff_len }));
+    ctx.last_was_nl = false;
+    pass NIL;
+};
+
+// Format a signed 64-bit integer in base 10 without overflowing on INT64_MIN.
+func:emit_int = NIL(Buffer->:html, RenderCtx->:ctx, int64:val) {
+    if (val == 0i64) {
+        discard(relay emit_byte(html, ctx, 48i64));
+        pass NIL;
+    }
+    bool:neg = (val < 0i64);
+    int64:n = val;
+    if (n > 0i64) {
+        n = 0i64 - n;
+    }
+    int64[24]:digits = [
+        0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64,
+        0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64,
+        0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64
+    ];
+    int64:count = 0i64;
+    int64:steps = 20i64;
+    while (n != 0i64 && steps > 0i64) decreases steps {
+        int64:rem = n % 10i64;
+        digits[count] = 0i64 - rem;
+        count = count + 1i64;
+        n = n / 10i64;
+        steps = steps - 1i64;
+    }
+    if (neg) {
+        discard(relay emit_byte(html, ctx, 45i64));
+    }
+    int64:i = count;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        discard(relay emit_byte(html, ctx, 48i64 + digits[i]));
+    }
+    pass NIL;
+};
+
+// Emit data-sourcepos="sl:sc-el:ec" when opts.sourcepos is set.
+func:emit_sourcepos = NIL(Buffer->:html, RenderCtx->:ctx, NodeInfo:info) {
+    if (!ctx.opts.sourcepos) {
+        pass NIL;
+    }
+    discard(relay emit_str(html, ctx, " data-sourcepos=\""));
+    discard(relay emit_int(html, ctx, info.start_line));
+    discard(relay emit_byte(html, ctx, 58i64));
+    discard(relay emit_int(html, ctx, info.start_column));
+    discard(relay emit_byte(html, ctx, 45i64));
+    discard(relay emit_int(html, ctx, info.end_line));
+    discard(relay emit_byte(html, ctx, 58i64));
+    discard(relay emit_int(html, ctx, info.end_column));
+    discard(relay emit_byte(html, ctx, 34i64));
+    pass NIL;
+};
+
+func:render_node = NIL(Document:doc, int64:node, Event:ev, Buffer->:html, RenderCtx->:ctx) {
+    bool:entering = (ev == Event.Enter);
+    NodeInfo:info = raw node_info(doc, node);
+
+    // Exiting the image node that started plain alt-text rendering restores normal mode.
+    if (ctx.plain == node) {
+        ctx.plain = NO_NODE;
+    }
+
+    if (ctx.plain != NO_NODE) {
+        pick (info.kind) {
+            (NodeKind.Text, NodeKind.Code, NodeKind.HtmlInline) {
+                string:lit = relay node_literal(doc, node);
+                discard(relay emit_html_escaped(html, ctx, lit, raw chunk_all(lit)));
+            },
+            (NodeKind.Linebreak, NodeKind.Softbreak) {
+                discard(relay emit_byte(html, ctx, 32i64));
+            },
+            (*) {}
+        }
+        pass NIL;
+    }
+
+    pick (info.kind) {
+        (NodeKind.None, NodeKind.DocumentNode) {},
+
+        (NodeKind.BlockQuote) {
+            if (entering) {
+                discard(relay emit_cr(html, ctx));
+                discard(relay emit_str(html, ctx, "<blockquote"));
+                discard(relay emit_sourcepos(html, ctx, info));
+                discard(relay emit_str(html, ctx, ">\n"));
+            } else {
+                discard(relay emit_cr(html, ctx));
+                discard(relay emit_str(html, ctx, "</blockquote>\n"));
+            }
+        },
+
+        (NodeKind.List) {
+            if (entering) {
+                discard(relay emit_cr(html, ctx));
+                if (info.list.list_type == ListType.Bullet) {
+                    discard(relay emit_str(html, ctx, "<ul"));
+                    discard(relay emit_sourcepos(html, ctx, info));
+                    discard(relay emit_str(html, ctx, ">\n"));
+                } else if (info.list.start == 1i64) {
+                    discard(relay emit_str(html, ctx, "<ol"));
+                    discard(relay emit_sourcepos(html, ctx, info));
+                    discard(relay emit_str(html, ctx, ">\n"));
+                } else {
+                    discard(relay emit_str(html, ctx, "<ol"));
+                    discard(relay emit_sourcepos(html, ctx, info));
+                    discard(relay emit_str(html, ctx, " start=\""));
+                    discard(relay emit_int(html, ctx, info.list.start));
+                    discard(relay emit_str(html, ctx, "\">\n"));
+                }
+            } else {
+                if (info.list.list_type == ListType.Bullet) {
+                    discard(relay emit_str(html, ctx, "</ul>\n"));
+                } else {
+                    discard(relay emit_str(html, ctx, "</ol>\n"));
+                }
+            }
+        },
+
+        (NodeKind.Item) {
+            if (entering) {
+                discard(relay emit_cr(html, ctx));
+                discard(relay emit_str(html, ctx, "<li"));
+                discard(relay emit_sourcepos(html, ctx, info));
+                discard(relay emit_byte(html, ctx, 62i64));
+            } else {
+                discard(relay emit_str(html, ctx, "</li>\n"));
+            }
+        },
+
+        (NodeKind.Heading) {
+            if (entering) {
+                discard(relay emit_cr(html, ctx));
+                discard(relay emit_str(html, ctx, "<h"));
+                discard(relay emit_int(html, ctx, info.heading.level));
+                discard(relay emit_sourcepos(html, ctx, info));
+                discard(relay emit_byte(html, ctx, 62i64));
+            } else {
+                discard(relay emit_str(html, ctx, "</h"));
+                discard(relay emit_int(html, ctx, info.heading.level));
+                discard(relay emit_str(html, ctx, ">\n"));
+            }
+        },
+
+        (NodeKind.CodeBlock) {
+            discard(relay emit_cr(html, ctx));
+            string:code_info = relay node_code_info(doc, node);
+            if (code_info.len == 0i64) {
+                discard(relay emit_str(html, ctx, "<pre"));
+                discard(relay emit_sourcepos(html, ctx, info));
+                discard(relay emit_str(html, ctx, "><code>"));
+            } else {
+                fixed uint8[]:ibs = string_bytes(code_info);
+                int64:first_tag = 0i64;
+                while (first_tag < code_info.len) decreases code_info.len - first_tag {
+                    if (raw is_ascii_space(ibs[first_tag])) { break; }
+                    first_tag = first_tag + 1i64;
+                }
+                discard(relay emit_str(html, ctx, "<pre"));
+                discard(relay emit_sourcepos(html, ctx, info));
+                discard(relay emit_str(html, ctx, "><code class=\"language-"));
+                discard(relay emit_html_escaped(html, ctx, code_info, raw chunk_of(code_info, 0i64, first_tag)));
+                discard(relay emit_str(html, ctx, "\">"));
+            }
+            string:lit = relay node_literal(doc, node);
+            discard(relay emit_html_escaped(html, ctx, lit, raw chunk_all(lit)));
+            discard(relay emit_str(html, ctx, "</code></pre>\n"));
+        },
+
+        (NodeKind.HtmlBlock) {
+            discard(relay emit_cr(html, ctx));
+            if (ctx.opts.unsafe) {
+                string:lit = relay node_literal(doc, node);
+                discard(relay emit_str(html, ctx, lit));
+            } else {
+                discard(relay emit_str(html, ctx, "<!-- raw HTML omitted -->"));
+            }
+            discard(relay emit_cr(html, ctx));
+        },
+
+        (NodeKind.CustomBlock) {
+            discard(relay emit_cr(html, ctx));
+            if (entering) {
+                string:s = relay node_custom_on_enter(doc, node);
+                discard(relay emit_str(html, ctx, s));
+            } else {
+                string:s = relay node_custom_on_exit(doc, node);
+                discard(relay emit_str(html, ctx, s));
+            }
+            discard(relay emit_cr(html, ctx));
+        },
+
+        (NodeKind.ThematicBreak) {
+            discard(relay emit_cr(html, ctx));
+            discard(relay emit_str(html, ctx, "<hr"));
+            discard(relay emit_sourcepos(html, ctx, info));
+            discard(relay emit_str(html, ctx, " />\n"));
+        },
+
+        (NodeKind.Paragraph) {
+            bool:tight = false;
+            if (info.parent != NO_NODE) {
+                NodeInfo:pinfo = raw node_info(doc, info.parent);
+                if (pinfo.parent != NO_NODE) {
+                    NodeInfo:gpinfo = raw node_info(doc, pinfo.parent);
+                    if (gpinfo.kind == NodeKind.List) {
+                        tight = gpinfo.list.tight;
+                    }
+                }
+            }
+            if (!tight) {
+                if (entering) {
+                    discard(relay emit_cr(html, ctx));
+                    discard(relay emit_str(html, ctx, "<p"));
+                    discard(relay emit_sourcepos(html, ctx, info));
+                    discard(relay emit_byte(html, ctx, 62i64));
+                } else {
+                    discard(relay emit_str(html, ctx, "</p>\n"));
+                }
+            }
+        },
+
+        (NodeKind.Text) {
+            string:lit = relay node_literal(doc, node);
+            discard(relay emit_html_escaped(html, ctx, lit, raw chunk_all(lit)));
+        },
+
+        (NodeKind.Linebreak) {
+            discard(relay emit_str(html, ctx, "<br />\n"));
+        },
+
+        (NodeKind.Softbreak) {
+            if (ctx.opts.hardbreaks) {
+                discard(relay emit_str(html, ctx, "<br />\n"));
+            } else if (ctx.opts.nobreaks) {
+                discard(relay emit_byte(html, ctx, 32i64));
+            } else {
+                discard(relay emit_byte(html, ctx, 10i64));
+            }
+        },
+
+        (NodeKind.Code) {
+            discard(relay emit_str(html, ctx, "<code>"));
+            string:lit = relay node_literal(doc, node);
+            discard(relay emit_html_escaped(html, ctx, lit, raw chunk_all(lit)));
+            discard(relay emit_str(html, ctx, "</code>"));
+        },
+
+        (NodeKind.HtmlInline) {
+            if (ctx.opts.unsafe) {
+                string:lit = relay node_literal(doc, node);
+                discard(relay emit_str(html, ctx, lit));
+            } else {
+                discard(relay emit_str(html, ctx, "<!-- raw HTML omitted -->"));
+            }
+        },
+
+        (NodeKind.CustomInline) {
+            if (entering) {
+                string:s = relay node_custom_on_enter(doc, node);
+                discard(relay emit_str(html, ctx, s));
+            } else {
+                string:s = relay node_custom_on_exit(doc, node);
+                discard(relay emit_str(html, ctx, s));
+            }
+        },
+
+        (NodeKind.Strong) {
+            if (entering) {
+                discard(relay emit_str(html, ctx, "<strong>"));
+            } else {
+                discard(relay emit_str(html, ctx, "</strong>"));
+            }
+        },
+
+        (NodeKind.Emph) {
+            if (entering) {
+                discard(relay emit_str(html, ctx, "<em>"));
+            } else {
+                discard(relay emit_str(html, ctx, "</em>"));
+            }
+        },
+
+        (NodeKind.Link) {
+            if (entering) {
+                discard(relay emit_str(html, ctx, "<a href=\""));
+                string:url = relay node_link_url(doc, node);
+                if (url.len > 0i64 && (ctx.opts.unsafe || (raw scan_dangerous_url(url, 0i64)) == 0i64)) {
+                    discard(relay emit_href_escaped(html, ctx, url, raw chunk_all(url)));
+                }
+                string:title = relay node_link_title(doc, node);
+                if (title.len > 0i64) {
+                    discard(relay emit_str(html, ctx, "\" title=\""));
+                    discard(relay emit_html_escaped(html, ctx, title, raw chunk_all(title)));
+                }
+                discard(relay emit_str(html, ctx, "\">"));
+            } else {
+                discard(relay emit_str(html, ctx, "</a>"));
+            }
+        },
+
+        (NodeKind.Image) {
+            if (entering) {
+                discard(relay emit_str(html, ctx, "<img src=\""));
+                string:url = relay node_link_url(doc, node);
+                if (url.len > 0i64 && (ctx.opts.unsafe || (raw scan_dangerous_url(url, 0i64)) == 0i64)) {
+                    discard(relay emit_href_escaped(html, ctx, url, raw chunk_all(url)));
+                }
+                discard(relay emit_str(html, ctx, "\" alt=\""));
+                ctx.plain = node;
+            } else {
+                string:title = relay node_link_title(doc, node);
+                if (title.len > 0i64) {
+                    discard(relay emit_str(html, ctx, "\" title=\""));
+                    discard(relay emit_html_escaped(html, ctx, title, raw chunk_all(title)));
+                }
+                discard(relay emit_str(html, ctx, "\" />"));
+            }
+        },
+
+        (*) {}
+    }
+    pass NIL;
+};
+
+// Render the document subtree rooted at `root` to HTML, matching cmark 0.31.2's
+// cmark_render_html. Walks via cm_node's iterator and does not mutate `doc`.
+pub func:render_html = string(Document:doc, int64:root, Options:opts) {
+    Buffer:html = relay buffer_create();
+    RenderCtx:ctx = RenderCtx{ plain: NO_NODE, last_was_nl: false, opts: opts };
+    Iter:it = raw iter_new(root);
+    while (true) unbounded {
+        Step:st = raw iter_next(doc, @it);
+        if (st.event == Event.Done) {
+            break;
+        }
+        discard(relay render_node(doc, st.node, st.event, @html, @ctx));
+    }
+    pass (raw buffer_detach(move(html)));
+};

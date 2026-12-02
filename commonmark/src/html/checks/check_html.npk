@@ -1,0 +1,885 @@
+// Writer checks for Part 9: cm_html (HTML renderer).
+// Written by Neon (Google).
+// Builds documents by hand through cm_node and verifies render_html byte-for-byte
+// against CommonMark 0.31.2 spec examples and cmark 0.31.2 src/html.c.
+
+mod:check_html;
+
+use "../../buffer/cm_buffer.npk".{
+    Buffer, Options, buffer_create, buffer_putc, buffer_puts, buffer_detach
+};
+use "../../node/cm_node.npk".{
+    NO_NODE, NodeKind, ListType, ListData, HeadingData, Document,
+    doc_new, doc_root, node_new, node_set_literal, node_set_code_info,
+    node_set_code_fence, node_set_link, node_set_custom, node_set_list,
+    node_set_heading, node_set_html_block_type, node_set_sourcepos,
+    node_append_child
+};
+use "../cm_html.npk".{render_html};
+
+func:default_opts = Options() never fails {
+    pass Options{
+        sourcepos: false,
+        hardbreaks: false,
+        nobreaks: false,
+        unsafe: false,
+        validate_utf8: false,
+        smart: false
+    };
+};
+
+func:print_str = NIL(string:s) never fails {
+    fd:out = 1i32 =>! fd;
+    Result<int64>:r = write(out, s.ptr, s.len);
+    if (r.is_error) { }
+    pass NIL;
+};
+
+func:print_line = NIL(string:s) never fails {
+    drop print_str(s);
+    drop print_str("\n");
+    pass NIL;
+};
+
+func:str_eq = bool(string:a, string:b) never fails {
+    if (a.len != b.len) {
+        pass false;
+    }
+    fixed uint8[]:ab = string_bytes(a);
+    fixed uint8[]:bb = string_bytes(b);
+    int64:i = 0i64;
+    while (i < a.len) decreases a.len - i {
+        if (ab[i] != bb[i]) {
+            pass false;
+        }
+        i = i + 1i64;
+    }
+    pass true;
+};
+
+func:expect_eq = bool(string:label, string:got, string:want) never fails {
+    if (!(raw str_eq(got, want))) {
+        drop print_str("FAIL: ");
+        drop print_line(label);
+        drop print_str("  GOT : [");
+        drop print_str(got);
+        drop print_line("]");
+        drop print_str("  WANT: [");
+        drop print_str(want);
+        drop print_line("]");
+        pass false;
+    }
+    pass true;
+};
+
+func:add_child = int64(Document->:doc, int64:parent, NodeKind:kind) never fails {
+    int64:n = raw node_new(doc, kind);
+    bool:ok = raw node_append_child(doc, parent, n);
+    if (!ok) {
+        drop print_line("FAIL: append_child refused");
+        pass NO_NODE;
+    }
+    pass n;
+};
+
+func:add_text = int64(Document->:doc, int64:parent, move string:s) never fails {
+    int64:n = raw add_child(doc, parent, NodeKind.Text);
+    if (n != NO_NODE) {
+        drop node_set_literal(doc, n, move(s));
+    }
+    pass n;
+};
+
+func:add_para_text = int64(Document->:doc, int64:parent, move string:s) never fails {
+    int64:p = raw add_child(doc, parent, NodeKind.Paragraph);
+    if (p != NO_NODE) {
+        discard(raw add_text(doc, p, move(s)));
+    }
+    pass p;
+};
+
+func:put_child = NIL(Document->:doc, int64:parent, NodeKind:kind) never fails {
+    discard(raw add_child(doc, parent, kind));
+    pass NIL;
+};
+
+func:put_text = NIL(Document->:doc, int64:parent, move string:s) never fails {
+    discard(raw add_text(doc, parent, move(s)));
+    pass NIL;
+};
+
+func:put_para_text = NIL(Document->:doc, int64:parent, move string:s) never fails {
+    discard(raw add_para_text(doc, parent, move(s)));
+    pass NIL;
+};
+
+func:make_list_data = ListData(ListType:lt, int64:start, bool:tight) never fails {
+    pass ListData{
+        start: start,
+        list_type: lt,
+        delimiter: 0i64,
+        bullet: 0i64,
+        marker_offset: 0i64,
+        padding: 0i64,
+        tight: tight
+    };
+};
+
+// Group 1: Empty document, NO_NODE / out-of-range root, subtree roots, non-mutation.
+func:group_empty_and_roots = int32() {
+    Options:opts = raw default_opts();
+
+    Document:d0 = relay doc_new();
+    string:r0 = relay render_html(d0, raw doc_root(d0), opts);
+    if (!(raw expect_eq("rootless doc", r0, ""))) { pass 10i32; }
+    string:r_oob = relay render_html(d0, 999i64, opts);
+    if (!(raw expect_eq("out-of-range root", r_oob, ""))) { pass 11i32; }
+
+    int64:root = raw node_new(@d0, NodeKind.DocumentNode);
+    string:r1 = relay render_html(d0, root, opts);
+    if (!(raw expect_eq("empty DocumentNode", r1, ""))) { pass 12i32; }
+
+    int64:p = raw add_child(@d0, root, NodeKind.Paragraph);
+    drop node_set_sourcepos(@d0, p, 1i64, 1i64, 1i64, 5i64);
+    int64:t = raw add_text(@d0, p, "hello");
+
+    string:full = relay render_html(d0, root, opts);
+    if (!(raw expect_eq("full doc", full, "<p>hello</p>\n"))) { pass 13i32; }
+
+    string:sub_p = relay render_html(d0, p, opts);
+    if (!(raw expect_eq("subtree paragraph", sub_p, "<p>hello</p>\n"))) { pass 14i32; }
+
+    string:sub_t = relay render_html(d0, t, opts);
+    if (!(raw expect_eq("subtree text", sub_t, "hello"))) { pass 15i32; }
+
+    Options:sp_opts = raw default_opts();
+    sp_opts.sourcepos = true;
+    string:full_sp = relay render_html(d0, root, sp_opts);
+    if (!(raw expect_eq("repeat render with sourcepos", full_sp, "<p data-sourcepos=\"1:1-1:5\">hello</p>\n"))) { pass 16i32; }
+
+    string:full_again = relay render_html(d0, root, opts);
+    if (!(raw expect_eq("repeat render unchanged", full_again, "<p>hello</p>\n"))) { pass 17i32; }
+
+    pass 0i32;
+};
+
+// Group 2: Headings (h1..h6), thematic breaks, block quotes, non-secure HTML escaping.
+func:group_blocks_and_escaping = int32() {
+    Options:opts = raw default_opts();
+
+    // Spec example 62: h1..h6.
+    Document:d = relay doc_new();
+    int64:root = raw node_new(@d, NodeKind.DocumentNode);
+    int64:lvl = 1i64;
+    while (lvl <= 6i64) decreases 7i64 - lvl {
+        int64:h = raw add_child(@d, root, NodeKind.Heading);
+        drop node_set_heading(@d, h, HeadingData{ level: lvl, setext: false });
+        drop put_text(@d, h, "foo");
+        lvl = lvl + 1i64;
+    }
+    string:out = relay render_html(d, root, opts);
+    if (!(raw expect_eq(
+        "spec ex 62 headings",
+        out,
+        "<h1>foo</h1>\n<h2>foo</h2>\n<h3>foo</h3>\n<h4>foo</h4>\n<h5>foo</h5>\n<h6>foo</h6>\n"
+    ))) { pass 20i32; }
+
+    // Spec example 77: thematic breaks around heading.
+    Document:d2 = relay doc_new();
+    int64:r2 = raw node_new(@d2, NodeKind.DocumentNode);
+    drop put_child(@d2, r2, NodeKind.ThematicBreak);
+    int64:h2 = raw add_child(@d2, r2, NodeKind.Heading);
+    drop node_set_heading(@d2, h2, HeadingData{ level: 2i64, setext: false });
+    drop put_text(@d2, h2, "foo");
+    drop put_child(@d2, r2, NodeKind.ThematicBreak);
+    string:out2 = relay render_html(d2, r2, opts);
+    if (!(raw expect_eq("spec ex 77 hr", out2, "<hr />\n<h2>foo</h2>\n<hr />\n"))) { pass 21i32; }
+
+    // Nested block quotes & empty block quote.
+    Document:d3 = relay doc_new();
+    int64:r3 = raw node_new(@d3, NodeKind.DocumentNode);
+    int64:bq1 = raw add_child(@d3, r3, NodeKind.BlockQuote);
+    int64:bq2 = raw add_child(@d3, bq1, NodeKind.BlockQuote);
+    drop put_para_text(@d3, bq2, "deep");
+    drop put_child(@d3, r3, NodeKind.BlockQuote);
+    string:out3 = relay render_html(d3, r3, opts);
+    if (!(raw expect_eq(
+        "nested and empty blockquotes",
+        out3,
+        "<blockquote>\n<blockquote>\n<p>deep</p>\n</blockquote>\n</blockquote>\n<blockquote>\n</blockquote>\n"
+    ))) { pass 22i32; }
+
+    // Non-secure HTML escaping: & < > " escaped, ' and / stay literal.
+    Document:d4 = relay doc_new();
+    int64:r4 = raw node_new(@d4, NodeKind.DocumentNode);
+    int64:p4 = raw add_child(@d4, r4, NodeKind.Paragraph);
+    drop put_text(@d4, p4, "a/b 'c' & <d> \"e\" ");
+    int64:c4 = raw add_child(@d4, p4, NodeKind.Code);
+    drop node_set_literal(@d4, c4, "x/y 'z' & <w> \"q\"");
+    string:out4 = relay render_html(d4, r4, opts);
+    if (!(raw expect_eq(
+        "non-secure escaping",
+        out4,
+        "<p>a/b 'c' &amp; &lt;d&gt; &quot;e&quot; <code>x/y 'z' &amp; &lt;w&gt; &quot;q&quot;</code></p>\n"
+    ))) { pass 23i32; }
+
+    // UTF-8 multibyte text preserved verbatim.
+    Document:d5 = relay doc_new();
+    int64:r5 = raw node_new(@d5, NodeKind.DocumentNode);
+    Buffer:ub = relay buffer_create();
+    // "caf" + U+00E9 (C3 A9) + " " + U+2014 (E2 80 94)
+    discard(relay buffer_puts(@ub, "caf"));
+    discard(relay buffer_putc(@ub, 195i64));
+    discard(relay buffer_putc(@ub, 169i64));
+    discard(relay buffer_putc(@ub, 32i64));
+    discard(relay buffer_putc(@ub, 226i64));
+    discard(relay buffer_putc(@ub, 128i64));
+    discard(relay buffer_putc(@ub, 148i64));
+    string:utf_s = raw buffer_detach(move(ub));
+    string:utf_want = string_concat("<p>", string_concat(utf_s, "</p>\n"));
+    drop put_para_text(@d5, r5, move(utf_s));
+    string:out5 = relay render_html(d5, r5, opts);
+    if (!(raw expect_eq("utf8 text preserved", out5, utf_want))) { pass 24i32; }
+
+    pass 0i32;
+};
+
+// Group 3: Lists — tight, loose, nested, empty items, ordered starts, blockquote in tight list.
+func:group_lists = int32() {
+    Options:opts = raw default_opts();
+
+    // Tight bullet list with empty item (spec example 280).
+    Document:d1 = relay doc_new();
+    int64:r1 = raw node_new(@d1, NodeKind.DocumentNode);
+    int64:ul1 = raw add_child(@d1, r1, NodeKind.List);
+    drop node_set_list(@d1, ul1, raw make_list_data(ListType.Bullet, 0i64, true));
+    int64:li1 = raw add_child(@d1, ul1, NodeKind.Item);
+    drop put_para_text(@d1, li1, "foo");
+    drop put_child(@d1, ul1, NodeKind.Item);
+    int64:li3 = raw add_child(@d1, ul1, NodeKind.Item);
+    drop put_para_text(@d1, li3, "bar");
+    string:out1 = relay render_html(d1, r1, opts);
+    if (!(raw expect_eq(
+        "spec ex 280 tight bullet list with empty item",
+        out1,
+        "<ul>\n<li>foo</li>\n<li></li>\n<li>bar</li>\n</ul>\n"
+    ))) { pass 30i32; }
+
+    // Loose bullet list with empty item (spec example 314).
+    Document:d2 = relay doc_new();
+    int64:r2 = raw node_new(@d2, NodeKind.DocumentNode);
+    int64:ul2 = raw add_child(@d2, r2, NodeKind.List);
+    drop node_set_list(@d2, ul2, raw make_list_data(ListType.Bullet, 0i64, false));
+    int64:li2a = raw add_child(@d2, ul2, NodeKind.Item);
+    drop put_para_text(@d2, li2a, "a");
+    drop put_child(@d2, ul2, NodeKind.Item);
+    int64:li2c = raw add_child(@d2, ul2, NodeKind.Item);
+    drop put_para_text(@d2, li2c, "c");
+    string:out2 = relay render_html(d2, r2, opts);
+    if (!(raw expect_eq(
+        "spec ex 314 loose bullet list",
+        out2,
+        "<ul>\n<li>\n<p>a</p>\n</li>\n<li></li>\n<li>\n<p>c</p>\n</li>\n</ul>\n"
+    ))) { pass 31i32; }
+
+    // Ordered lists: start=1 (no start attr), start=0 (spec ex 266), start=3 (spec ex 301).
+    Document:d3 = relay doc_new();
+    int64:r3 = raw node_new(@d3, NodeKind.DocumentNode);
+    int64:ol1 = raw add_child(@d3, r3, NodeKind.List);
+    drop node_set_list(@d3, ol1, raw make_list_data(ListType.Ordered, 1i64, true));
+    drop put_para_text(@d3, raw add_child(@d3, ol1, NodeKind.Item), "one");
+    int64:ol0 = raw add_child(@d3, r3, NodeKind.List);
+    drop node_set_list(@d3, ol0, raw make_list_data(ListType.Ordered, 0i64, true));
+    drop put_para_text(@d3, raw add_child(@d3, ol0, NodeKind.Item), "zero");
+    int64:ol3 = raw add_child(@d3, r3, NodeKind.List);
+    drop node_set_list(@d3, ol3, raw make_list_data(ListType.Ordered, 3i64, true));
+    drop put_para_text(@d3, raw add_child(@d3, ol3, NodeKind.Item), "three");
+    string:out3 = relay render_html(d3, r3, opts);
+    if (!(raw expect_eq(
+        "ordered starts 1, 0, 3",
+        out3,
+        "<ol>\n<li>one</li>\n</ol>\n<ol start=\"0\">\n<li>zero</li>\n</ol>\n<ol start=\"3\">\n<li>three</li>\n</ol>\n"
+    ))) { pass 32i32; }
+
+    // Spec example 298: nested ol(1) -> ul -> ol(2).
+    Document:d4 = relay doc_new();
+    int64:r4 = raw node_new(@d4, NodeKind.DocumentNode);
+    int64:a_ol = raw add_child(@d4, r4, NodeKind.List);
+    drop node_set_list(@d4, a_ol, raw make_list_data(ListType.Ordered, 1i64, true));
+    int64:a_li = raw add_child(@d4, a_ol, NodeKind.Item);
+    int64:b_ul = raw add_child(@d4, a_li, NodeKind.List);
+    drop node_set_list(@d4, b_ul, raw make_list_data(ListType.Bullet, 0i64, true));
+    int64:b_li = raw add_child(@d4, b_ul, NodeKind.Item);
+    int64:c_ol = raw add_child(@d4, b_li, NodeKind.List);
+    drop node_set_list(@d4, c_ol, raw make_list_data(ListType.Ordered, 2i64, true));
+    int64:c_li = raw add_child(@d4, c_ol, NodeKind.Item);
+    drop put_para_text(@d4, c_li, "foo");
+    string:out4 = relay render_html(d4, r4, opts);
+    if (!(raw expect_eq(
+        "spec ex 298 nested lists",
+        out4,
+        "<ol>\n<li>\n<ul>\n<li>\n<ol start=\"2\">\n<li>foo</li>\n</ol>\n</li>\n</ul>\n</li>\n</ol>\n"
+    ))) { pass 33i32; }
+
+    // Tight list with tight paragraph followed by nested list + item containing blockquote.
+    Document:d5 = relay doc_new();
+    int64:r5 = raw node_new(@d5, NodeKind.DocumentNode);
+    int64:outer = raw add_child(@d5, r5, NodeKind.List);
+    drop node_set_list(@d5, outer, raw make_list_data(ListType.Bullet, 0i64, true));
+    int64:it1 = raw add_child(@d5, outer, NodeKind.Item);
+    drop put_para_text(@d5, it1, "a");
+    int64:inner = raw add_child(@d5, it1, NodeKind.List);
+    drop node_set_list(@d5, inner, raw make_list_data(ListType.Bullet, 0i64, true));
+    drop put_para_text(@d5, raw add_child(@d5, inner, NodeKind.Item), "b");
+    int64:it2 = raw add_child(@d5, outer, NodeKind.Item);
+    int64:bq = raw add_child(@d5, it2, NodeKind.BlockQuote);
+    drop put_para_text(@d5, bq, "quoted");
+    string:out5 = relay render_html(d5, r5, opts);
+    if (!(raw expect_eq(
+        "tight list with nested list and blockquote",
+        out5,
+        "<ul>\n<li>a\n<ul>\n<li>b</li>\n</ul>\n</li>\n<li>\n<blockquote>\n<p>quoted</p>\n</blockquote>\n</li>\n</ul>\n"
+    ))) { pass 34i32; }
+
+    pass 0i32;
+};
+
+// Group 4: Code blocks (indented, fenced, info string word splitting & escaping).
+func:group_code_blocks = int32() {
+    Options:opts = raw default_opts();
+
+    // Indented code block (spec ex 112).
+    Document:d1 = relay doc_new();
+    int64:r1 = raw node_new(@d1, NodeKind.DocumentNode);
+    int64:cb1 = raw add_child(@d1, r1, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d1, cb1, 0i64, 0i64, 0i64, false);
+    drop node_set_literal(@d1, cb1, "chunk1\n  \n  chunk2\n");
+    string:out1 = relay render_html(d1, r1, opts);
+    if (!(raw expect_eq(
+        "spec ex 112 indented code",
+        out1,
+        "<pre><code>chunk1\n  \n  chunk2\n</code></pre>\n"
+    ))) { pass 40i32; }
+
+    // Fenced code block without info (spec ex 119).
+    Document:d2 = relay doc_new();
+    int64:r2 = raw node_new(@d2, NodeKind.DocumentNode);
+    int64:cb2 = raw add_child(@d2, r2, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d2, cb2, 3i64, 0i64, 96i64, true);
+    drop node_set_literal(@d2, cb2, "<\n >\n");
+    string:out2 = relay render_html(d2, r2, opts);
+    if (!(raw expect_eq(
+        "spec ex 119 fenced no info",
+        out2,
+        "<pre><code>&lt;\n &gt;\n</code></pre>\n"
+    ))) { pass 41i32; }
+
+    // Fenced with multi-word info (spec ex 143) and empty body (spec ex 144).
+    Document:d3 = relay doc_new();
+    int64:r3 = raw node_new(@d3, NodeKind.DocumentNode);
+    int64:cb3 = raw add_child(@d3, r3, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d3, cb3, 4i64, 0i64, 126i64, true);
+    drop node_set_code_info(@d3, cb3, "ruby startline=3 $%@#$");
+    drop node_set_literal(@d3, cb3, "def foo(x)\n  return 3\nend\n");
+    int64:cb4 = raw add_child(@d3, r3, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d3, cb4, 4i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d3, cb4, ";");
+    string:out3 = relay render_html(d3, r3, opts);
+    if (!(raw expect_eq(
+        "spec ex 143 & 144 fenced info",
+        out3,
+        "<pre><code class=\"language-ruby\">def foo(x)\n  return 3\nend\n</code></pre>\n<pre><code class=\"language-;\"></code></pre>\n"
+    ))) { pass 42i32; }
+
+    // Info escaping (non-secure), tab delimiter, non-ASCII U+00A0 not splitting,
+    // info-gated (fenced=false with non-empty info), leading-space info.
+    Document:d4 = relay doc_new();
+    int64:r4 = raw node_new(@d4, NodeKind.DocumentNode);
+
+    int64:c_esc = raw add_child(@d4, r4, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d4, c_esc, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d4, c_esc, "c++&<\"'>/x\trest");
+    drop node_set_literal(@d4, c_esc, "1\n");
+
+    int64:c_nbsp = raw add_child(@d4, r4, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d4, c_nbsp, 3i64, 0i64, 96i64, true);
+    Buffer:nb = relay buffer_create();
+    discard(relay buffer_puts(@nb, "a"));
+    discard(relay buffer_putc(@nb, 194i64));
+    discard(relay buffer_putc(@nb, 160i64));
+    discard(relay buffer_puts(@nb, "b c"));
+    string:nbsp_info = raw buffer_detach(move(nb));
+    drop node_set_code_info(@d4, c_nbsp, move(nbsp_info));
+
+    int64:c_unf = raw add_child(@d4, r4, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d4, c_unf, 0i64, 0i64, 0i64, false);
+    drop node_set_code_info(@d4, c_unf, "js");
+
+    int64:c_sp = raw add_child(@d4, r4, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d4, c_sp, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d4, c_sp, " ruby");
+
+    Buffer:want_b = relay buffer_create();
+    discard(relay buffer_puts(@want_b, "<pre><code class=\"language-c++&amp;&lt;&quot;'&gt;/x\">1\n</code></pre>\n"));
+    discard(relay buffer_puts(@want_b, "<pre><code class=\"language-a"));
+    discard(relay buffer_putc(@want_b, 194i64));
+    discard(relay buffer_putc(@want_b, 160i64));
+    discard(relay buffer_puts(@want_b, "b\"></code></pre>\n"));
+    discard(relay buffer_puts(@want_b, "<pre><code class=\"language-js\"></code></pre>\n"));
+    discard(relay buffer_puts(@want_b, "<pre><code class=\"language-\"></code></pre>\n"));
+    string:want4 = raw buffer_detach(move(want_b));
+    string:out4 = relay render_html(d4, r4, opts);
+    if (!(raw expect_eq("code block info edge cases", out4, want4))) { pass 43i32; }
+
+    pass 0i32;
+};
+
+// Group 5: Inlines — emph, strong, code, links, images, nested image alt, href escaping.
+func:group_inlines_links_images = int32() {
+    Options:opts = raw default_opts();
+
+    // Emph, Strong, nested, Link with/without title, empty URL, href escaping.
+    Document:d1 = relay doc_new();
+    int64:r1 = raw node_new(@d1, NodeKind.DocumentNode);
+    int64:p1 = raw add_child(@d1, r1, NodeKind.Paragraph);
+    int64:em = raw add_child(@d1, p1, NodeKind.Emph);
+    int64:st = raw add_child(@d1, em, NodeKind.Strong);
+    drop put_text(@d1, st, "hi");
+    drop put_text(@d1, p1, " ");
+
+    int64:lk1 = raw add_child(@d1, p1, NodeKind.Link);
+    drop node_set_link(@d1, lk1, "https://example.com/a b?x=1&y='2'&p=%20", "t \"&\" '1'/2");
+    drop put_text(@d1, lk1, "go");
+    drop put_text(@d1, p1, " ");
+
+    int64:lk2 = raw add_child(@d1, p1, NodeKind.Link);
+    drop node_set_link(@d1, lk2, "", "");
+    drop put_text(@d1, lk2, "empty");
+
+    string:out1 = relay render_html(d1, r1, opts);
+    if (!(raw expect_eq(
+        "emph, strong, links & href escaping",
+        out1,
+        "<p><em><strong>hi</strong></em> <a href=\"https://example.com/a%20b?x=1&amp;y=&#x27;2&#x27;&amp;p=%20\" title=\"t &quot;&amp;&quot; '1'/2\">go</a> <a href=\"\">empty</a></p>\n"
+    ))) { pass 50i32; }
+
+    // UTF-8 percent-encoding in href.
+    Document:d_u = relay doc_new();
+    int64:r_u = raw node_new(@d_u, NodeKind.DocumentNode);
+    int64:p_u = raw add_child(@d_u, r_u, NodeKind.Paragraph);
+    int64:lk_u = raw add_child(@d_u, p_u, NodeKind.Link);
+    Buffer:ub = relay buffer_create();
+    discard(relay buffer_puts(@ub, "/"));
+    discard(relay buffer_putc(@ub, 195i64));
+    discard(relay buffer_putc(@ub, 169i64));
+    drop node_set_link(@d_u, lk_u, raw buffer_detach(move(ub)), "");
+    drop put_text(@d_u, lk_u, "e");
+    string:out_u = relay render_html(d_u, r_u, opts);
+    if (!(raw expect_eq("href utf8 escaping", out_u, "<p><a href=\"/%C3%A9\">e</a></p>\n"))) { pass 51i32; }
+
+    // Image with empty alt (spec ex 580) and with title (spec ex 572).
+    Document:d2 = relay doc_new();
+    int64:r2 = raw node_new(@d2, NodeKind.DocumentNode);
+    int64:p2 = raw add_child(@d2, r2, NodeKind.Paragraph);
+    int64:img0 = raw add_child(@d2, p2, NodeKind.Image);
+    drop node_set_link(@d2, img0, "/url", "");
+    drop put_text(@d2, p2, " ");
+    int64:img1 = raw add_child(@d2, p2, NodeKind.Image);
+    drop node_set_link(@d2, img1, "train.jpg", "train & tracks");
+    drop put_text(@d2, img1, "foo ");
+    int64:iem = raw add_child(@d2, img1, NodeKind.Emph);
+    drop put_text(@d2, iem, "bar");
+    string:out2 = relay render_html(d2, r2, opts);
+    if (!(raw expect_eq(
+        "spec ex 580 & 572 images",
+        out2,
+        "<p><img src=\"/url\" alt=\"\" /> <img src=\"train.jpg\" alt=\"foo bar\" title=\"train &amp; tracks\" /></p>\n"
+    ))) { pass 52i32; }
+
+    // Rich Image alt text: nested Image, Link, Code, HtmlInline, Softbreak, Linebreak,
+    // CustomInline — verified with hardbreaks=true AND unsafe=true AND unsafe=false.
+    Document:d3 = relay doc_new();
+    int64:r3 = raw node_new(@d3, NodeKind.DocumentNode);
+    int64:p3 = raw add_child(@d3, r3, NodeKind.Paragraph);
+    int64:outer_img = raw add_child(@d3, p3, NodeKind.Image);
+    drop node_set_link(@d3, outer_img, "/outer.png", "outer");
+
+    drop put_text(@d3, outer_img, "a\"&' ");
+    int64:inner_img = raw add_child(@d3, outer_img, NodeKind.Image);
+    drop node_set_link(@d3, inner_img, "/inner.png", "ignored");
+    drop put_text(@d3, inner_img, "nested");
+    drop put_child(@d3, outer_img, NodeKind.Softbreak);
+    int64:ic = raw add_child(@d3, outer_img, NodeKind.Code);
+    drop node_set_literal(@d3, ic, "<c>");
+    drop put_child(@d3, outer_img, NodeKind.Linebreak);
+    int64:ih = raw add_child(@d3, outer_img, NodeKind.HtmlInline);
+    drop node_set_literal(@d3, ih, "<b>");
+    int64:il = raw add_child(@d3, outer_img, NodeKind.Link);
+    drop node_set_link(@d3, il, "/x", "y");
+    drop put_text(@d3, il, "lnk");
+    int64:icu = raw add_child(@d3, outer_img, NodeKind.CustomInline);
+    drop node_set_custom(@d3, icu, "<OPEN>", "</CLOSE>");
+    drop put_text(@d3, icu, "!");
+
+    string:want_alt = "<p><img src=\"/outer.png\" alt=\"a&quot;&amp;' nested &lt;c&gt; &lt;b&gt;lnk!\" title=\"outer\" /></p>\n";
+    string:out3a = relay render_html(d3, r3, opts);
+    if (!(raw expect_eq("rich image alt default", out3a, want_alt))) { pass 53i32; }
+
+    Options:hb_unsafe = raw default_opts();
+    hb_unsafe.hardbreaks = true;
+    hb_unsafe.unsafe = true;
+    string:out3b = relay render_html(d3, r3, hb_unsafe);
+    if (!(raw expect_eq("rich image alt hardbreaks+unsafe", out3b, want_alt))) { pass 54i32; }
+
+    string:out3c = relay render_html(d3, outer_img, opts);
+    if (!(raw expect_eq(
+        "direct image root",
+        out3c,
+        "<img src=\"/outer.png\" alt=\"a&quot;&amp;' nested &lt;c&gt; &lt;b&gt;lnk!\" title=\"outer\" />"
+    ))) { pass 55i32; }
+
+    pass 0i32;
+};
+
+// Group 6: Raw HTML (HtmlBlock and HtmlInline) under unsafe off and on.
+func:group_raw_html = int32() {
+    Options:safe_opts = raw default_opts();
+    Options:unsafe_opts = raw default_opts();
+    unsafe_opts.unsafe = true;
+
+    Document:d = relay doc_new();
+    int64:r = raw node_new(@d, NodeKind.DocumentNode);
+
+    int64:hb1 = raw add_child(@d, r, NodeKind.HtmlBlock);
+    drop node_set_html_block_type(@d, hb1, 6i64);
+    drop node_set_literal(@d, hb1, "<div>\n");
+
+    int64:p = raw add_child(@d, r, NodeKind.Paragraph);
+    drop put_text(@d, p, "a ");
+    int64:hi1 = raw add_child(@d, p, NodeKind.HtmlInline);
+    drop node_set_literal(@d, hi1, "<span>");
+    drop put_text(@d, p, "b");
+    int64:hi2 = raw add_child(@d, p, NodeKind.HtmlInline);
+    drop node_set_literal(@d, hi2, "</span>");
+
+    int64:hb2 = raw add_child(@d, r, NodeKind.HtmlBlock);
+    drop node_set_html_block_type(@d, hb2, 6i64);
+    drop node_set_literal(@d, hb2, "</div>");
+
+    int64:ul = raw add_child(@d, r, NodeKind.List);
+    drop node_set_list(@d, ul, raw make_list_data(ListType.Bullet, 0i64, true));
+    int64:li = raw add_child(@d, ul, NodeKind.Item);
+    int64:hb3 = raw add_child(@d, li, NodeKind.HtmlBlock);
+    drop node_set_literal(@d, hb3, "<hr>\n");
+
+    string:out_safe = relay render_html(d, r, safe_opts);
+    if (!(raw expect_eq(
+        "raw html safe (unsafe=false)",
+        out_safe,
+        "<!-- raw HTML omitted -->\n<p>a <!-- raw HTML omitted -->b<!-- raw HTML omitted --></p>\n<!-- raw HTML omitted -->\n<ul>\n<li>\n<!-- raw HTML omitted -->\n</li>\n</ul>\n"
+    ))) { pass 60i32; }
+
+    string:out_unsafe = relay render_html(d, r, unsafe_opts);
+    if (!(raw expect_eq(
+        "raw html unsafe (unsafe=true)",
+        out_unsafe,
+        "<div>\n<p>a <span>b</span></p>\n</div>\n<ul>\n<li>\n<hr>\n</li>\n</ul>\n"
+    ))) { pass 61i32; }
+
+    pass 0i32;
+};
+
+// Group 7: Dangerous and safe URLs (Link & Image) under unsafe off and on.
+func:group_urls = int32() {
+    Options:safe_opts = raw default_opts();
+    Options:unsafe_opts = raw default_opts();
+    unsafe_opts.unsafe = true;
+
+    Document:d = relay doc_new();
+    int64:r = raw node_new(@d, NodeKind.DocumentNode);
+    int64:p = raw add_child(@d, r, NodeKind.Paragraph);
+
+    int64:l_js = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_js, "javascript:alert(1)", "t");
+    drop put_text(@d, l_js, "js");
+
+    int64:l_JS = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_JS, "JaVaScRiPt:void(0)", "");
+    drop put_text(@d, l_JS, "JS");
+
+    int64:l_vb = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_vb, "vbscript:x", "");
+    drop put_text(@d, l_vb, "vb");
+
+    int64:l_file = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_file, "file:///etc/passwd", "");
+    drop put_text(@d, l_file, "f");
+
+    int64:l_dhtml = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_dhtml, "data:text/html,hi", "");
+    drop put_text(@d, l_dhtml, "dh");
+
+    int64:l_dsvg = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_dsvg, "data:image/svg+xml,x", "");
+    drop put_text(@d, l_dsvg, "ds");
+
+    int64:l_png = raw add_child(@d, p, NodeKind.Link);
+    drop node_set_link(@d, l_png, "data:image/png;base64,AA==", "");
+    drop put_text(@d, l_png, "png");
+
+    int64:i_gif = raw add_child(@d, p, NodeKind.Image);
+    drop node_set_link(@d, i_gif, "DATA:IMAGE/GIF;base64,R0lG", "");
+    drop put_text(@d, i_gif, "g");
+
+    int64:i_jpg = raw add_child(@d, p, NodeKind.Image);
+    drop node_set_link(@d, i_jpg, "data:image/jpeg;base64,AB", "");
+    drop put_text(@d, i_jpg, "j");
+
+    int64:i_webp = raw add_child(@d, p, NodeKind.Image);
+    drop node_set_link(@d, i_webp, "data:image/webp;base64,CD", "");
+    drop put_text(@d, i_webp, "w");
+
+    int64:i_js = raw add_child(@d, p, NodeKind.Image);
+    drop node_set_link(@d, i_js, "javascript:x()", "imgt");
+    drop put_text(@d, i_js, "bad");
+
+    string:out_safe = relay render_html(d, r, safe_opts);
+    if (!(raw expect_eq(
+        "dangerous & safe URLs (unsafe=false)",
+        out_safe,
+        "<p><a href=\"\" title=\"t\">js</a><a href=\"\">JS</a><a href=\"\">vb</a><a href=\"\">f</a><a href=\"\">dh</a><a href=\"\">ds</a><a href=\"data:image/png;base64,AA==\">png</a><img src=\"DATA:IMAGE/GIF;base64,R0lG\" alt=\"g\" /><img src=\"data:image/jpeg;base64,AB\" alt=\"j\" /><img src=\"data:image/webp;base64,CD\" alt=\"w\" /><img src=\"\" alt=\"bad\" title=\"imgt\" /></p>\n"
+    ))) { pass 70i32; }
+
+    string:out_unsafe = relay render_html(d, r, unsafe_opts);
+    if (!(raw expect_eq(
+        "dangerous & safe URLs (unsafe=true)",
+        out_unsafe,
+        "<p><a href=\"javascript:alert(1)\" title=\"t\">js</a><a href=\"JaVaScRiPt:void(0)\">JS</a><a href=\"vbscript:x\">vb</a><a href=\"file:///etc/passwd\">f</a><a href=\"data:text/html,hi\">dh</a><a href=\"data:image/svg+xml,x\">ds</a><a href=\"data:image/png;base64,AA==\">png</a><img src=\"DATA:IMAGE/GIF;base64,R0lG\" alt=\"g\" /><img src=\"data:image/jpeg;base64,AB\" alt=\"j\" /><img src=\"data:image/webp;base64,CD\" alt=\"w\" /><img src=\"javascript:x()\" alt=\"bad\" title=\"imgt\" /></p>\n"
+    ))) { pass 71i32; }
+
+    pass 0i32;
+};
+
+// Group 8: Softbreak and Linebreak under all 4 (hardbreaks, nobreaks) combinations.
+func:group_breaks = int32() {
+    Document:d = relay doc_new();
+    int64:r = raw node_new(@d, NodeKind.DocumentNode);
+    int64:p = raw add_child(@d, r, NodeKind.Paragraph);
+    drop put_text(@d, p, "a");
+    drop put_child(@d, p, NodeKind.Softbreak);
+    drop put_text(@d, p, "b");
+    drop put_child(@d, p, NodeKind.Linebreak);
+    drop put_text(@d, p, "c");
+
+    Options:o00 = raw default_opts();
+    if (!(raw expect_eq("breaks (false, false)", relay render_html(d, r, o00), "<p>a\nb<br />\nc</p>\n"))) { pass 80i32; }
+
+    Options:o10 = raw default_opts();
+    o10.hardbreaks = true;
+    if (!(raw expect_eq("breaks (true, false)", relay render_html(d, r, o10), "<p>a<br />\nb<br />\nc</p>\n"))) { pass 81i32; }
+
+    Options:o01 = raw default_opts();
+    o01.nobreaks = true;
+    if (!(raw expect_eq("breaks (false, true)", relay render_html(d, r, o01), "<p>a b<br />\nc</p>\n"))) { pass 82i32; }
+
+    Options:o11 = raw default_opts();
+    o11.hardbreaks = true;
+    o11.nobreaks = true;
+    if (!(raw expect_eq("breaks (true, true) hardbreaks precedence", relay render_html(d, r, o11), "<p>a<br />\nb<br />\nc</p>\n"))) { pass 83i32; }
+
+    pass 0i32;
+};
+
+// Group 9: sourcepos on and off across all block and inline kinds.
+func:group_sourcepos = int32() {
+    Document:d = relay doc_new();
+    int64:r = raw node_new(@d, NodeKind.DocumentNode);
+    drop node_set_sourcepos(@d, r, 1i64, 1i64, 99i64, 10i64);
+
+    int64:h = raw add_child(@d, r, NodeKind.Heading);
+    drop node_set_heading(@d, h, HeadingData{ level: 1i64, setext: false });
+    drop node_set_sourcepos(@d, h, 1i64, 1i64, 1i64, 5i64);
+    drop put_text(@d, h, "Title");
+
+    int64:bq = raw add_child(@d, r, NodeKind.BlockQuote);
+    drop node_set_sourcepos(@d, bq, 3i64, 1i64, 3i64, 8i64);
+    int64:bp = raw add_child(@d, bq, NodeKind.Paragraph);
+    drop node_set_sourcepos(@d, bp, 3i64, 3i64, 3i64, 8i64);
+    int64:em = raw add_child(@d, bp, NodeKind.Emph);
+    drop node_set_sourcepos(@d, em, 3i64, 3i64, 3i64, 8i64);
+    drop put_text(@d, em, "q");
+
+    int64:hr = raw add_child(@d, r, NodeKind.ThematicBreak);
+    drop node_set_sourcepos(@d, hr, 5i64, 1i64, 5i64, 3i64);
+
+    int64:cb = raw add_child(@d, r, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d, cb, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d, cb, "py");
+    drop node_set_literal(@d, cb, "x\n");
+    drop node_set_sourcepos(@d, cb, 7i64, 1i64, 9i64, 3i64);
+
+    int64:ol = raw add_child(@d, r, NodeKind.List);
+    drop node_set_list(@d, ol, raw make_list_data(ListType.Ordered, 5i64, true));
+    drop node_set_sourcepos(@d, ol, 11i64, 1i64, 12i64, 6i64);
+    int64:li = raw add_child(@d, ol, NodeKind.Item);
+    drop node_set_sourcepos(@d, li, 11i64, 1i64, 11i64, 6i64);
+    int64:tp = raw add_child(@d, li, NodeKind.Paragraph);
+    drop node_set_sourcepos(@d, tp, 11i64, 4i64, 11i64, 6i64);
+    drop put_text(@d, tp, "it");
+
+    int64:ul = raw add_child(@d, r, NodeKind.List);
+    drop node_set_list(@d, ul, raw make_list_data(ListType.Bullet, 0i64, false));
+    drop node_set_sourcepos(@d, ul, 14i64, 1i64, 123i64, 45i64);
+    int64:uli = raw add_child(@d, ul, NodeKind.Item);
+    drop node_set_sourcepos(@d, uli, 14i64, 1i64, 123i64, 45i64);
+    int64:lp = raw add_child(@d, uli, NodeKind.Paragraph);
+    drop node_set_sourcepos(@d, lp, 14i64, 3i64, 123i64, 45i64);
+    drop put_text(@d, lp, "loose");
+
+    int64:hb = raw add_child(@d, r, NodeKind.HtmlBlock);
+    drop node_set_sourcepos(@d, hb, 130i64, 1i64, 130i64, 5i64);
+    drop node_set_literal(@d, hb, "<br>\n");
+
+    Buffer:w_on = relay buffer_create();
+    discard(relay buffer_puts(@w_on, "<h1 data-sourcepos=\"1:1-1:5\">Title</h1>\n"));
+    discard(relay buffer_puts(@w_on, "<blockquote data-sourcepos=\"3:1-3:8\">\n"));
+    discard(relay buffer_puts(@w_on, "<p data-sourcepos=\"3:3-3:8\"><em>q</em></p>\n"));
+    discard(relay buffer_puts(@w_on, "</blockquote>\n"));
+    discard(relay buffer_puts(@w_on, "<hr data-sourcepos=\"5:1-5:3\" />\n"));
+    discard(relay buffer_puts(@w_on, "<pre data-sourcepos=\"7:1-9:3\"><code class=\"language-py\">x\n</code></pre>\n"));
+    discard(relay buffer_puts(@w_on, "<ol data-sourcepos=\"11:1-12:6\" start=\"5\">\n"));
+    discard(relay buffer_puts(@w_on, "<li data-sourcepos=\"11:1-11:6\">it</li>\n"));
+    discard(relay buffer_puts(@w_on, "</ol>\n"));
+    discard(relay buffer_puts(@w_on, "<ul data-sourcepos=\"14:1-123:45\">\n"));
+    discard(relay buffer_puts(@w_on, "<li data-sourcepos=\"14:1-123:45\">\n"));
+    discard(relay buffer_puts(@w_on, "<p data-sourcepos=\"14:3-123:45\">loose</p>\n"));
+    discard(relay buffer_puts(@w_on, "</li>\n"));
+    discard(relay buffer_puts(@w_on, "</ul>\n"));
+    discard(relay buffer_puts(@w_on, "<br>\n"));
+    string:want_on = raw buffer_detach(move(w_on));
+
+    Options:sp_on = raw default_opts();
+    sp_on.sourcepos = true;
+    sp_on.unsafe = true;
+    string:out_on = relay render_html(d, r, sp_on);
+    if (!(raw expect_eq("sourcepos on", out_on, want_on))) { pass 90i32; }
+
+    Buffer:w_off = relay buffer_create();
+    discard(relay buffer_puts(@w_off, "<h1>Title</h1>\n"));
+    discard(relay buffer_puts(@w_off, "<blockquote>\n"));
+    discard(relay buffer_puts(@w_off, "<p><em>q</em></p>\n"));
+    discard(relay buffer_puts(@w_off, "</blockquote>\n"));
+    discard(relay buffer_puts(@w_off, "<hr />\n"));
+    discard(relay buffer_puts(@w_off, "<pre><code class=\"language-py\">x\n</code></pre>\n"));
+    discard(relay buffer_puts(@w_off, "<ol start=\"5\">\n"));
+    discard(relay buffer_puts(@w_off, "<li>it</li>\n"));
+    discard(relay buffer_puts(@w_off, "</ol>\n"));
+    discard(relay buffer_puts(@w_off, "<ul>\n"));
+    discard(relay buffer_puts(@w_off, "<li>\n"));
+    discard(relay buffer_puts(@w_off, "<p>loose</p>\n"));
+    discard(relay buffer_puts(@w_off, "</li>\n"));
+    discard(relay buffer_puts(@w_off, "</ul>\n"));
+    discard(relay buffer_puts(@w_off, "<br>\n"));
+    string:want_off = raw buffer_detach(move(w_off));
+
+    Options:sp_off = raw default_opts();
+    sp_off.unsafe = true;
+    string:out_off = relay render_html(d, r, sp_off);
+    if (!(raw expect_eq("sourcepos off", out_off, want_off))) { pass 91i32; }
+
+    pass 0i32;
+};
+
+// Group 10: CustomBlock and CustomInline.
+func:group_custom = int32() {
+    Options:opts = raw default_opts();
+
+    Document:d = relay doc_new();
+    int64:r = raw node_new(@d, NodeKind.DocumentNode);
+
+    int64:cb1 = raw add_child(@d, r, NodeKind.CustomBlock);
+    drop node_set_custom(@d, cb1, "<div class=\"box\">", "</div>");
+    int64:p = raw add_child(@d, cb1, NodeKind.Paragraph);
+    int64:ci = raw add_child(@d, p, NodeKind.CustomInline);
+    drop node_set_custom(@d, ci, "<mark>", "</mark>");
+    drop put_text(@d, ci, "inner");
+
+    int64:cb2 = raw add_child(@d, r, NodeKind.CustomBlock);
+    drop node_set_custom(@d, cb2, "<aside>\n", "</aside>\n");
+    drop put_para_text(@d, cb2, "note");
+
+    int64:cb3 = raw add_child(@d, r, NodeKind.CustomBlock);
+    drop node_set_custom(@d, cb3, "", "");
+
+    string:out = relay render_html(d, r, opts);
+    if (!(raw expect_eq(
+        "custom blocks and inlines",
+        out,
+        "<div class=\"box\">\n<p><mark>inner</mark></p>\n</div>\n<aside>\n<p>note</p>\n</aside>\n"
+    ))) { pass 100i32; }
+
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    Result<int32>:r1 = group_empty_and_roots();
+    if (r1.is_error) { exit 201i32; }
+    if (r1.value != 0i32) { exit r1.value; }
+    drop print_line("PASS: empty document, roots & non-mutation");
+
+    Result<int32>:r2 = group_blocks_and_escaping();
+    if (r2.is_error) { exit 202i32; }
+    if (r2.value != 0i32) { exit r2.value; }
+    drop print_line("PASS: headings, thematic breaks, block quotes & non-secure escaping");
+
+    Result<int32>:r3 = group_lists();
+    if (r3.is_error) { exit 203i32; }
+    if (r3.value != 0i32) { exit r3.value; }
+    drop print_line("PASS: tight, loose, nested, empty & ordered lists");
+
+    Result<int32>:r4 = group_code_blocks();
+    if (r4.is_error) { exit 204i32; }
+    if (r4.value != 0i32) { exit r4.value; }
+    drop print_line("PASS: code blocks & info string handling");
+
+    Result<int32>:r5 = group_inlines_links_images();
+    if (r5.is_error) { exit 205i32; }
+    if (r5.value != 0i32) { exit r5.value; }
+    drop print_line("PASS: inlines, links, images & alt-text plain mode");
+
+    Result<int32>:r6 = group_raw_html();
+    if (r6.is_error) { exit 206i32; }
+    if (r6.value != 0i32) { exit r6.value; }
+    drop print_line("PASS: raw HTML blocks & inlines (unsafe on/off)");
+
+    Result<int32>:r7 = group_urls();
+    if (r7.is_error) { exit 207i32; }
+    if (r7.value != 0i32) { exit r7.value; }
+    drop print_line("PASS: dangerous & safe URLs (unsafe on/off)");
+
+    Result<int32>:r8 = group_breaks();
+    if (r8.is_error) { exit 208i32; }
+    if (r8.value != 0i32) { exit r8.value; }
+    drop print_line("PASS: softbreak & linebreak options");
+
+    Result<int32>:r9 = group_sourcepos();
+    if (r9.is_error) { exit 209i32; }
+    if (r9.value != 0i32) { exit r9.value; }
+    drop print_line("PASS: sourcepos on & off");
+
+    Result<int32>:r10 = group_custom();
+    if (r10.is_error) { exit 210i32; }
+    if (r10.value != 0i32) { exit r10.value; }
+    drop print_line("PASS: custom blocks & inlines");
+
+    drop print_line("ALL cm_html CHECKS PASSED");
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, DecreasesViolated, LimitViolated,
+         Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault) { exit 90i32; },
+        (*) { exit 99i32; }
+    }
+};
