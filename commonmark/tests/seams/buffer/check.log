@@ -66,15 +66,15 @@ Ubuntu LLD 20.1.2 (compatible with GNU linkers)
 exit: 0
 
 -O0
-$ pin/npkc commonmark/tests/seams/buffer/buffer_seam.npk -o commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer.ll
+$ pin/npkc commonmark/tests/seams/buffer/buffer_seam.npk -o commonmark/tests/seams/buffer/.build-1krr2781/buffer.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer.ll -o commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/buffer/.build-1krr2781/buffer.ll -o commonmark/tests/seams/buffer/.build-1krr2781/buffer.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer.opt.ll -o commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/buffer/.build-1krr2781/buffer.opt.ll -o commonmark/tests/seams/buffer/.build-1krr2781/buffer.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer_seam commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/buffer/.build-1krr2781/buffer_seam commonmark/tests/seams/buffer/.build-1krr2781/buffer.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/buffer/.build-2ykp1b6f/buffer_seam
+$ commonmark/tests/seams/buffer/.build-1krr2781/buffer_seam
 exit: 0
 PASS empty buffers, independent owners, append order, clear and reuse
 PASS byte ranges, empty chunks, equality and copying inside UTF-8
@@ -87,15 +87,15 @@ PASS clear a fresh buffer and append its first byte
 PASS detach immediately after clearing a populated buffer
 
 -O2
-$ pin/npkc commonmark/tests/seams/buffer/buffer_seam.npk -o commonmark/tests/seams/buffer/.build-krgm1jou/buffer.ll
+$ pin/npkc commonmark/tests/seams/buffer/buffer_seam.npk -o commonmark/tests/seams/buffer/.build-vwshsz2i/buffer.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/buffer/.build-krgm1jou/buffer.ll -o commonmark/tests/seams/buffer/.build-krgm1jou/buffer.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/buffer/.build-vwshsz2i/buffer.ll -o commonmark/tests/seams/buffer/.build-vwshsz2i/buffer.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/buffer/.build-krgm1jou/buffer.opt.ll -o commonmark/tests/seams/buffer/.build-krgm1jou/buffer.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/buffer/.build-vwshsz2i/buffer.opt.ll -o commonmark/tests/seams/buffer/.build-vwshsz2i/buffer.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/buffer/.build-krgm1jou/buffer_seam commonmark/tests/seams/buffer/.build-krgm1jou/buffer.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/buffer/.build-vwshsz2i/buffer_seam commonmark/tests/seams/buffer/.build-vwshsz2i/buffer.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/buffer/.build-krgm1jou/buffer_seam
+$ commonmark/tests/seams/buffer/.build-vwshsz2i/buffer_seam
 exit: 0
 PASS empty buffers, independent owners, append order, clear and reuse
 PASS byte ranges, empty chunks, equality and copying inside UTF-8
