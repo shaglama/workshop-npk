@@ -23,6 +23,7 @@ CASES = {
     20: "parse_ref_definition: consecutive definitions, duplicates, trailing paragraph",
     21: "parse_ref_definition: strict sub-chunk offsets and truncated lengths",
     22: "growth and scale across 400 definitions (refmap_add + sub-chunk parse)",
+    23: "expansion budget: refmap_set_budget, stored-size charging, exact fit, refusal",
 }
 
 

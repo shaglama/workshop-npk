@@ -66,15 +66,15 @@ Ubuntu LLD 20.1.2 (compatible with GNU linkers)
 exit: 0
 
 -O0
-$ pin/npkc commonmark/tests/seams/references/references_seam.npk -o commonmark/tests/seams/references/.build-1w6z4_rn/references.ll
+$ pin/npkc commonmark/tests/seams/references/references_seam.npk -o commonmark/tests/seams/references/.build-og635s80/references.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/references/.build-1w6z4_rn/references.ll -o commonmark/tests/seams/references/.build-1w6z4_rn/references.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/references/.build-og635s80/references.ll -o commonmark/tests/seams/references/.build-og635s80/references.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/references/.build-1w6z4_rn/references.opt.ll -o commonmark/tests/seams/references/.build-1w6z4_rn/references.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/references/.build-og635s80/references.opt.ll -o commonmark/tests/seams/references/.build-og635s80/references.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/references/.build-1w6z4_rn/references_seam commonmark/tests/seams/references/.build-1w6z4_rn/references.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/references/.build-og635s80/references_seam commonmark/tests/seams/references/.build-og635s80/references.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/references/.build-1w6z4_rn/references_seam
+$ commonmark/tests/seams/references/.build-og635s80/references_seam
 exit: 0
 PASS empty map, basic add/lookup, independent maps, owned clones
 PASS label normalisation: ASCII and Unicode case fold, whitespace, raw escapes
@@ -88,17 +88,18 @@ PASS parse_ref_definition: label brackets, escapes, empty/blank, multi-line labe
 PASS parse_ref_definition: consecutive definitions, duplicates, trailing paragraph
 PASS parse_ref_definition: strict sub-chunk offsets and truncated lengths
 PASS growth and scale across 400 definitions (refmap_add + sub-chunk parse)
+PASS expansion budget: refmap_set_budget, stored-size charging, exact fit, refusal
 
 -O2
-$ pin/npkc commonmark/tests/seams/references/references_seam.npk -o commonmark/tests/seams/references/.build-36d078xs/references.ll
+$ pin/npkc commonmark/tests/seams/references/references_seam.npk -o commonmark/tests/seams/references/.build-zrr15mj3/references.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/references/.build-36d078xs/references.ll -o commonmark/tests/seams/references/.build-36d078xs/references.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/references/.build-zrr15mj3/references.ll -o commonmark/tests/seams/references/.build-zrr15mj3/references.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/references/.build-36d078xs/references.opt.ll -o commonmark/tests/seams/references/.build-36d078xs/references.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/references/.build-zrr15mj3/references.opt.ll -o commonmark/tests/seams/references/.build-zrr15mj3/references.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/references/.build-36d078xs/references_seam commonmark/tests/seams/references/.build-36d078xs/references.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/references/.build-zrr15mj3/references_seam commonmark/tests/seams/references/.build-zrr15mj3/references.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/references/.build-36d078xs/references_seam
+$ commonmark/tests/seams/references/.build-zrr15mj3/references_seam
 exit: 0
 PASS empty map, basic add/lookup, independent maps, owned clones
 PASS label normalisation: ASCII and Unicode case fold, whitespace, raw escapes
@@ -112,3 +113,4 @@ PASS parse_ref_definition: label brackets, escapes, empty/blank, multi-line labe
 PASS parse_ref_definition: consecutive definitions, duplicates, trailing paragraph
 PASS parse_ref_definition: strict sub-chunk offsets and truncated lengths
 PASS growth and scale across 400 definitions (refmap_add + sub-chunk parse)
+PASS expansion budget: refmap_set_budget, stored-size charging, exact fit, refusal
