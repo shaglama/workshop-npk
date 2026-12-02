@@ -24,6 +24,7 @@ EXPECTED = (
     "PASS: refmap hash growth & 1000-byte boundary\n"
     "PASS: parse_ref_definition spec examples\n"
     "PASS: parse_ref_definition edge cases & sub-chunks\n"
+    "PASS: refmap_set_budget & lookup expansion budget\n"
     "ALL cm_refs CHECKS PASSED\n"
 )
 
@@ -37,7 +38,7 @@ def main() -> int:
         "npkc sha256: " + hashlib.sha256(COMPILER.read_bytes()).hexdigest(),
         "npkrt.o sha256: " + hashlib.sha256(RUNTIME.read_bytes()).hexdigest(),
         "Writer checks: every Part 6 function; independent seam suite by Carbon is separate.",
-        "Expected: exit 0 and the seven literal PASS lines below, at both -O0 and -O2.",
+        "Expected: exit 0 and the eight literal PASS lines below, at both -O0 and -O2.",
         "",
     ]
     BUILD.mkdir(exist_ok=True)

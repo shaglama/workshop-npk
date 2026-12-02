@@ -12,7 +12,7 @@ use "../../buffer/cm_buffer.npk".{
 };
 use "../cm_refs.npk".{
     RefMap, RefHit, RefParse,
-    refmap_new, refmap_add, refmap_lookup, parse_ref_definition
+    refmap_new, refmap_add, refmap_lookup, refmap_set_budget, parse_ref_definition
 };
 
 func:print_line = NIL(string:s) never fails {
@@ -40,12 +40,12 @@ func:mk_bytes = string(fixed int64[]:xs) {
     pass (raw buffer_detach(move(b)));
 };
 
-func:expect_hit = bool(RefMap:m, string:lab, string:exp_url, string:exp_title) {
+func:expect_hit = bool(RefMap->:m, string:lab, string:exp_url, string:exp_title) {
     RefHit:h = relay refmap_lookup(m, lab, raw chunk_all(lab));
     pass (h.found && string_equals(h.url, exp_url) && string_equals(h.title, exp_title));
 };
 
-func:expect_miss = bool(RefMap:m, string:lab) {
+func:expect_miss = bool(RefMap->:m, string:lab) {
     RefHit:h = relay refmap_lookup(m, lab, raw chunk_all(lab));
     pass (!h.found && string_equals(h.url, "") && string_equals(h.title, ""));
 };
@@ -53,17 +53,17 @@ func:expect_miss = bool(RefMap:m, string:lab) {
 // 1. Empty map & invalid lookup inputs
 func:test_empty = int32() {
     RefMap:m = relay refmap_new();
-    if (!(relay expect_miss(m, "foo"))) { pass 1i32; }
-    if (!(relay expect_miss(m, ""))) { pass 2i32; }
-    if (!(relay expect_miss(m, "   \t\r\n  "))) { pass 3i32; }
+    if (!(relay expect_miss(@m, "foo"))) { pass 1i32; }
+    if (!(relay expect_miss(@m, ""))) { pass 2i32; }
+    if (!(relay expect_miss(@m, "   \t\r\n  "))) { pass 3i32; }
 
-    RefHit:h_neg = relay refmap_lookup(m, "foo", Chunk{ off: 0i64 - 1i64, len: 2i64 });
+    RefHit:h_neg = relay refmap_lookup(@m, "foo", Chunk{ off: 0i64 - 1i64, len: 2i64 });
     if (h_neg.found) { pass 4i32; }
-    RefHit:h_past = relay refmap_lookup(m, "foo", Chunk{ off: 10i64, len: 2i64 });
+    RefHit:h_past = relay refmap_lookup(@m, "foo", Chunk{ off: 10i64, len: 2i64 });
     if (h_past.found) { pass 5i32; }
 
     string:long1001 = relay mk_repeat(97i64, 1001i64);
-    if (!(relay expect_miss(m, long1001))) { pass 6i32; }
+    if (!(relay expect_miss(@m, long1001))) { pass 6i32; }
 
     pass 0i32;
 };
@@ -75,48 +75,48 @@ func:test_normalisation = int32() {
     // ASCII case folding & whitespace collapsing (\t, \r, \n, \v, \f, ' ')
     string:lab1 = "  Foo \t\r\n  Bar  ";
     discard(relay refmap_add(@m, lab1, raw chunk_all(lab1), "/url1", raw chunk_all("/url1"), "\"t1\"", raw chunk_all("\"t1\"")));
-    if (!(relay expect_hit(m, "foo bar", "/url1", "t1"))) { pass 10i32; }
-    if (!(relay expect_hit(m, "FOO\n\tBAR", "/url1", "t1"))) { pass 11i32; }
-    if (!(relay expect_hit(m, "   foo   bar   ", "/url1", "t1"))) { pass 12i32; }
-    if (!(relay expect_miss(m, "foobar"))) { pass 13i32; }
+    if (!(relay expect_hit(@m, "foo bar", "/url1", "t1"))) { pass 10i32; }
+    if (!(relay expect_hit(@m, "FOO\n\tBAR", "/url1", "t1"))) { pass 11i32; }
+    if (!(relay expect_hit(@m, "   foo   bar   ", "/url1", "t1"))) { pass 12i32; }
+    if (!(relay expect_miss(@m, "foobar"))) { pass 13i32; }
 
     // Unicode case folding: Greek ΑΓΩ -> αγω (spec line 3349)
     string:greek_u = "ΑΓΩ";
     string:greek_l = "αγω";
     discard(relay refmap_add(@m, greek_u, raw chunk_all(greek_u), "/φου", raw chunk_all("/φου"), "", raw chunk_all("")));
-    if (!(relay expect_hit(m, greek_l, "/φου", ""))) { pass 14i32; }
-    if (!(relay expect_hit(m, greek_u, "/φου", ""))) { pass 15i32; }
+    if (!(relay expect_hit(@m, greek_l, "/φου", ""))) { pass 14i32; }
+    if (!(relay expect_hit(@m, greek_u, "/φου", ""))) { pass 15i32; }
 
     // Multi-codepoint Unicode case fold: ẞ (U+1E9E) <-> SS <-> ss <-> ß (spec line 8130)
     string:sharp_s = "ẞ";
     discard(relay refmap_add(@m, "SS", raw chunk_all("SS"), "/sharp", raw chunk_all("/sharp"), "", raw chunk_all("")));
-    if (!(relay expect_hit(m, sharp_s, "/sharp", ""))) { pass 16i32; }
-    if (!(relay expect_hit(m, "ß", "/sharp", ""))) { pass 17i32; }
-    if (!(relay expect_hit(m, "ss", "/sharp", ""))) { pass 18i32; }
+    if (!(relay expect_hit(@m, sharp_s, "/sharp", ""))) { pass 16i32; }
+    if (!(relay expect_hit(@m, "ß", "/sharp", ""))) { pass 17i32; }
+    if (!(relay expect_hit(@m, "ss", "/sharp", ""))) { pass 18i32; }
 
     // Ligature ﬁ (U+FB01) <-> FI
     discard(relay refmap_add(@m, "ﬁ", raw chunk_all("ﬁ"), "/lig", raw chunk_all("/lig"), "", raw chunk_all("")));
-    if (!(relay expect_hit(m, "FI", "/lig", ""))) { pass 19i32; }
+    if (!(relay expect_hit(@m, "FI", "/lig", ""))) { pass 19i32; }
 
     // Backslashes in labels are NOT unescaped (spec line 8220)
     discard(relay refmap_add(@m, "foo!", raw chunk_all("foo!"), "/bang", raw chunk_all("/bang"), "", raw chunk_all("")));
-    if (!(relay expect_hit(m, "foo!", "/bang", ""))) { pass 20i32; }
-    if (!(relay expect_miss(m, "foo\\!"))) { pass 21i32; }
+    if (!(relay expect_hit(@m, "foo!", "/bang", ""))) { pass 20i32; }
+    if (!(relay expect_miss(@m, "foo\\!"))) { pass 21i32; }
 
     // NBSP (U+00A0 = 0xC2 0xA0) is NOT ASCII whitespace and does NOT collapse
     fixed int64[8]:nbsp_bytes = [ 97i64, 194i64, 160i64, 98i64, 32i64, 32i64, 99i64, 0i64 ];
     string:nbsp_lab = relay mk_bytes(nbsp_bytes[0i64...7i64]);
     discard(relay refmap_add(@m, nbsp_lab, raw chunk_all(nbsp_lab), "/nbsp", raw chunk_all("/nbsp"), "", raw chunk_all("")));
-    if (!(relay expect_miss(m, "a b c"))) { pass 22i32; }
+    if (!(relay expect_miss(@m, "a b c"))) { pass 22i32; }
     fixed int64[6]:nbsp_q_bytes = [ 65i64, 194i64, 160i64, 66i64, 32i64, 67i64 ];
     string:nbsp_q = relay mk_bytes(nbsp_q_bytes[0i64...6i64]);
-    if (!(relay expect_hit(m, nbsp_q, "/nbsp", ""))) { pass 23i32; }
+    if (!(relay expect_hit(@m, nbsp_q, "/nbsp", ""))) { pass 23i32; }
 
     // Empty and whitespace-only labels ignored on add
     discard(relay refmap_add(@m, "", raw chunk_all(""), "/bad", raw chunk_all("/bad"), "", raw chunk_all("")));
     discard(relay refmap_add(@m, " \t\n ", raw chunk_all(" \t\n "), "/bad", raw chunk_all("/bad"), "", raw chunk_all("")));
-    if (!(relay expect_miss(m, ""))) { pass 24i32; }
-    if (!(relay expect_miss(m, " "))) { pass 25i32; }
+    if (!(relay expect_miss(@m, ""))) { pass 24i32; }
+    if (!(relay expect_miss(@m, " "))) { pass 25i32; }
 
     pass 0i32;
 };
@@ -135,7 +135,7 @@ func:test_cleaning_and_ownership = int32() {
     Chunk:c_tit = raw chunk_of(b_tit, 3i64, 27i64);    // "\"  hello &amp; \\\"world\\\"  \""
 
     discard(relay refmap_add(@m, b_lab, c_lab, b_url, c_url, b_tit, c_tit));
-    if (!(relay expect_hit(m, "mylabel", "/fö* bar", "  hello & \"world\"  "))) { pass 30i32; }
+    if (!(relay expect_hit(@m, "mylabel", "/fö* bar", "  hello & \"world\"  "))) { pass 30i32; }
 
     // First definition wins even when later label has different case & whitespace
     discard(relay refmap_add(
@@ -144,17 +144,17 @@ func:test_cleaning_and_ownership = int32() {
         "/second", raw chunk_all("/second"),
         "'second'", raw chunk_all("'second'")
     ));
-    if (!(relay expect_hit(m, "mylabel", "/fö* bar", "  hello & \"world\"  "))) { pass 31i32; }
+    if (!(relay expect_hit(@m, "mylabel", "/fö* bar", "  hello & \"world\"  "))) { pass 31i32; }
 
     // Independent owned clones: drop first RefHit, re-query and check bytes intact
     {
-        RefHit:h1 = relay refmap_lookup(m, "mylabel", raw chunk_all("mylabel"));
+        RefHit:h1 = relay refmap_lookup(@m, "mylabel", raw chunk_all("mylabel"));
         if (!h1.found || !string_equals(h1.url, "/fö* bar")) { pass 32i32; }
         string:moved_u = move(h1.url);
         if (!string_equals(moved_u, "/fö* bar")) { pass 33i32; }
     }
     {
-        RefHit:h2 = relay refmap_lookup(m, "MYLABEL", raw chunk_all("MYLABEL"));
+        RefHit:h2 = relay refmap_lookup(@m, "MYLABEL", raw chunk_all("MYLABEL"));
         if (!h2.found || !string_equals(h2.url, "/fö* bar") || !string_equals(h2.title, "  hello & \"world\"  ")) {
             pass 34i32;
         }
@@ -163,8 +163,8 @@ func:test_cleaning_and_ownership = int32() {
     // Empty title vs empty quoted title vs paren title
     discard(relay refmap_add(@m, "t_empty", raw chunk_all("t_empty"), "/u", raw chunk_all("/u"), "\"\"", raw chunk_all("\"\"")));
     discard(relay refmap_add(@m, "t_paren", raw chunk_all("t_paren"), "/u", raw chunk_all("/u"), "(a \\(b\\))", raw chunk_all("(a \\(b\\))")));
-    if (!(relay expect_hit(m, "t_empty", "/u", ""))) { pass 35i32; }
-    if (!(relay expect_hit(m, "t_paren", "/u", "a (b)"))) { pass 36i32; }
+    if (!(relay expect_hit(@m, "t_empty", "/u", ""))) { pass 35i32; }
+    if (!(relay expect_hit(@m, "t_paren", "/u", "a (b)"))) { pass 36i32; }
 
     pass 0i32;
 };
@@ -190,11 +190,11 @@ func:test_growth_and_bounds = int32() {
         string:qlab = string_concat("  key_", string_concat(num, "  "));
         string:eurl = string_concat("https://example.com/", num);
         string:etit = string_concat("Title ", num);
-        if (!(relay expect_hit(m, qlab, eurl, etit))) { pass 40i32; }
+        if (!(relay expect_hit(@m, qlab, eurl, etit))) { pass 40i32; }
         j = j + 1i64;
     }
-    if (!(relay expect_miss(m, "key_250"))) { pass 41i32; }
-    if (!(relay expect_miss(m, "key_999"))) { pass 42i32; }
+    if (!(relay expect_miss(@m, "key_250"))) { pass 41i32; }
+    if (!(relay expect_miss(@m, "key_999"))) { pass 42i32; }
 
     // 1000-byte label succeeds; 1001-byte label is ignored and never matches
     string:k1000 = relay mk_repeat(97i64, 1000i64);
@@ -204,8 +204,8 @@ func:test_growth_and_bounds = int32() {
     discard(relay refmap_add(@m, k1000, raw chunk_all(k1000), "/1000", raw chunk_all("/1000"), "", raw chunk_all("")));
     discard(relay refmap_add(@m, k1001, raw chunk_all(k1001), "/1001", raw chunk_all("/1001"), "", raw chunk_all("")));
 
-    if (!(relay expect_hit(m, k1000_up, "/1000", ""))) { pass 43i32; }
-    if (!(relay expect_miss(m, k1001))) { pass 44i32; }
+    if (!(relay expect_hit(@m, k1000_up, "/1000", ""))) { pass 43i32; }
+    if (!(relay expect_miss(@m, k1001))) { pass 44i32; }
 
     pass 0i32;
 };
@@ -218,7 +218,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url \"title\"\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 50i32; }
-        if (!(relay expect_hit(m, "foo", "/url", "title"))) { pass 51i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", "title"))) { pass 51i32; }
     }
 
     // Spec line 3189: 3 leading spaces, multiline spnl, single-quoted title, trailing spaces
@@ -227,7 +227,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "   [foo]: \n      /url  \n           'the title'  \n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 52i32; }
-        if (!(relay expect_hit(m, "foo", "/url", "the title"))) { pass 53i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", "the title"))) { pass 53i32; }
     }
 
     // Spec line 3200: [Foo*bar\]]:my_(url) 'title (with parens)'
@@ -236,7 +236,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[Foo*bar\\]]:my_(url) 'title (with parens)'";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 54i32; }
-        if (!(relay expect_hit(m, "Foo*bar\\]", "my_(url)", "title (with parens)"))) { pass 55i32; }
+        if (!(relay expect_hit(@m, "Foo*bar\\]", "my_(url)", "title (with parens)"))) { pass 55i32; }
     }
 
     // Spec line 3209: angle-bracketed URL with space
@@ -245,7 +245,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[Foo bar]:\n<my url>\n'title'\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 56i32; }
-        if (!(relay expect_hit(m, "foo bar", "my url", "title"))) { pass 57i32; }
+        if (!(relay expect_hit(@m, "foo bar", "my url", "title"))) { pass 57i32; }
     }
 
     // Spec line 3222: multiline title preserves leading/trailing newlines
@@ -254,7 +254,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url '\ntitle\nline1\nline2\n'\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 58i32; }
-        if (!(relay expect_hit(m, "foo", "/url", "\ntitle\nline1\nline2\n"))) { pass 59i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", "\ntitle\nline1\nline2\n"))) { pass 59i32; }
     }
 
     // Spec line 3241: title may not contain a blank line
@@ -263,7 +263,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url 'title\n\nwith blank line'\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 0i64) { pass 60i32; }
-        if (!(relay expect_miss(m, "foo"))) { pass 61i32; }
+        if (!(relay expect_miss(@m, "foo"))) { pass 61i32; }
     }
 
     // Spec line 3256: title omitted
@@ -272,7 +272,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]:\n/url\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 62i32; }
-        if (!(relay expect_hit(m, "foo", "/url", ""))) { pass 63i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", ""))) { pass 63i32; }
     }
 
     // Spec line 3268: destination omitted -> invalid
@@ -289,7 +289,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: <>\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 65i32; }
-        if (!(relay expect_hit(m, "foo", "", ""))) { pass 66i32; }
+        if (!(relay expect_hit(@m, "foo", "", ""))) { pass 66i32; }
     }
 
     // Spec line 3291: title must be separated from destination by whitespace
@@ -306,7 +306,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url\\bar\\*baz \"foo\\\"bar\\baz\"\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 68i32; }
-        if (!(relay expect_hit(m, "foo", "/url\\bar*baz", "foo\"bar\\baz"))) { pass 69i32; }
+        if (!(relay expect_hit(@m, "foo", "/url\\bar*baz", "foo\"bar\\baz"))) { pass 69i32; }
     }
 
     // Spec line 3329: multiple matching definitions -> first wins, both consumed
@@ -315,7 +315,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: first\n[foo]: second\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 70i32; }
-        if (!(relay expect_hit(m, "foo", "first", ""))) { pass 71i32; }
+        if (!(relay expect_hit(@m, "foo", "first", ""))) { pass 71i32; }
     }
 
     // Spec line 3372: multiline label followed by paragraph line `bar`
@@ -324,7 +324,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[\nfoo\n]: /url\nbar\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 14i64) { pass 72i32; }
-        if (!(relay expect_hit(m, "foo", "/url", ""))) { pass 73i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", ""))) { pass 73i32; }
     }
 
     // Spec line 3385: trailing non-space after title on same line -> invalid
@@ -333,7 +333,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url \"title\" ok\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 0i64) { pass 74i32; }
-        if (!(relay expect_miss(m, "foo"))) { pass 75i32; }
+        if (!(relay expect_miss(@m, "foo"))) { pass 75i32; }
     }
 
     // Spec line 3394: title on next line followed by garbage -> rewinds, no title
@@ -342,7 +342,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url\n\"title\" ok\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 12i64) { pass 76i32; }
-        if (!(relay expect_hit(m, "foo", "/url", ""))) { pass 77i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", ""))) { pass 77i32; }
     }
 
     // Spec line 3405: 4 leading spaces -> not a definition
@@ -359,7 +359,7 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /url\n===\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 12i64) { pass 79i32; }
-        if (!(relay expect_hit(m, "foo", "/url", ""))) { pass 80i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", ""))) { pass 80i32; }
     }
 
     // Spec line 3483: several consecutive definitions without blank lines
@@ -368,9 +368,9 @@ func:test_parse_spec_examples = int32() {
         string:s = "[foo]: /foo-url \"foo\"\n[bar]: /bar-url\n  \"bar\"\n[baz]: /baz-url\ntrailing\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 62i64) { pass 81i32; }
-        if (!(relay expect_hit(m, "foo", "/foo-url", "foo"))) { pass 82i32; }
-        if (!(relay expect_hit(m, "bar", "/bar-url", "bar"))) { pass 83i32; }
-        if (!(relay expect_hit(m, "baz", "/baz-url", ""))) { pass 84i32; }
+        if (!(relay expect_hit(@m, "foo", "/foo-url", "foo"))) { pass 82i32; }
+        if (!(relay expect_hit(@m, "bar", "/bar-url", "bar"))) { pass 83i32; }
+        if (!(relay expect_hit(@m, "baz", "/baz-url", ""))) { pass 84i32; }
     }
 
     // Spec lines 8234..8298: label bracket & empty/whitespace rules
@@ -390,8 +390,8 @@ func:test_parse_spec_examples = int32() {
         string:g1 = "[ref\\[]: /uri\n[bar\\\\]: /uri2\n";
         RefParse:pg = relay parse_ref_definition(@m, g1, raw chunk_all(g1));
         if (pg.consumed != g1.len) { pass 90i32; }
-        if (!(relay expect_hit(m, "ref\\[", "/uri", ""))) { pass 91i32; }
-        if (!(relay expect_hit(m, "bar\\\\", "/uri2", ""))) { pass 92i32; }
+        if (!(relay expect_hit(@m, "ref\\[", "/uri", ""))) { pass 91i32; }
+        if (!(relay expect_hit(@m, "bar\\\\", "/uri2", ""))) { pass 92i32; }
     }
 
     pass 0i32;
@@ -405,8 +405,8 @@ func:test_parse_edge_cases = int32() {
         string:s = "[a]: /u1 \"t1\"\r\n[b]:\r/u2\r(t2)\r";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != s.len) { pass 100i32; }
-        if (!(relay expect_hit(m, "a", "/u1", "t1"))) { pass 101i32; }
-        if (!(relay expect_hit(m, "b", "/u2", "t2"))) { pass 102i32; }
+        if (!(relay expect_hit(@m, "a", "/u1", "t1"))) { pass 101i32; }
+        if (!(relay expect_hit(@m, "b", "/u2", "t2"))) { pass 102i32; }
     }
 
     // Leading tab rejected
@@ -422,8 +422,8 @@ func:test_parse_edge_cases = int32() {
         string:s = "[a]: /1\n\n[b]: /2\n";
         RefParse:p = relay parse_ref_definition(@m, s, raw chunk_all(s));
         if (p.consumed != 8i64) { pass 104i32; }
-        if (!(relay expect_hit(m, "a", "/1", ""))) { pass 105i32; }
-        if (!(relay expect_miss(m, "b"))) { pass 106i32; }
+        if (!(relay expect_hit(@m, "a", "/1", ""))) { pass 105i32; }
+        if (!(relay expect_miss(@m, "b"))) { pass 106i32; }
     }
 
     // Angle-bracket URL edge cases
@@ -439,9 +439,9 @@ func:test_parse_edge_cases = int32() {
         string:u_ok = "[a]: <foo\\\\>\n[b]: <foo\\<bar>\n[c]: <foo(bar>\n";
         RefParse:pu = relay parse_ref_definition(@m, u_ok, raw chunk_all(u_ok));
         if (pu.consumed != u_ok.len) { pass 110i32; }
-        if (!(relay expect_hit(m, "a", "foo\\", ""))) { pass 111i32; }
-        if (!(relay expect_hit(m, "b", "foo<bar", ""))) { pass 112i32; }
-        if (!(relay expect_hit(m, "c", "foo(bar", ""))) { pass 113i32; }
+        if (!(relay expect_hit(@m, "a", "foo\\", ""))) { pass 111i32; }
+        if (!(relay expect_hit(@m, "b", "foo<bar", ""))) { pass 112i32; }
+        if (!(relay expect_hit(@m, "c", "foo(bar", ""))) { pass 113i32; }
     }
 
     // Bare URL edge cases: unbalanced parens, 32 vs 33 nesting, control bytes
@@ -475,7 +475,7 @@ func:test_parse_edge_cases = int32() {
         string:d1000 = string_concat("[", string_concat(k1000, "]: /ok1000\n"));
         RefParse:p1 = relay parse_ref_definition(@m, d1000, raw chunk_all(d1000));
         if (p1.consumed != d1000.len) { pass 119i32; }
-        if (!(relay expect_hit(m, k1000, "/ok1000", ""))) { pass 120i32; }
+        if (!(relay expect_hit(@m, k1000, "/ok1000", ""))) { pass 120i32; }
 
         string:k1001 = relay mk_repeat(121i64, 1001i64);
         string:d1001 = string_concat("[", string_concat(k1001, "]: /bad1001\n"));
@@ -492,13 +492,13 @@ func:test_parse_edge_cases = int32() {
         Chunk:sub = raw chunk_of(base, 2i64, 19i64);
         RefParse:p = relay parse_ref_definition(@m, base, sub);
         if (p.consumed != 0i64) { pass 122i32; }
-        if (!(relay expect_miss(m, "foo"))) { pass 123i32; }
+        if (!(relay expect_miss(@m, "foo"))) { pass 123i32; }
 
         // Chunk covers "[foo]: /url \"unterm\"" (off=2, len=20); closing '"' is inside c!
         Chunk:sub2 = raw chunk_of(base, 2i64, 20i64);
         RefParse:p2 = relay parse_ref_definition(@m, base, sub2);
         if (p2.consumed != 20i64) { pass 124i32; }
-        if (!(relay expect_hit(m, "foo", "/url", "unterm"))) { pass 125i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", "unterm"))) { pass 125i32; }
     }
 
     // Sub-chunk with next-line title whose closing '"' is outside c -> rewinds to URL-only def
@@ -508,7 +508,7 @@ func:test_parse_edge_cases = int32() {
         Chunk:sub = raw chunk_of(base, 0i64, 19i64); // "[foo]: /url\n\"unterm"
         RefParse:p = relay parse_ref_definition(@m, base, sub);
         if (p.consumed != 12i64) { pass 126i32; }
-        if (!(relay expect_hit(m, "foo", "/url", ""))) { pass 127i32; }
+        if (!(relay expect_hit(@m, "foo", "/url", ""))) { pass 127i32; }
     }
 
     // Strict sub-chunk fast-path probes: non-def, 4-space indent, 3-space indent, suffix chunk
@@ -521,13 +521,13 @@ func:test_parse_edge_cases = int32() {
         if ((relay parse_ref_definition(@m, base, c_sp4)).consumed != 0i64) { pass 129i32; }
         Chunk:c_sp3 = raw chunk_of(base, 2i64, 19i64);     // "   [sp3]: /u3 \"t3\"\n"
         if ((relay parse_ref_definition(@m, base, c_sp3)).consumed != 19i64) { pass 130i32; }
-        if (!(relay expect_hit(m, "sp3", "/u3", "t3"))) { pass 131i32; }
+        if (!(relay expect_hit(@m, "sp3", "/u3", "t3"))) { pass 131i32; }
 
         // Suffix chunk (c.off > 0, c.off + c.len == base.len) takes zero-copy path
         string:s_suf = "LEAD![suf]: /sf \"st\"\n";
         Chunk:c_suf = raw chunk_of(s_suf, 5i64, s_suf.len - 5i64);
         if ((relay parse_ref_definition(@m, s_suf, c_suf)).consumed != s_suf.len - 5i64) { pass 132i32; }
-        if (!(relay expect_hit(m, "suf", "/sf", "st"))) { pass 133i32; }
+        if (!(relay expect_hit(@m, "suf", "/sf", "st"))) { pass 133i32; }
     }
 
     // Strict sub-chunk multi-definition isolation: 2 valid defs + 3rd whose closing '"' is outside c
@@ -538,9 +538,9 @@ func:test_parse_edge_cases = int32() {
         Chunk:sub = raw chunk_of(base, 2i64, 33i64);
         RefParse:p = relay parse_ref_definition(@m, base, sub);
         if (p.consumed != 21i64) { pass 134i32; }
-        if (!(relay expect_hit(m, "a", "/1", ""))) { pass 135i32; }
-        if (!(relay expect_hit(m, "b", "/2", "tb"))) { pass 136i32; }
-        if (!(relay expect_miss(m, "c"))) { pass 137i32; }
+        if (!(relay expect_hit(@m, "a", "/1", ""))) { pass 135i32; }
+        if (!(relay expect_hit(@m, "b", "/2", "tb"))) { pass 136i32; }
+        if (!(relay expect_miss(@m, "c"))) { pass 137i32; }
     }
 
     // Strict sub-chunk linear-copy scale check: 2500 untitled defs + 500 titled distinct defs
@@ -559,7 +559,7 @@ func:test_parse_edge_cases = int32() {
         Chunk:sub1 = raw chunk_of(s1, 6i64, 2500i64 * 8i64);
         RefParse:p1 = relay parse_ref_definition(@m, s1, sub1);
         if (p1.consumed != 2500i64 * 8i64) { pass 138i32; }
-        if (!(relay expect_hit(m, "x", "/u", ""))) { pass 139i32; }
+        if (!(relay expect_hit(@m, "x", "/u", ""))) { pass 139i32; }
 
         RefMap:m2 = relay refmap_new();
         Buffer:buf2 = relay buffer_create();
@@ -582,9 +582,159 @@ func:test_parse_edge_cases = int32() {
         Chunk:sub2 = raw chunk_of(s2, 3i64, body_len);
         RefParse:p2 = relay parse_ref_definition(@m2, s2, sub2);
         if (p2.consumed != body_len) { pass 140i32; }
-        if (!(relay expect_hit(m2, "d0", "/u0", "t0"))) { pass 141i32; }
-        if (!(relay expect_hit(m2, "d249", "/u249", "t249"))) { pass 142i32; }
-        if (!(relay expect_hit(m2, "d499", "/u499", "t499"))) { pass 143i32; }
+        if (!(relay expect_hit(@m2, "d0", "/u0", "t0"))) { pass 141i32; }
+        if (!(relay expect_hit(@m2, "d249", "/u249", "t249"))) { pass 142i32; }
+        if (!(relay expect_hit(@m2, "d499", "/u499", "t499"))) { pass 143i32; }
+    }
+
+    pass 0i32;
+};
+
+func:pass_through_map = RefMap(move RefMap:m) never fails {
+    pass move(m);
+};
+
+// 7. Expansion budget: refmap_set_budget, charging, exhaustion, non-charging of definitions & misses
+func:test_budget = int32() {
+    // 7a. Unbudgeted map never refuses for size (repeated large lookups all succeed)
+    {
+        RefMap:m = relay refmap_new();
+        string:u = relay mk_repeat(97i64, 50000i64);
+        discard(relay refmap_add(@m, "big", raw chunk_all("big"), u, raw chunk_all(u), "", raw chunk_all("")));
+        int64:k = 0i64;
+        while (k < 5i64) decreases 5i64 - k {
+            RefHit:h = relay refmap_lookup(@m, "big", raw chunk_all("big"));
+            if (!h.found || h.url.len != 50000i64 || h.title.len != 0i64) { pass 150i32; }
+            k = k + 1i64;
+        }
+    }
+
+    // 7b. Definitions themselves are NEVER charged (both before and after refmap_set_budget,
+    // via refmap_add and parse_ref_definition, including duplicates)
+    {
+        RefMap:m = relay refmap_new();
+        string:huge = relay mk_repeat(120i64, 500i64);
+        // Add huge definition BEFORE budget is set
+        discard(relay refmap_add(@m, "pre_huge", raw chunk_all("pre_huge"), huge, raw chunk_all(huge), "\"pre title\"", raw chunk_all("\"pre title\"")));
+        // Set tight budget of 10 bytes
+        drop refmap_set_budget(@m, 10i64);
+        // Add more huge definitions AFTER budget is set (direct + parsed + duplicate)
+        discard(relay refmap_add(@m, "post_huge", raw chunk_all("post_huge"), huge, raw chunk_all(huge), "\"post title\"", raw chunk_all("\"post title\"")));
+        string:defs = "[ten]: /1234 \"abcde\"\n[ten]: /ignored-longer-dup \"ignored\"\n[bigdef]: /01234567890123456789 \"huge title\"\n";
+        RefParse:p = relay parse_ref_definition(@m, defs, raw chunk_all(defs));
+        if (p.consumed != defs.len) { pass 151i32; }
+        // Full 10-byte budget must still be untouched: "ten" has stored size 5 + 5 = 10
+        if (!(relay expect_hit(@m, "ten", "/1234", "abcde"))) { pass 152i32; }
+        // Now remaining budget is 0: "ten" (size 10) must miss
+        if (!(relay expect_miss(@m, "ten"))) { pass 153i32; }
+    }
+
+    // 7c. Charging, exact boundary, refusal charges nothing (smaller ref still fits),
+    // repeated hits, and zero-size ref at 0 remaining
+    {
+        RefMap:m = relay refmap_new();
+        string:defs = "[a]: /1234\n[b]: /1\n[big]: /1234567\n[empty]: <>\n";
+        // Stored sizes: a = 5, b = 2, big = 8, empty = 0
+        RefParse:p = relay parse_ref_definition(@m, defs, raw chunk_all(defs));
+        if (p.consumed != defs.len) { pass 154i32; }
+        drop refmap_set_budget(@m, 12i64);
+
+        // Misses (nonexistent, empty, >1000 bytes) charge nothing
+        if (!(relay expect_miss(@m, "nope"))) { pass 155i32; }
+        if (!(relay expect_miss(@m, ""))) { pass 156i32; }
+        string:too_long = relay mk_repeat(97i64, 1001i64);
+        if (!(relay expect_miss(@m, too_long))) { pass 157i32; }
+
+        // 1st lookup of a: 5/12 (rem 7)
+        if (!(relay expect_hit(@m, "a", "/1234", ""))) { pass 158i32; }
+        // Lookup of big (size 8 > rem 7): refused AND charges nothing (rem stays 7)
+        if (!(relay expect_miss(@m, "big"))) { pass 159i32; }
+        // 2nd lookup of a: 10/12 (rem 2) — proves refused "big" charged nothing
+        if (!(relay expect_hit(@m, "a", "/1234", ""))) { pass 160i32; }
+        // 3rd lookup of a (size 5 > rem 2): refused, rem stays 2
+        if (!(relay expect_miss(@m, "a"))) { pass 161i32; }
+        // Lookup of b (size 2 == rem 2): exact fit -> 12/12 (rem 0)
+        if (!(relay expect_hit(@m, "b", "/1", ""))) { pass 162i32; }
+        // Lookup of b again (size 2 > rem 0): refused
+        if (!(relay expect_miss(@m, "b"))) { pass 163i32; }
+        // Lookup of empty (size 0 <= rem 0): still succeeds at 0 remaining
+        if (!(relay expect_hit(@m, "empty", "", ""))) { pass 164i32; }
+    }
+
+    // 7d. Stored size is CLEANED URL bytes + CLEANED title bytes (label length excluded; UTF-8 counted in bytes)
+    {
+        RefMap:m = relay refmap_new();
+        // Raw label is 50 bytes, raw url "/a&amp;b" (8 bytes) -> cleaned "/a&b" (4 bytes),
+        // raw title "\"c&quot;d\"" (10 bytes) -> cleaned "c\"d" (3 bytes); stored size = 7 bytes.
+        string:long_lab = relay mk_repeat(108i64, 50i64);
+        discard(relay refmap_add(
+            @m,
+            long_lab, raw chunk_all(long_lab),
+            "/a&amp;b", raw chunk_all("/a&amp;b"),
+            "\"c&quot;d\"", raw chunk_all("\"c&quot;d\"")
+        ));
+        // UTF-8 multibyte: "/φου" (7 bytes) + "αβ" (4 bytes) = 11 bytes stored
+        discard(relay refmap_add(
+            @m,
+            "utf8", raw chunk_all("utf8"),
+            "/φου", raw chunk_all("/φου"),
+            "\"αβ\"", raw chunk_all("\"αβ\"")
+        ));
+        // Budget = 7 + 11 = 18 bytes exact
+        drop refmap_set_budget(@m, 18i64);
+        if (!(relay expect_hit(@m, long_lab, "/a&b", "c\"d"))) { pass 165i32; }
+        if (!(relay expect_hit(@m, "utf8", "/φου", "αβ"))) { pass 166i32; }
+        // Remaining is now 0: neither can hit again
+        if (!(relay expect_miss(@m, long_lab))) { pass 167i32; }
+        if (!(relay expect_miss(@m, "utf8"))) { pass 168i32; }
+    }
+
+    // 7e. Zero and negative budgets
+    {
+        RefMap:m = relay refmap_new();
+        discard(relay refmap_add(@m, "x", raw chunk_all("x"), "/x", raw chunk_all("/x"), "", raw chunk_all("")));
+        discard(relay refmap_add(@m, "e", raw chunk_all("e"), "", raw chunk_all(""), "", raw chunk_all("")));
+        drop refmap_set_budget(@m, 0i64);
+        if (!(relay expect_miss(@m, "x"))) { pass 169i32; }
+        if (!(relay expect_hit(@m, "e", "", ""))) { pass 170i32; }
+
+        drop refmap_set_budget(@m, 0i64 - 1i64);
+        if (!(relay expect_miss(@m, "e"))) { pass 171i32; }
+        if (!(relay expect_miss(@m, "x"))) { pass 172i32; }
+    }
+
+    // 7f. Pre-budget accumulation (matching cmark) & budget survival across move(RefMap)
+    {
+        RefMap:m = relay refmap_new();
+        discard(relay refmap_add(@m, "six", raw chunk_all("six"), "/12345", raw chunk_all("/12345"), "", raw chunk_all("")));
+        discard(relay refmap_add(@m, "four", raw chunk_all("four"), "/123", raw chunk_all("/123"), "", raw chunk_all("")));
+        // Lookup before budget is set accumulates 6 bytes
+        if (!(relay expect_hit(@m, "six", "/12345", ""))) { pass 173i32; }
+        // Set budget = 10 -> remaining is 4
+        drop refmap_set_budget(@m, 10i64);
+        // Move map by ownership transfer; remaining budget (4) must survive move
+        RefMap:m2 = raw pass_through_map(move(m));
+        if (!(relay expect_miss(@m2, "six"))) { pass 174i32; }
+        if (!(relay expect_hit(@m2, "four", "/123", ""))) { pass 175i32; }
+        if (!(relay expect_miss(@m2, "four"))) { pass 176i32; }
+
+        // Lowering budget below already-charged total (10) refuses safely without underflow
+        drop refmap_set_budget(@m2, 5i64);
+        if (!(relay expect_miss(@m2, "four"))) { pass 177i32; }
+    }
+
+    // 7g. cmark floor budget scenario (100,000 bytes with 40,000-byte ref)
+    {
+        RefMap:m = relay refmap_new();
+        string:u40k = relay mk_repeat(117i64, 40000i64);
+        discard(relay refmap_add(@m, "q", raw chunk_all("q"), u40k, raw chunk_all(u40k), "", raw chunk_all("")));
+        drop refmap_set_budget(@m, 100000i64);
+        RefHit:h1 = relay refmap_lookup(@m, "q", raw chunk_all("q"));
+        if (!h1.found || h1.url.len != 40000i64) { pass 178i32; }
+        RefHit:h2 = relay refmap_lookup(@m, "q", raw chunk_all("q"));
+        if (!h2.found || h2.url.len != 40000i64) { pass 179i32; }
+        RefHit:h3 = relay refmap_lookup(@m, "q", raw chunk_all("q"));
+        if (h3.found || h3.url.len != 0i64 || h3.title.len != 0i64) { pass 180i32; }
     }
 
     pass 0i32;
@@ -620,6 +770,11 @@ func:main = int32(cstring[]:_~argv) {
     if (r6.is_error) { exit 204i32; }
     if (r6.value != 0i32) { exit r6.value; }
     drop print_line("PASS: parse_ref_definition edge cases & sub-chunks\n");
+
+    Result<int32>:r7 = test_budget();
+    if (r7.is_error) { exit 205i32; }
+    if (r7.value != 0i32) { exit r7.value; }
+    drop print_line("PASS: refmap_set_budget & lookup expansion budget\n");
 
     drop print_line("ALL cm_refs CHECKS PASSED\n");
     exit 0i32;

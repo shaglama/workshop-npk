@@ -23,14 +23,19 @@ struct:RefEntry = {
     string:label;
     string:url;
     string:title;
+    int64:size;
     uint32:hash;
 };
 
 // Owning, move-only link reference map indexed by normalised label.
 // Open-addressed hash table over `buckets` (-1 = empty, else index in `entries`).
+// `ref_size`, `max_ref_size`, and `has_budget` track the lookup expansion budget.
 pub struct:RefMap = {
     hidden List<RefEntry>:entries;
     hidden List<int64>:buckets;
+    hidden int64:ref_size;
+    hidden int64:max_ref_size;
+    hidden bool:has_budget;
 };
 
 // Owning, move-only lookup result. When `found` is true, `url` and `title` are
@@ -225,7 +230,20 @@ func:rehash_map = NIL(RefMap->:m, int64:new_cap) {
 pub func:refmap_new = RefMap() {
     List<RefEntry>:es = relay list_init::<RefEntry>(0i64);
     List<int64>:bs = relay list_init::<int64>(0i64);
-    pass RefMap{ entries: move(es), buckets: move(bs) };
+    pass RefMap{
+        entries: move(es),
+        buckets: move(bs),
+        ref_size: 0i64,
+        max_ref_size: 0i64,
+        has_budget: false
+    };
+};
+
+// Set the expansion budget (cmark's max_ref_size) in bytes.
+pub func:refmap_set_budget = NIL(RefMap->:m, int64:max_total) never fails {
+    m.max_ref_size = max_total;
+    m.has_budget = true;
+    pass NIL;
 };
 
 // Add a link reference definition to `m`.
@@ -264,10 +282,12 @@ pub func:refmap_add = NIL(
     }
 
     int64:new_idx = m.entries.count;
+    int64:stored_size = cleaned_url.len + cleaned_title.len;
     RefEntry:entry = RefEntry{
         label: move(norm),
         url: move(cleaned_url),
         title: move(cleaned_title),
+        size: stored_size,
         hash: h
     };
     drop list_push(@m.entries, move(entry));
@@ -292,7 +312,11 @@ pub func:refmap_add = NIL(
 
 // Look up `label` in `m`. Returns independent owned clones of the stored URL
 // and title when found, or { found: false, url: "", title: "" } otherwise.
-pub func:refmap_lookup = RefHit(RefMap:m, string:base, Chunk:label) {
+// A successful lookup charges the entry's stored size (stored URL bytes +
+// stored title bytes) against the expansion budget set by `refmap_set_budget`;
+// if the entry's size exceeds the remaining budget, returns not found and
+// charges nothing.
+pub func:refmap_lookup = RefHit(RefMap->:m, string:base, Chunk:label) {
     if (label.off < 0i64 || label.len <= 0i64 || label.off >= base.len) {
         pass RefHit{ found: false, url: "", title: "" };
     }
@@ -316,8 +340,16 @@ pub func:refmap_lookup = RefHit(RefMap:m, string:base, Chunk:label) {
         pass RefHit{ found: false, url: "", title: "" };
     }
 
+    int64:ref_bytes = m.entries[idx].size;
+    if (m.has_budget) {
+        if (m.max_ref_size < m.ref_size || ref_bytes > (m.max_ref_size - m.ref_size)) {
+            pass RefHit{ found: false, url: "", title: "" };
+        }
+    }
+
     string:u = relay m.entries[idx].url.clone();
     string:t = relay m.entries[idx].title.clone();
+    m.ref_size = m.ref_size + ref_bytes;
     pass RefHit{ found: true, url: move(u), title: move(t) };
 };
 

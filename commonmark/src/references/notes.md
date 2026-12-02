@@ -1,4 +1,4 @@
-Queue line done: 2. `next` — **references optimisation** (from Sol's part review, `src/node/references-review/NOTES.md`): strict sub-chunk title scans copy the remaining suffix repeatedly — a strict sub-chunk of n small definitions copies O(n²) bytes. Bound the input once per parse, preserving chunk isolation. Correctness is unaffected; only after the fixes above. (src/references/)
+Queue line done: 1. `ready` — **references budget fix** (src/references/): two pieces. (a) Add `refmap_set_budget(m: RefMap*, max_total: int64) never fails` to cm_refs, per the Part 6 amendment (manager's contract PR opened 2026-11-29; the amended text syncs to this branch when it merges — if it has not landed when you start, code against the signature exactly as written here and flag it in your notes). (b) `refmap_lookup` charges each successful hit's stored size (stored destination bytes + stored title bytes, cmark's ref->size) against the budget and reports not found, charging nothing, when a hit's size exceeds the budget remaining — exactly as cmark's `cmark_reference_lookup` does. **Signature change (PR #6, merged 2026-11-29):** because charging writes to the map, `refmap_lookup` now takes `m: RefMap*`, not a lent `RefMap`. The existing sites that change with this line, every one: the definition at `src/references/cm_refs.npk:295`, and the six call sites in `src/references/checks/check_refs.npk` (lines 44, 49, 60, 62, 151, 157). Extend the writer harness to show charging, exhaustion, and that definitions themselves are never charged. This line unblocks Astra's blocks part. Note: Sol's `doc_ref_lookup` forwarder already passes `@doc.refs` and is waiting on this line's signature change — when your `refmap_lookup` lands as `RefMap*`, his forwarder compiles as-is (manager-verified in `reviews/node-doc-ref-lookup-fix.md`).
 
 # Notes — Part 6: `references` (module `cm_refs`)
 
@@ -7,13 +7,14 @@ Compiler pin: `3a45b7c4` (`pin/npkc` sha256 `23022ef161268018fb83227c8f5f0f26d80
 
 ## Design and contract fidelity
 
+- **Contract status:** `commonmark/INTERFACES.md` Part 6 on this branch already contains the merged PR #6 wording (`refmap_set_budget(m: RefMap*, max_total: int64) never fails`, `refmap_lookup(m: RefMap*, base: string, label: Chunk) -> Result<RefHit>`, and lookup budget charging).
 - **Imports (`INTERFACES.md` import graph):** `cm_refs` imports only `cm_buffer`, `cm_utf8`, `cm_scan`, and `cm_escape`. No `main`, no `failsafe`, no error constants; all fallible calls are relayed unchanged.
 - **Public surface (`INTERFACES.md` Part 6):**
-  - `RefMap` — owning, move-only struct with hidden managed `List<RefEntry>` and `List<int64>` bucket index (no `wild` pointers; Nitpick's generated drop frees every entry's strings and both lists automatically on scope exit, and `move(m)` transfers ownership cleanly for `doc_set_refs`).
+  - `RefMap` — owning, move-only struct with hidden managed `List<RefEntry>`, `List<int64>` bucket index, and hidden budget state (`ref_size`, `max_ref_size`, `has_budget`). No `wild` pointers; Nitpick's generated drop frees every entry's strings and both lists automatically on scope exit, and `move(m)` transfers both the map and its budget state cleanly for `doc_set_refs`.
   - `RefHit = { bool:found; string:url; string:title; }` — owning, move-only lookup result; `url` and `title` are independent owned clones via `.clone()` when `found` is `true`, and `""` when `false`.
   - `RefParse = { int64:consumed; }` — plain result of `parse_ref_definition`.
-  - `refmap_new`, `refmap_add`, `refmap_lookup`, `parse_ref_definition` with exact contract signatures.
-- **Indexing:** Open-addressed linear-probing hash table using overflow-free 32-bit FNV-1a computed in `uint64` (truncated via `=>! uint32`), growing by powers of two from 16 whenever `(entries.count + 1) * 2 > buckets.count`. Keeping the index maintained on insert avoids mutating the lent `RefMap` parameter during `refmap_lookup`.
+  - `refmap_new`, `refmap_add`, `refmap_lookup`, `refmap_set_budget`, `parse_ref_definition` with exact contract signatures.
+- **Indexing:** Open-addressed linear-probing hash table using overflow-free 32-bit FNV-1a computed in `uint64` (truncated via `=>! uint32`), growing by powers of two from 16 whenever `(entries.count + 1) * 2 > buckets.count`. The index is maintained on insert.
 
 ## Behavioural notes (cmark 0.31.2 / CommonMark 0.31.2 fidelity)
 
@@ -51,6 +52,24 @@ Compiler pin: `3a45b7c4` (`pin/npkc` sha256 `23022ef161268018fb83227c8f5f0f26d80
 ## Extra verification performed (outside `check.log`)
 
 - **Error-relay seam & `move(RefMap)` verification (`-O0` and `-O2`):** compiled `cm_refs.npk` against controllable failing stubs for `cm_buffer` (`EFakeBuf`, `EFakeSlice`), `cm_utf8` (`EFakeUtf8`), and `cm_escape` (`EFakeUrl`, `EFakeTitle`) in a scratch harness (12 cases covering `refmap_add` including duplicate-label cleaning, `refmap_lookup`, `parse_ref_definition` including strict sub-chunk title slicing, and `move(m)` ownership transfer); all 12 cases passed identically at both `-O0` and `-O2`.
+
+## Expansion budget fix — `refmap_set_budget` and lookup charging (2026-12-01)
+
+- **Changes in `src/references/cm_refs.npk`:**
+  - Added `int64:size` to `RefEntry`, computed at store time in `refmap_add` as `cleaned_url.len + cleaned_title.len` (matching cmark 0.31.2's `ref->size` — cleaned destination bytes + cleaned title bytes, excluding the label). Neither `refmap_add` nor `parse_ref_definition` charges the budget.
+  - Added hidden fields `int64:ref_size`, `int64:max_ref_size`, and `bool:has_budget` to `RefMap`, initialised to `0`, `0`, `false` in `refmap_new`.
+  - Added `pub func:refmap_set_budget = NIL(RefMap->:m, int64:max_total) never fails`, setting `m.max_ref_size = max_total` and `m.has_budget = true`.
+  - Updated `pub func:refmap_lookup` to take `RefMap->:m` (address-passed `RefMap*` per PR #6). When an entry is found:
+    - If `m.has_budget` is `true` and either `m.max_ref_size < m.ref_size` or `ref_bytes > (m.max_ref_size - m.ref_size)`, returns `RefHit{ found: false, url: "", title: "" }` immediately without cloning or charging `m.ref_size`. (Guarding `m.max_ref_size < m.ref_size` first prevents signed underflow if a negative budget or a budget lower than pre-accumulated `ref_size` is set; using a separate `has_budget` flag allows an explicit `0` budget to refuse non-empty refs while allowing 0-byte refs, whereas an unbudgeted map never refuses for size.)
+    - Clones `url` and `title` via `relay .clone()`, adds `ref_bytes` to `m.ref_size` (matching cmark's accumulation whether or not a budget is set, and charging only once clones succeed), and returns `RefHit{ found: true, url: move(u), title: move(t) }`.
+- **Changes in `src/references/checks/check_refs.npk` and `check.py`:**
+  - Updated all six `refmap_lookup` call sites (the two inside `expect_hit`/`expect_miss` and the four direct calls in `test_empty` and `test_cleaning_and_ownership`) and all `expect_hit`/`expect_miss` call sites to pass `RefMap->` (`@m` / `@m2`).
+  - Added group 7 (`test_budget`: `PASS: refmap_set_budget & lookup expansion budget`) covering: unbudgeted large repeated lookups; definitions never charged before or after `refmap_set_budget` via `refmap_add`, `parse_ref_definition`, and duplicates; charging, exact boundary fit, non-charging of misses and refused lookups (smaller ref still fits), repeated hits until exhaustion, and 0-byte `<>` ref at 0 remaining; cleaned stored size vs raw size (entities + UTF-8 multibyte + label excluded); `0` and negative budgets; pre-budget accumulation and budget survival across `move(RefMap)`; and cmark's 100,000-byte floor scenario with a 40,000-byte ref.
+- **Verification (pin `3a45b7c4`, LLVM/LLD `20.1.2`, `-O0` and `-O2`):**
+  - Ran `python3 commonmark/src/references/checks/check.py`: exit 0, all 7 groups PASS at `-O0` and `-O2`; refreshed `checks/check.log`.
+  - Compiled and ran Sol's `commonmark/src/node/checks/check_node.npk` as-is in `/tmp` (no files touched outside `src/references/`): compiles cleanly without diagnostics and all 6 groups PASS at `-O0` and `-O2`.
+  - Compiled and ran a scratch end-to-end probe in `/tmp` calling `refmap_set_budget` → `doc_set_refs` → `doc_ref_lookup`: exit 0 at `-O0` and `-O2`, confirming budget charging flows through `Document`.
+  - Note for the manager: Carbon's existing `tests/seams/references/references_seam.npk` (outside Neon's write paths) still calls `refmap_lookup` with the pre-PR-#6 lent `RefMap` convention and will need its call sites updated (and budget seam cases added if desired).
 
 ## Compiler notes
 
