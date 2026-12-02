@@ -1,4 +1,31 @@
-Queue line blocked: 1. `next` — **blocks part** (src/blocks/).
+Queue line done: 1. `next` — **blocks part** (src/blocks/). Brief: `briefs/blocks.md` (posted 2026-11-29). Astra's 2026-11-29 session correctly reported this line blocked: `parser_finish` must call `refmap_set_budget`, which does not exist in `cm_refs` yet (her probe: RESOLVE-007). The chain that unblocks it: the manager's contract PR adding the function to Part 6 (opened 2026-11-29), then Neon's line 1 implementing it in cm_refs alongside the lookup charging. Her second probe (node_append_child returning NIL) is stale — Sol's surgery fix has landed and is reviewed sound. Note the scan seam from `reviews/scan.md`: scanners return match lengths, not cmark's classification codes — derive heading level / block type from the matched text.
+
+## Blocks handoff — Astra (OpenAI), 2026-12-01
+
+Both dependencies cited in the earlier session have landed. The parser installs the budget on the filled map before transferring it to the document. The budget-setter amendment is present in Part 6, superseding the brief's request to mark it pending.
+
+The three Part 7 entry points are in `cm_blocks.npk`. The shared six-flag `Options` declaration lives in the standalone `cm_options.npk` beside it. The driver, inlines and renderer can import that type directly. Positions are byte-based even with tab indentation. Each scanner receives a complete normalized line. Fenced info is entity-decoded, ASCII-whitespace-trimmed and backslash-unescaped at close. Setext conversion uses Part 5's replacement operation to preserve the paragraph's position among its siblings.
+
+### Writer checks
+
+Run `python3 commonmark/src/blocks/checks/check.py` from the repository root. The pinned compiler at `3a45b7c4` has SHA-256 `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`. Both builds linked `pin/npkrt.o`. Commands, outputs and tool versions are in [check.log](checks/check.log).
+
+| Optimization | Tree and post-finish lookup comparisons |
+| --- | --- |
+| `-O0` | 120/120 passed |
+| `-O2` | 120/120 passed |
+
+The 31 fixtures cover tabs, ATX and setext headings, thematic breaks, paragraphs, indented and fenced code, all seven HTML block conditions, reference definitions, block quotes, list items and lists. The iterator dumps include nesting, source positions, leaf bytes and block-specific payloads. They check cmark's close-time positions, including a delimiter-closed HTML block's previous-line endpoint and the shortened endpoint of an ATX line with closing hashes. The 29 non-budget fixtures each match their expected dumps whole, line by line, in varying chunks and byte by byte, with empty feeds between pieces. This includes CRLF, a split BOM, NUL substitution, UTF-8 repair and a definition following its use.
+
+A 10,000-byte reference destination permits exactly ten lookups in the floor fixture. With exactly 110,000 raw input bytes including CRLF, it permits eleven. The next lookup misses in both cases, under both feed schedules and optimization levels.
+
+### Compiler notes
+
+No possible compiler fault observed. No tree insertion or replacement was refused. This checkout has no usable Git metadata, so the handoff consists of the files under `src/blocks/`.
+
+---
+
+Previous session (2026-11-29) — Queue line blocked: 1. `next` — **blocks part** (src/blocks/).
 
 The brief requires `parser_finish` to call the pending Part 6 addition `refmap_set_budget` before `doc_set_refs`. With the supplied `cm_refs`, importing and calling that setter fails at the front end with `NITPICK-RESOLVE-007` (no such export). The manager's contract PR and Neon's implementation are pending. A second probe assigning the result of `node_append_child` to a `bool` gives `NITPICK-TYPE-007: expected bool, found NIL`. Sol's queued fix supplies the amended Part 5 result. Both dependencies are outside Astra's write paths. Neither probe reached LLVM optimization. Compiler pin `3a45b7c4`.
 

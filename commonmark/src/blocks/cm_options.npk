@@ -1,0 +1,6 @@
+// Shared plain options for the parsers, renderer and driver (INTERFACES.md).
+mod:cm_options;
+pub struct:Options = {
+    bool:sourcepos; bool:hardbreaks; bool:nobreaks;
+    bool:unsafe; bool:validate_utf8; bool:smart;
+};

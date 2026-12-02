@@ -1,0 +1,443 @@
+// Written by Astra (OpenAI).
+// Port of cmark 0.31.2 src/blocks.c by John MacFarlane and contributors.
+// BSD-2-Clause notices in ../../LICENSES/COPYING.
+mod:cm_blocks;
+use "./cm_options.npk".{Options};
+use "./prefixes.npk".*;
+use "../buffer/cm_buffer.npk".*;
+use "../utf8/cm_utf8.npk".{utf8_check};
+use "../escape/cm_escape.npk".{unescape_entities_into, unescape_backslashes_into};
+use "../scan/cm_scan.npk".{scan_atx_heading_start, scan_setext_heading_line, scan_open_code_fence, scan_close_code_fence};
+use "../node/cm_node.npk".*;
+use "../references/cm_refs.npk".{RefMap, RefParse, refmap_new, refmap_set_budget, parse_ref_definition};
+
+// Each slot owns one buffer. list_pop transfers it out of a mutable parser
+// for buffer_detach without moving a field through a borrowed pointer.
+func:buffer_slot = List<Buffer>() {
+    List<Buffer>:slot = relay list_init::<Buffer>(1i64);
+    Buffer:b = relay buffer_create();
+    drop list_push(@slot, move(b));
+    pass slot;
+};
+func:take_bytes = string(List<Buffer>->:slot) {
+    Buffer:empty = relay buffer_create();
+    Buffer:filled = raw list_pop(slot);
+    drop list_push(slot, move(empty));
+    pass (raw buffer_detach(move(filled)));
+};
+pub struct:Parser = {
+    hidden Options:opts;
+    hidden Document:doc;
+    hidden RefMap:refs;
+    hidden List<Buffer>:pending;
+    hidden List<Buffer>:content;
+    // At each open list depth, the identity of the last list matched on a
+    // blank line. IDs are stable and never reused, including between lists.
+    hidden List<int64>:blank_lists;
+    hidden int64:current;
+    hidden int64:line;
+    hidden int64:previous_length;
+    hidden int64:line_length;
+    hidden int64:total;
+    hidden bool:after_cr;
+};
+pub func:parser_new = Parser(Options:opts) {
+    Document:doc = relay doc_new();
+    int64:root = raw node_new(@doc, NodeKind.DocumentNode);
+    drop node_set_sourcepos(@doc, root, 1i64, 1i64, 1i64, 0i64);
+    drop node_set_flags(@doc, root, true, false, false);
+    RefMap:refs = relay refmap_new();
+    List<Buffer>:pending = relay buffer_slot();
+    List<Buffer>:content = relay buffer_slot();
+    List<int64>:blank_lists = relay list_init::<int64>(0i64);
+    pass Parser{ blank_lists: move(blank_lists), opts: opts, doc: move(doc), refs: move(refs), pending: move(pending),
+        content: move(content), current: root, line: 0i64, previous_length: 0i64,
+        line_length: 0i64, total: 0i64, after_cr: false };
+};
+
+func:paragraph_text = string(Parser->:p) {
+    string:text = relay take_bytes(@p.content);
+    if (text.len > 0i64 && (raw octet(text, 0i64)) == 91i64) {
+        RefParse:r = relay parse_ref_definition(@p.refs, text, raw chunk_all(text));
+        if (r.consumed > 0i64) { pass (relay string_slice(text, r.consumed, text.len)); }
+    }
+    pass text;
+};
+func:has_text = bool(string:text) never fails {
+    for (int64:i in 0i64...text.len) {
+        int64:b = raw octet(text, i);
+        if (b == 10i64) { pass false; }
+        if (!(raw horizontal(b))) { pass true; }
+    }
+    pass false;
+};
+func:finish_code = NIL(Parser->:p, int64:n, bool:fenced) {
+    string:text = relay take_bytes(@p.content);
+    int64:i = 0i64;
+    if (fenced) {
+        while (i < text.len && (raw octet(text, i)) != 10i64) decreases text.len - i { i += 1i64; }
+        Buffer:decoded = relay buffer_create();
+        discard(relay unescape_entities_into(@decoded, text, Chunk{ off: 0i64, len: i }));
+        string:info = raw buffer_detach(move(decoded));
+        int64:lo = 0i64;
+        int64:hi = info.len;
+        while (lo < hi && (raw whitespace(raw octet(info, lo)))) decreases hi - lo { lo += 1i64; }
+        while (hi > lo && (raw whitespace(raw octet(info, hi - 1i64)))) decreases hi - lo { hi -= 1i64; }
+        Buffer:clean = relay buffer_create();
+        discard(relay unescape_backslashes_into(@clean, info, Chunk{ off: lo, len: hi - lo }));
+        string:label = raw buffer_detach(move(clean));
+        drop node_set_code_info(@p.doc, n, move(label));
+        string:body = relay string_slice(text, i + 1i64, text.len);
+        drop node_set_literal(@p.doc, n, move(body));
+    } else {
+        // Keep trailing spaces on the last nonblank line, including its LF.
+        int64:last = text.len;
+        while (last > 0i64) decreases last {
+            int64:b = raw octet(text, last - 1i64);
+            if (b != 10i64 && !(raw horizontal(b))) { break; }
+            last -= 1i64;
+        }
+        if (last == 0i64) { string:lf = "\n"; drop node_set_literal(@p.doc, n, move(lf)); }
+        else {
+            while (last < text.len && (raw octet(text, last)) != 10i64) decreases text.len - last { last += 1i64; }
+            string:body = relay string_slice(text, 0i64, last + 1i64);
+            drop node_set_literal(@p.doc, n, move(body));
+        }
+    }
+    pass NIL;
+};
+func:ends_blank = bool(Document->:doc, int64:n) never fails {
+    // Last-child links descend through nodes created after their parents.
+    while (n != NO_NODE) unbounded {
+        NodeInfo:i = raw node_info(<-doc, n);
+        if (i.last_line_checked) { pass i.last_line_blank; }
+        drop node_set_flags(doc, n, i.open, i.last_line_blank, true);
+        if ((i.kind != NodeKind.List && i.kind != NodeKind.Item) || i.last_child == NO_NODE) {
+            pass i.last_line_blank;
+        }
+        n = i.last_child;
+    }
+    pass false;
+};
+func:list_tight = bool(Document->:doc, int64:item) never fails {
+    // Both walks advance one sibling on each trip.
+    while (item != NO_NODE) unbounded {
+        NodeInfo:i = raw node_info(<-doc, item);
+        if (i.last_line_blank && i.next != NO_NODE) { pass false; }
+        int64:child = i.first_child;
+        while (child != NO_NODE) unbounded {
+            NodeInfo:block = raw node_info(<-doc, child);
+            if ((i.next != NO_NODE || block.next != NO_NODE) && (raw ends_blank(doc, child))) { pass false; }
+            child = block.next;
+        }
+        item = i.next;
+    }
+    pass true;
+};
+
+func:close_current = NIL(Parser->:p, bool:eof) {
+    int64:n = p.current;
+    NodeInfo:i = raw node_info(p.doc, n);
+    int64:line = p.line - 1i64;
+    int64:column = p.previous_length;
+    if (eof) { line = p.line; }
+    else if (i.kind == NodeKind.DocumentNode || i.fenced || i.heading.setext) {
+        line = p.line; column = p.line_length;
+    }
+    drop node_set_sourcepos(@p.doc, n, i.start_line, i.start_column, line, column);
+    drop node_set_flags(@p.doc, n, false, i.last_line_blank, i.last_line_checked);
+    if (i.kind == NodeKind.Paragraph) {
+        string:text = relay paragraph_text(p);
+        if (raw has_text(text)) { drop node_set_literal(@p.doc, n, move(text)); }
+        else { drop node_unlink(@p.doc, n); }
+    } else if (i.kind == NodeKind.CodeBlock) {
+        discard(relay finish_code(p, n, i.fenced));
+    } else if (i.kind == NodeKind.Heading || i.kind == NodeKind.HtmlBlock) {
+        string:text = relay take_bytes(@p.content);
+        drop node_set_literal(@p.doc, n, move(text));
+    } else if (i.kind == NodeKind.List) {
+        ListData:data = i.list;
+        data.tight = raw list_tight(@p.doc, i.first_child);
+        drop node_set_list(@p.doc, n, data);
+    }
+    p.current = i.parent;
+    pass NIL;
+};
+func:close_to = NIL(Parser->:p, int64:ancestor) {
+    while (p.current != ancestor) decreases p.current {
+        discard(relay close_current(p, false));
+    }
+    pass NIL;
+};
+func:open_child = int64(Parser->:p, int64:parent, NodeKind:kind, int64:column) {
+    discard(relay close_to(p, parent));
+    while (p.current != NO_NODE) decreases p.current {
+        NodeKind:k = (raw node_info(p.doc, p.current)).kind;
+        if (k == NodeKind.DocumentNode || k == NodeKind.Item || k == NodeKind.BlockQuote ||
+            (k == NodeKind.List && kind == NodeKind.Item)) { break; }
+        discard(relay close_current(p, false));
+    }
+    int64:n = raw node_new(@p.doc, kind);
+    if (!(raw node_append_child(@p.doc, p.current, n))) { #unreachable(); }
+    drop node_set_sourcepos(@p.doc, n, p.line, column, p.line, 0i64);
+    drop node_set_flags(@p.doc, n, true, false, false);
+    p.current = n;
+    pass n;
+};
+
+func:match_open = int64(Parser->:p, string:s, Cursor->:c) {
+    int64:n = raw doc_root(p.doc);
+    int64:depth = 0i64;
+    Indent:d = raw indentation(<-c, s);
+    int64:first_column = c.column + d.width;
+    // Descend the single open path. Leave unmatched nodes open until a lazy
+    // continuation has been ruled out. A closing fence consumes the line.
+    while (n != p.current) decreases p.current - n {
+        int64:child = (raw node_info(p.doc, n)).last_child;
+        NodeInfo:i = raw node_info(p.doc, child);
+        // Several containing items can consume parts of the same indent.
+        // Scan it once, keeping the virtual column of the first nonspace.
+        if (c.off > d.at) {
+            d = raw indentation(<-c, s);
+            first_column = c.column + d.width;
+        } else { d.width = first_column - c.column; }
+        if (i.kind == NodeKind.List) {
+            if (depth == p.blank_lists.count) { drop list_push(@p.blank_lists, NO_NODE); }
+            if (d.blank && d.width == 0i64 && p.blank_lists[depth] == child) {
+                NodeKind:leaf = (raw node_info(p.doc, p.current)).kind;
+                if (leaf == NodeKind.CodeBlock || leaf == NodeKind.HtmlBlock) {
+                    discard(relay add_line(p, s, <-c, s.len));
+                }
+                pass NO_NODE;
+            }
+            if (d.blank) { p.blank_lists[depth] = child; }
+            else { p.blank_lists[depth] = NO_NODE; }
+            depth += 1i64;
+        } else if (i.kind == NodeKind.BlockQuote) {
+            if (d.width > 3i64 || (raw octet(s, d.at)) != 62i64) { break; }
+            drop quote_prefix(c, s, d);
+        } else if (i.kind == NodeKind.Item) {
+            int64:need = i.list.marker_offset + i.list.padding;
+            if (d.width >= need) { drop advance(c, s, need, true); }
+            else if (d.blank && i.first_child != NO_NODE) { drop advance(c, s, d.at - c.off, false); }
+            else { break; }
+        } else if (i.kind == NodeKind.CodeBlock) {
+            if (i.fenced) {
+                if (d.width <= 3i64 && (raw octet(s, d.at)) == i.fence_char &&
+                    (raw scan_close_code_fence(s, d.at)) >= i.fence_length) {
+                    discard(relay close_current(p, false));
+                    pass NO_NODE;
+                }
+                int64:skip = i.fence_offset;
+                if (skip > d.width) { skip = d.width; }
+                drop advance(c, s, skip, true);
+            } else if (d.width >= 4i64) { drop advance(c, s, 4i64, true); }
+            else if (d.blank) { drop advance(c, s, d.at - c.off, false); }
+            else { break; }
+        } else if (i.kind == NodeKind.Heading || (d.blank && (i.kind == NodeKind.Paragraph ||
+            (i.kind == NodeKind.HtmlBlock && i.html_block_type >= 6i64)))) { break; }
+        n = child;
+    }
+    pass n;
+};
+func:setext = int64(Parser->:p, int64:n, int64:level) {
+    string:text = relay paragraph_text(p);
+    if (!(raw has_text(text))) { pass n; }
+    discard(relay buffer_puts(@p.content[0i64], text));
+    NodeInfo:i = raw node_info(p.doc, n);
+    int64:h = raw node_new(@p.doc, NodeKind.Heading);
+    if (!(raw node_replace(@p.doc, n, h))) { #unreachable(); }
+    drop node_set_sourcepos(@p.doc, h, i.start_line, i.start_column, p.line, 0i64);
+    drop node_set_flags(@p.doc, n, false, false, false);
+    drop node_set_flags(@p.doc, h, true, i.last_line_blank, false);
+    drop node_set_heading(@p.doc, h, HeadingData{ level: level, setext: true });
+    p.current = h;
+    pass h;
+};
+
+func:open_blocks = int64(Parser->:p, string:s, Cursor->:c, int64:n) {
+    bool:maybe_lazy = (raw node_info(p.doc, p.current)).kind == NodeKind.Paragraph;
+    bool:all_matched = p.current == n;
+    int64:retry_at = 0i64;
+    while (c.off < s.len) decreases s.len - c.off {
+        NodeInfo:i = raw node_info(p.doc, n);
+        if (i.kind == NodeKind.CodeBlock || i.kind == NodeKind.HtmlBlock) { break; }
+        Indent:d = raw indentation(<-c, s);
+        if (d.blank) { break; }
+        if (d.width >= 4i64) {
+            if (maybe_lazy) { break; }
+            drop advance(c, s, 4i64, true);
+            pass (relay open_child(p, n, NodeKind.CodeBlock, c.off + 1i64));
+        }
+        int64:b = raw octet(s, d.at);
+        int64:col = d.at + 1i64;
+        if (b == 62i64) {
+            drop quote_prefix(c, s, d);
+            n = relay open_child(p, n, NodeKind.BlockQuote, col);
+            maybe_lazy = false;
+            continue;
+        }
+        int64:matched = raw scan_atx_heading_start(s, d.at);
+        if (matched > 0i64) {
+            int64:level = 0i64;
+            while (level < matched && (raw octet(s, d.at + level)) == 35i64) decreases matched - level { level += 1i64; }
+            drop advance(c, s, d.at + matched - c.off, false);
+            n = relay open_child(p, n, NodeKind.Heading, col);
+            drop node_set_heading(@p.doc, n, HeadingData{ level: level, setext: false });
+            pass n;
+        }
+        matched = raw scan_open_code_fence(s, d.at);
+        if (matched > 0i64) {
+            int64:offset = d.at - c.off;
+            drop advance(c, s, d.at + matched - c.off, false);
+            n = relay open_child(p, n, NodeKind.CodeBlock, col);
+            if (matched > 255i64) { matched = 255i64; }
+            drop node_set_code_fence(@p.doc, n, matched, offset, b, true);
+            pass n;
+        }
+        if (b == 60i64) {
+            int64:t = raw html_start(s, d.at, i.kind != NodeKind.Paragraph && !maybe_lazy);
+            if (t > 0i64) {
+                n = relay open_child(p, n, NodeKind.HtmlBlock, col);
+                drop node_set_html_block_type(@p.doc, n, t);
+                pass n;
+            }
+        }
+        if (i.kind == NodeKind.Paragraph && (raw scan_setext_heading_line(s, d.at)) > 0i64) {
+            int64:level = 2i64;
+            if (b == 61i64) { level = 1i64; }
+            int64:h = relay setext(p, n, level);
+            if (h != n) { drop advance(c, s, s.len - 1i64 - c.off, false); }
+            pass h;
+        }
+        if ((i.kind != NodeKind.Paragraph || all_matched) && (raw thematic(s, d.at, @retry_at))) {
+            drop advance(c, s, s.len - 1i64 - c.off, false);
+            pass (relay open_child(p, n, NodeKind.ThematicBreak, col));
+        }
+        Marker:m = raw list_marker(s, d, i.kind == NodeKind.Paragraph);
+        if (m.length == 0i64) { break; }
+        m.data.padding = raw item_padding(c, s, d, m.length);
+        if (i.kind != NodeKind.List || i.list.list_type != m.data.list_type ||
+            i.list.delimiter != m.data.delimiter || i.list.bullet != m.data.bullet) {
+            n = relay open_child(p, n, NodeKind.List, col);
+            drop node_set_list(@p.doc, n, m.data);
+        }
+        n = relay open_child(p, n, NodeKind.Item, col);
+        drop node_set_list(@p.doc, n, m.data);
+        maybe_lazy = false;
+    }
+    pass n;
+};
+
+func:blank_flags = NIL(Parser->:p, int64:n, bool:blank) never fails {
+    NodeInfo:i = raw node_info(p.doc, n);
+    if (blank && i.last_child != NO_NODE) {
+        NodeInfo:last = raw node_info(p.doc, i.last_child);
+        drop node_set_flags(@p.doc, i.last_child, last.open, true, last.last_line_checked);
+    }
+    bool:ends = blank && i.kind != NodeKind.BlockQuote && i.kind != NodeKind.Heading &&
+        i.kind != NodeKind.ThematicBreak && !i.fenced &&
+        !(i.kind == NodeKind.Item && i.first_child == NO_NODE && i.start_line == p.line);
+    drop node_set_flags(@p.doc, n, i.open, ends, i.last_line_checked);
+    int64:parent = i.parent;
+    while (parent != NO_NODE) decreases parent {
+        NodeInfo:up = raw node_info(p.doc, parent);
+        drop node_set_flags(@p.doc, parent, up.open, false, up.last_line_checked);
+        parent = up.parent;
+    }
+    pass NIL;
+};
+func:add_line = NIL(Parser->:p, string:s, Cursor:c, int64:end_pos) {
+    if (c.partial) {
+        int64:spaces = 4i64 - c.column % 4i64;
+        for (int64:i in 0i64...spaces) { discard(relay buffer_putc(@p.content[0i64], 32i64)); }
+        c.off += 1i64;
+    }
+    if (end_pos > c.off) {
+        discard(relay buffer_put(@p.content[0i64], s, Chunk{ off: c.off, len: end_pos - c.off }));
+    }
+    pass NIL;
+};
+func:process_line = NIL(Parser->:p, string:s) {
+    p.line += 1i64;
+    p.line_length = s.len - 1i64;
+    Cursor:c = Cursor{ off: 0i64, column: 0i64, partial: false };
+    int64:matched = relay match_open(p, s, @c);
+    if (matched != NO_NODE) {
+        int64:n = relay open_blocks(p, s, @c, matched);
+        NodeInfo:i = raw node_info(p.doc, n);
+        Indent:d = raw indentation(c, s);
+        drop blank_flags(p, n, d.blank);
+        if (n == matched && n != p.current && !d.blank &&
+            (raw node_info(p.doc, p.current)).kind == NodeKind.Paragraph) {
+            discard(relay add_line(p, s, c, s.len));
+        } else {
+            discard(relay close_to(p, n));
+            if (i.kind == NodeKind.CodeBlock || i.kind == NodeKind.HtmlBlock) {
+                discard(relay add_line(p, s, c, s.len));
+                if (i.kind == NodeKind.HtmlBlock && (raw html_ended(s, d.at, i.html_block_type))) {
+                    discard(relay close_current(p, false));
+                }
+            } else if (!d.blank) {
+                int64:end_pos = s.len;
+                if (i.kind == NodeKind.Heading && !i.heading.setext) {
+                    end_pos = raw atx_end(s);
+                    p.line_length = end_pos;
+                } else if (i.kind != NodeKind.Paragraph && i.kind != NodeKind.Heading) {
+                    n = relay open_child(p, n, NodeKind.Paragraph, d.at + 1i64);
+                }
+                drop advance(@c, s, d.at - c.off, false);
+                discard(relay add_line(p, s, c, end_pos));
+            }
+        }
+    }
+    p.previous_length = p.line_length;
+    pass NIL;
+};
+func:flush_line = NIL(Parser->:p, bool:eof) {
+    string:input = relay take_bytes(@p.pending);
+    int64:start = 0i64;
+    if (p.line == 0i64 && input.len >= 3i64 && (raw octet(input, 0i64)) == 239i64 &&
+        (raw octet(input, 1i64)) == 187i64 && (raw octet(input, 2i64)) == 191i64) {
+        start = 3i64;
+    }
+    if (eof && start == input.len) { pass NIL; }
+    Buffer:line = relay buffer_create();
+    Chunk:c = Chunk{ off: start, len: input.len - start };
+    if (p.opts.validate_utf8) { discard(relay utf8_check(input, c, @line)); }
+    else { discard(relay buffer_put(@line, input, c)); }
+    discard(relay buffer_putc(@line, 10i64));
+    string:s = raw buffer_detach(move(line));
+    pass (relay process_line(p, s));
+};
+pub func:parser_feed = NIL(Parser->:p, string:bytes) {
+    p.total += bytes.len;
+    int64:start = 0i64;
+    for (int64:i in 0i64...bytes.len) {
+        int64:b = raw octet(bytes, i);
+        if (p.after_cr) {
+            p.after_cr = false;
+            if (b == 10i64) { start = i + 1i64; continue; }
+        }
+        if (b == 0i64 || b == 10i64 || b == 13i64) {
+            discard(relay buffer_put(@p.pending[0i64], bytes, Chunk{ off: start, len: i - start }));
+            if (b == 0i64) { discard(relay buffer_puts(@p.pending[0i64], "�")); }
+            else { discard(relay flush_line(p, false)); p.after_cr = b == 13i64; }
+            start = i + 1i64;
+        }
+    }
+    pass (relay buffer_put(@p.pending[0i64], bytes, Chunk{ off: start, len: bytes.len - start }));
+};
+pub func:parser_finish = Document(move Parser:p) {
+    if ((raw buffer_len(p.pending[0i64])) > 0i64) { discard(relay flush_line(@p, true)); }
+    while (p.current != NO_NODE) decreases p.current { discard(relay close_current(@p, true)); }
+    int64:budget = p.total;
+    if (budget < 100000i64) { budget = 100000i64; }
+    drop refmap_set_budget(@p.refs, budget);
+    pick (move(p)) {
+        (Parser{ doc, refs }) {
+            drop doc_set_refs(@doc, move(refs));
+            pass move(doc);
+        }
+    }
+};

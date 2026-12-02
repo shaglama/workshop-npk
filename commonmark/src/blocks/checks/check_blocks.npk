@@ -1,0 +1,163 @@
+// Dumps the public block tree. The runner supplies raw input and an oracle.
+mod:check_blocks;
+use "../cm_blocks.npk".*;
+use "../cm_options.npk".{Options};
+use "../../../../pin/lib/nio.npk".{NioW, nio_stdout, nio_put, nio_end};
+use "../../node/cm_node.npk".*;
+use "../../buffer/cm_buffer.npk".*;
+use "../../references/cm_refs.npk".{RefHit};
+
+func:kind_name = string(NodeKind:k) never fails {
+    pick (k) {
+        (NodeKind.DocumentNode) { pass "doc"; },
+        (NodeKind.BlockQuote) { pass "quote"; },
+        (NodeKind.List) { pass "list"; },
+        (NodeKind.Item) { pass "item"; },
+        (NodeKind.Paragraph) { pass "para"; },
+        (NodeKind.Heading) { pass "head"; },
+        (NodeKind.ThematicBreak) { pass "hr"; },
+        (NodeKind.CodeBlock) { pass "code"; },
+        (NodeKind.HtmlBlock) { pass "html"; },
+        (*) { #unreachable(); }
+    }
+};
+func:num = NIL(Buffer->:b, int64:n) {
+    pass (relay buffer_puts(b, int_to_string(n)));
+};
+func:field = NIL(Buffer->:b, int64:n) {
+    discard(relay buffer_puts(b, " "));
+    pass (relay num(b, n));
+};
+func:flag = int64(bool:b) never fails { if (b) { pass 1i64; } pass 0i64; };
+func:hex_field = NIL(Buffer->:out, string:s) {
+    string:digits = "0123456789abcdef";
+    discard(relay buffer_puts(out, " |"));
+    for (int64:i in 0i64...s.len) {
+        int64:b = s.ptr[i] =>! int64;
+        discard(relay buffer_putc(out, digits.ptr[b / 16i64] =>! int64));
+        discard(relay buffer_putc(out, digits.ptr[b % 16i64] =>! int64));
+    }
+    pass NIL;
+};
+func:dump_tree = string(Document:doc) {
+    Buffer:b = relay buffer_create();
+    Iter:it = raw iter_new(raw doc_root(doc));
+    int64:depth = 0i64;
+    // Each step advances the public tree iterator through an event.
+    while (true) unbounded {
+        Step:step = raw iter_next(doc, @it);
+        if (step.event == Event.Done) { break; }
+        if (step.event == Event.Exit) { depth -= 1i64; continue; }
+        NodeInfo:i = raw node_info(doc, step.node);
+        if (i.open) { #unreachable(); }
+        for (int64:j in 0i64...depth) { discard(relay buffer_puts(@b, " ")); }
+        discard(relay buffer_puts(@b, raw kind_name(i.kind)));
+        discard(relay field(@b, i.start_line));
+        discard(relay buffer_puts(@b, ":"));
+        discard(relay num(@b, i.start_column));
+        discard(relay buffer_puts(@b, "-"));
+        discard(relay num(@b, i.end_line));
+        discard(relay buffer_puts(@b, ":"));
+        discard(relay num(@b, i.end_column));
+        if (i.kind == NodeKind.Heading) {
+            discard(relay field(@b, i.heading.level)); discard(relay field(@b, raw flag(i.heading.setext)));
+        } else if (i.kind == NodeKind.Item || i.kind == NodeKind.List) {
+            if (i.list.list_type == ListType.Ordered) { discard(relay buffer_puts(@b, " ordered")); }
+            else { discard(relay buffer_puts(@b, " bullet")); }
+            discard(relay field(@b, i.list.start)); discard(relay field(@b, i.list.delimiter));
+            discard(relay field(@b, i.list.bullet)); discard(relay field(@b, i.list.marker_offset));
+            discard(relay field(@b, i.list.padding)); discard(relay field(@b, raw flag(i.list.tight)));
+        } else if (i.kind == NodeKind.CodeBlock) {
+            discard(relay field(@b, raw flag(i.fenced))); discard(relay field(@b, i.fence_length));
+            discard(relay field(@b, i.fence_offset)); discard(relay field(@b, i.fence_char));
+            string:info = relay node_code_info(doc, step.node);
+            discard(relay hex_field(@b, info));
+        } else if (i.kind == NodeKind.HtmlBlock) { discard(relay field(@b, i.html_block_type)); }
+        if (i.kind == NodeKind.CodeBlock || i.kind == NodeKind.HtmlBlock ||
+            i.kind == NodeKind.Heading || i.kind == NodeKind.Paragraph) {
+            string:text = relay node_literal(doc, step.node);
+            discard(relay hex_field(@b, text));
+        }
+        discard(relay buffer_puts(@b, "\n"));
+        if (i.kind != NodeKind.ThematicBreak && i.kind != NodeKind.CodeBlock && i.kind != NodeKind.HtmlBlock) {
+            depth += 1i64;
+        }
+    }
+    pass (raw buffer_detach(move(b)));
+};
+func:feed = NIL(Parser->:p, string:s, uint8:mode) {
+    if (mode == 119u8) { pass (relay parser_feed(p, s)); } // whole
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        int64:end_pos = i + 1i64;
+        if (mode == 108u8) { // logical lines
+            while (end_pos < s.len && s.ptr[end_pos - 1i64] != 10u8 &&
+                s.ptr[end_pos - 1i64] != 13u8) decreases s.len - end_pos { end_pos += 1i64; }
+            if (end_pos < s.len && s.ptr[end_pos - 1i64] == 13u8 && s.ptr[end_pos] == 10u8) { end_pos += 1i64; }
+        } else if (mode == 109u8) { // varying mid-line chunks
+            end_pos += i % 7i64;
+            if (end_pos > s.len) { end_pos = s.len; }
+        }
+        string:piece = relay string_slice(s, i, end_pos);
+        discard(relay parser_feed(p, piece));
+        discard(relay parser_feed(p, ""));
+        i = end_pos;
+    }
+    pass NIL;
+};
+func:run = int32(cstring[]:argv) {
+    Options:opts = Options{ sourcepos: false, hardbreaks: false, nobreaks: false, unsafe: false,
+        validate_utf8: argv.len > 2i64, smart: false };
+    Parser:p = relay parser_new(opts);
+    string:input = relay read_stdin();
+    uint8:mode = 119u8;
+    if (argv.len > 1i64) { mode = argv[1i64].ptr[0i64] =>! uint8; }
+    discard(relay feed(@p, input, mode));
+    Document:doc = relay parser_finish(move(p));
+    string:dump = relay dump_tree(doc);
+    NioW:out = raw nio_stdout();
+    discard(relay nio_put(@out, dump));
+    // Query after ownership passes to the document. A budget fixture uses
+    // a 10,000-byte destination and keeps looking until the first miss.
+    for (int64:k in 0i64...3i64) {
+        string:key = "a";
+        if (k == 1i64) { key = "b"; }
+        if (k == 2i64) { key = "budget"; }
+        RefHit:h = relay doc_ref_lookup(@doc, key, raw chunk_all(key));
+        if (h.found) {
+            Buffer:row = relay buffer_create();
+            discard(relay buffer_puts(@row, "ref ")); discard(relay buffer_puts(@row, key));
+            if (k == 2i64) {
+                int64:hits = 1i64;
+                if (h.url.len + h.title.len == 0i64) { pass 81i32; }
+                // Bound a failed charging implementation, too.
+                while (hits <= 1i64 + (100000i64 + input.len) / (h.url.len + h.title.len)) decreases
+                    2i64 + (100000i64 + input.len) / (h.url.len + h.title.len) - hits {
+                    RefHit:next_hit = relay doc_ref_lookup(@doc, key, raw chunk_all(key));
+                    if (!next_hit.found) { break; }
+                    hits += 1i64;
+                }
+                discard(relay field(@row, hits));
+            } else {
+                discard(relay hex_field(@row, h.url)); discard(relay hex_field(@row, h.title));
+            }
+            discard(relay buffer_puts(@row, "\n"));
+            string:line = raw buffer_detach(move(row));
+            discard(relay nio_put(@out, line));
+        }
+    }
+    discard(relay nio_end(@out));
+    pass 0i32;
+};
+func:main = int32(cstring[]:argv) {
+    Result<int32>:r = run(argv);
+    if (r.is_error) { exit 89i32; }
+    pass r.value;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, DecreasesViolated, LimitViolated,
+         Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault) { exit 90i32; },
+        (*) { exit 99i32; }
+    }
+};
