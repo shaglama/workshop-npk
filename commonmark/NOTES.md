@@ -22,3 +22,7 @@ Also in PR #3: `buffer_new` renamed to `buffer_create`. `buffer_new` is a compil
 ## Contract amendment: `clean_url` / `clean_title` order (2026-11-27)
 
 The frozen contract's one-line summaries stated the cleaning steps in the wrong order — the manager's paraphrase error, caught by Neon while writing `escape` and verified by the manager against cmark 0.31.2's `src/inlines.c`: `cmark_clean_url` trims **first** (`cmark_chunk_trim`), then entity-unescapes, then backslash-unescapes; `cmark_clean_title` does not trim at all — it strips a matching pair of outer delimiters (when the chunk is at least 2 bytes), then entity-unescapes, then backslash-unescapes. Neon's implementation follows cmark, which is correct (spec example 193 turns on title whitespace surviving); the contract text was amended to match by contract-change PR #4 (merged 2026-11-27), and the escape brief's paraphrase of the order was corrected with it. Nothing else had been written against the wrong summary, so no part needs rework.
+
+## Why the inlines part went to Carbon (manager note, 2026-12-02)
+
+One line, as management asked: **Carbon got inlines because it is the delimiter-heaviest part left in the port and Carbon's references seam fix was the most exacting delivery in the batch; Neon got html as the larger but more mechanical renderer port.** It was a judgement call on demonstrated work, not a measurement — management's paired Neon-vs-Carbon test (planned in the exchange repo, `general/neon-vs-carbon/PLAN.md`) exists to replace that judgement with data.
