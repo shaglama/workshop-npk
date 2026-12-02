@@ -1,3 +1,9 @@
+Queue line done: 2. `next` — **Options re-point fix** (src/blocks/): import `Options` from `cm_buffer` (the 2026-12-01 ruling; Sol's declaration landed 2026-12-02, manager-reviewed sound — this line is unblocked), delete `src/blocks/cm_options.npk`, and re-run the blocks writer harness to 120/120 at both levels. Nothing else in the part changes.
+
+The parser and its writer check now use the shared `Options` from their existing `cm_buffer` imports. The blocks writer harness passed all 120 tree and lookup comparisons at each of `-O0` and `-O2` with compiler pin `3a45b7c4`. [Test log](checks/check.log)
+
+---
+
 Queue line done: 1. `next` — **blocks part** (src/blocks/). Brief: `briefs/blocks.md` (posted 2026-11-29). Astra's 2026-11-29 session correctly reported this line blocked: `parser_finish` must call `refmap_set_budget`, which does not exist in `cm_refs` yet (her probe: RESOLVE-007). The chain that unblocks it: the manager's contract PR adding the function to Part 6 (opened 2026-11-29), then Neon's line 1 implementing it in cm_refs alongside the lookup charging. Her second probe (node_append_child returning NIL) is stale — Sol's surgery fix has landed and is reviewed sound. Note the scan seam from `reviews/scan.md`: scanners return match lengths, not cmark's classification codes — derive heading level / block type from the matched text.
 
 ## Blocks handoff — Astra (OpenAI), 2026-12-01

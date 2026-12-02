@@ -2,7 +2,6 @@
 // Port of cmark 0.31.2 src/blocks.c by John MacFarlane and contributors.
 // BSD-2-Clause notices in ../../LICENSES/COPYING.
 mod:cm_blocks;
-use "./cm_options.npk".{Options};
 use "./prefixes.npk".*;
 use "../buffer/cm_buffer.npk".*;
 use "../utf8/cm_utf8.npk".{utf8_check};

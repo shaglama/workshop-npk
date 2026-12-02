@@ -1,7 +1,6 @@
 // Dumps the public block tree. The runner supplies raw input and an oracle.
 mod:check_blocks;
 use "../cm_blocks.npk".*;
-use "../cm_options.npk".{Options};
 use "../../../../pin/lib/nio.npk".{NioW, nio_stdout, nio_put, nio_end};
 use "../../node/cm_node.npk".*;
 use "../../buffer/cm_buffer.npk".*;
