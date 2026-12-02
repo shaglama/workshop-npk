@@ -1,3 +1,31 @@
+Queue line done: 3. `next` — **cm_buffer Options declaration** (src/buffer/): add the `pub struct:Options` declaration to `cm_buffer.npk`, exactly the six bool fields in INTERFACES.md's Shared conventions (`sourcepos`, `hardbreaks`, `nobreaks`, `unsafe`, `validate_utf8`, `smart`), per the manager's 2026-12-01 ruling that `cm_buffer` owns `Options` as it owns `Chunk`. The buffer writer checks must still pass at both levels, and `parser_new` / `process_inlines` / `render_html` signatures across the port name this one type. This line unblocks Astra's re-point fix, Neon's html part and Carbon's inlines part.
+
+## Shared Options declaration — Sol (OpenAI), 2026-12-02
+
+`cm_buffer` exports the six-field plain `Options` struct from Shared
+conventions. `parser_new` still uses the interim `cm_options` declaration in
+this checkout. Its re-point is Astra's line 2. The `process_inlines` and
+`render_html` implementations are queued for Carbon and Neon.
+
+- Buffer writer checks passed 7/7 at `-O0` and `-O2` with
+  `python3 commonmark/src/buffer/checks/check.py`. See [the log](checks/buffer.log).
+- The existing buffer seam suite passed 9/9 at both levels. Its
+  `build_and_test` function was run with a temporary build directory under
+  `src/buffer/checks/`.
+- A temporary two-module probe imported `Options` by wildcard in the caller
+  and by name in the callee. It passed the struct by value and checked all
+  six flags. The probe exited 0 at both levels with `opt-20`, `llc-20`, and
+  `ld.lld-20 -static` linking `pin/npkrt.o`.
+- The existing reserved-name negative check produced the expected
+  `NITPICK-RESOLVE-001` before optimization in both build attempts.
+
+Compiler commit `3a45b7c4`, npkc SHA-256
+`23022ef161268018fb83227c8f0f26d80917eff715af738c7e7e54a41f90a0`.
+
+### Compiler notes
+
+No possible compiler fault observed for this change.
+
 Queue line done: 2. `next` — **part review: utf8**.
 
 Queue line blocked: 1. `blocked: manager review` — **node part** (src/node/).

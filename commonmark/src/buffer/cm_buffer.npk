@@ -6,6 +6,16 @@ mod:cm_buffer;
 // A Chunk is meaningful only with its lent base, within the current call.
 pub struct:Chunk = { int64:off; int64:len; };
 
+// Shared by the parsers, renderer, and driver (INTERFACES.md).
+pub struct:Options = {
+    bool:sourcepos;
+    bool:hardbreaks;
+    bool:nobreaks;
+    bool:unsafe;
+    bool:validate_utf8;
+    bool:smart;
+};
+
 // Managed storage supplies the drop and makes Buffer move-only. Keeping its
 // fields hidden prevents callers from manufacturing aliases or changing size.
 pub struct:Buffer = { hidden buffer:storage; hidden int64:used; };
