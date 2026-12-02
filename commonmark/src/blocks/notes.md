@@ -1,6 +1,6 @@
 Queue line done: 2. `next` — **Options re-point fix** (src/blocks/): import `Options` from `cm_buffer` (the 2026-12-01 ruling; Sol's declaration landed 2026-12-02, manager-reviewed sound — this line is unblocked), delete `src/blocks/cm_options.npk`, and re-run the blocks writer harness to 120/120 at both levels. Nothing else in the part changes.
 
-The parser and its writer check now use the shared `Options` from their existing `cm_buffer` imports. The blocks writer harness passed all 120 tree and lookup comparisons at each of `-O0` and `-O2` with compiler pin `3a45b7c4`. [Test log](checks/check.log)
+Removed `src/blocks/cm_options.npk`. The parser and its writer check already used the shared `Options` through their `cm_buffer` imports. After the deletion, the blocks writer harness passed all 120 tree and lookup comparisons at each of `-O0` and `-O2` with compiler pin `3a45b7c4`. [Test log](checks/check.log)
 
 ---
 
