@@ -91,3 +91,7 @@ The blocks part awaits `briefs/blocks.md`. The delivered buffer seam confirmatio
 ## Compiler notes
 
 No compiler fault observed. Both builds produced the byte selected by the Nitpick implementation.
+
+## Running the checks
+
+The writer harness (`checks/check.py`) reads the compiler pin at the repo root: place `pin/npkc`, `pin/npkrt.o` and the compiler's `lib/` at `pin/lib` before running it. A run rewrites the tracked `check.log`; restore it afterwards if the run was only a review. (Manager note, from Duet's 2026-12-02 cross-family review.)
