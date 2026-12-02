@@ -1,0 +1,1347 @@
+// Written by Carbon (Google).
+// Part 8 of the Nitpick port of cmark 0.31.2 (src/inlines.c),
+// John MacFarlane and contributors; BSD-2-Clause notices in ../../LICENSES/COPYING.
+mod:cm_inlines;
+
+use "../buffer/cm_buffer.npk".{
+    Buffer, Chunk, Options,
+    buffer_create, buffer_put, buffer_puts, buffer_putc, buffer_detach,
+    chunk_eq
+};
+use "../utf8/cm_utf8.npk".{
+    Utf8Char, utf8_iterate, utf8_is_space, utf8_is_punct
+};
+use "../escape/cm_escape.npk".{
+    unescape_entities_into, clean_url, clean_title
+};
+use "../scan/cm_scan.npk".{
+    scan_autolink_uri, scan_autolink_email, scan_html_tag,
+    scan_html_comment, scan_html_pi, scan_html_declaration,
+    scan_html_cdata, scan_link_title
+};
+use "../node/cm_node.npk".{
+    NO_NODE, NodeKind, NodeInfo, Document, Event, Step, Iter,
+    doc_root, node_new, node_info, node_literal, node_set_literal,
+    node_set_link, node_append_child, iter_new, iter_next, doc_ref_lookup
+};
+use "../references/cm_refs.npk".{RefHit};
+
+fixed int64:NO_IDX = 0i64 - 1i64;
+fixed int64:MAX_LINK_LABEL_LEN = 1000i64;
+fixed int64:MAX_LINK_PAREN_DEPTH = 32i64;
+
+// Smart punctuation UTF-8 strings (3 bytes each: U+2018, U+2019, U+201C, U+201D, U+2013, U+2014, U+2026).
+fixed string:LEFT_SINGLE_QUOTE = "‘";
+fixed string:RIGHT_SINGLE_QUOTE = "’";
+fixed string:LEFT_DOUBLE_QUOTE = "“";
+fixed string:RIGHT_DOUBLE_QUOTE = "”";
+fixed string:EN_DASH = "–";
+fixed string:EM_DASH = "—";
+fixed string:ELLIPSES = "…";
+
+// Local inline AST pool node for one Paragraph or Heading block.
+// Index 0 is the virtual block root; inline resolution mutates only this pool
+// so the Document walk never calls unlink, replace, or sibling insertion.
+struct:InlPool = {
+    List<InlNode>:nodes;
+};
+
+struct:InlNode = {
+    NodeKind:kind;
+    int64:parent;
+    int64:first_child;
+    int64:last_child;
+    int64:prev;
+    int64:next;
+    string:literal;
+    string:url;
+    string:title;
+};
+
+struct:Delim = {
+    int64:prev;
+    int64:next;
+    int64:inl_text;
+    int64:delim_char;
+    int64:orig_len;
+    int64:rem_len;
+    bool:can_open;
+    bool:can_close;
+};
+
+struct:Bracket = {
+    int64:prev;
+    int64:prev_link;
+    int64:prev_delim;
+    int64:inl_text;
+    int64:position;
+    bool:image;
+    bool:active;
+    bool:bracket_after;
+};
+
+struct:Subject = {
+    int64:pos;
+    int64:first_delim;
+    int64:last_delim;
+    int64:last_bracket;
+    int64:last_link_bracket;
+    List<Delim>:delims;
+    List<Bracket>:brackets;
+    List<int64>:backticks;
+    bool:scanned_for_backticks;
+    bool:skip_html_comment;
+    int64:skip_pi_until;
+    int64:skip_decl_until;
+    int64:skip_cdata_until;
+};
+
+struct:UrlScan = {
+    bool:ok;
+    Chunk:raw_url;
+    int64:next_pos;
+};
+
+struct:LabelScan = {
+    bool:ok;
+    Chunk:raw_label;
+    int64:next_pos;
+};
+
+struct:PendingEmit = {
+    int64:doc_node;
+    int64:pool_idx;
+};
+
+// Return byte in [0, 255] or -1 when idx is outside s, keeping embedded NUL (0) distinct from EOF.
+func:byte_or_eof = int64(string:s, int64:idx) never fails {
+    if (idx < 0i64 || idx >= s.len) {
+        pass (0i64 - 1i64);
+    }
+    fixed uint8[]:bs = string_bytes(s);
+    pass (bs[idx] => int64);
+};
+
+// cmark_isspace: ' ', '\t', '\n', '\v', '\f', '\r'.
+func:is_cmark_space = bool(int64:b) never fails {
+    pass (b == 32i64 || (b >= 9i64 && b <= 13i64));
+};
+
+func:is_ascii_punct = bool(int64:b) never fails {
+    pass ((b >= 33i64 && b <= 47i64)
+       || (b >= 58i64 && b <= 64i64)
+       || (b >= 91i64 && b <= 96i64)
+       || (b >= 123i64 && b <= 126i64));
+};
+
+func:is_ascii_alpha = bool(int64:b) never fails {
+    pass ((b >= 65i64 && b <= 90i64) || (b >= 97i64 && b <= 122i64));
+};
+
+func:is_ascii_alnum = bool(int64:b) never fails {
+    pass ((raw is_ascii_alpha(b)) || (b >= 48i64 && b <= 57i64));
+};
+
+func:has_prefix_at = bool(string:s, int64:at, string:pat) never fails {
+    if (at < 0i64 || pat.len > s.len - at) {
+        pass false;
+    }
+    int64:i = 0i64;
+    while (i < pat.len) decreases pat.len - i {
+        if ((raw byte_or_eof(s, at + i)) != (raw byte_or_eof(pat, i))) {
+            pass false;
+        }
+        i = i + 1i64;
+    }
+    pass true;
+};
+
+func:is_special_char = bool(int64:b, bool:smart) never fails {
+    if (b == 10i64 || b == 13i64 || b == 92i64 || b == 96i64
+        || b == 42i64 || b == 95i64 || b == 38i64 || b == 60i64
+        || b == 91i64 || b == 93i64 || b == 33i64) {
+        pass true;
+    }
+    if (smart && (b == 34i64 || b == 39i64 || b == 45i64 || b == 46i64)) {
+        pass true;
+    }
+    pass false;
+};
+
+// Local pool tree helpers.
+func:inl_new = int64(InlPool->:pool, NodeKind:kind, move string:lit) never fails {
+    int64:idx = pool.nodes.count;
+    InlNode:n = InlNode{
+        kind: kind,
+        parent: NO_IDX,
+        first_child: NO_IDX,
+        last_child: NO_IDX,
+        prev: NO_IDX,
+        next: NO_IDX,
+        literal: move(lit),
+        url: "",
+        title: ""
+    };
+    drop list_push(@pool.nodes, move(n));
+    pass idx;
+};
+
+func:inl_unlink = NIL(InlPool->:pool, int64:n) never fails {
+    int64:p = pool.nodes[n].parent;
+    int64:prv = pool.nodes[n].prev;
+    int64:nxt = pool.nodes[n].next;
+    if (prv != NO_IDX) {
+        pool.nodes[prv].next = nxt;
+    }
+    if (nxt != NO_IDX) {
+        pool.nodes[nxt].prev = prv;
+    }
+    if (p != NO_IDX) {
+        if (pool.nodes[p].first_child == n) {
+            pool.nodes[p].first_child = nxt;
+        }
+        if (pool.nodes[p].last_child == n) {
+            pool.nodes[p].last_child = prv;
+        }
+    }
+    pool.nodes[n].parent = NO_IDX;
+    pool.nodes[n].prev = NO_IDX;
+    pool.nodes[n].next = NO_IDX;
+    pass NIL;
+};
+
+func:inl_append = NIL(InlPool->:pool, int64:parent, int64:child) never fails {
+    drop inl_unlink(pool, child);
+    int64:last = pool.nodes[parent].last_child;
+    pool.nodes[child].parent = parent;
+    pool.nodes[child].prev = last;
+    if (last != NO_IDX) {
+        pool.nodes[last].next = child;
+    } else {
+        pool.nodes[parent].first_child = child;
+    }
+    pool.nodes[parent].last_child = child;
+    pass NIL;
+};
+
+func:inl_insert_after = NIL(InlPool->:pool, int64:sibling, int64:n) never fails {
+    drop inl_unlink(pool, n);
+    int64:parent = pool.nodes[sibling].parent;
+    int64:nxt = pool.nodes[sibling].next;
+    pool.nodes[n].parent = parent;
+    pool.nodes[n].prev = sibling;
+    pool.nodes[n].next = nxt;
+    pool.nodes[sibling].next = n;
+    if (nxt != NO_IDX) {
+        pool.nodes[nxt].prev = n;
+    } else if (parent != NO_IDX) {
+        pool.nodes[parent].last_child = n;
+    }
+    pass NIL;
+};
+
+// Delimiter stack helpers.
+func:push_delim = NIL(Subject->:subj, int64:c, bool:can_open, bool:can_close,
+                      int64:inl_text, int64:length) never fails {
+    int64:idx = subj.delims.count;
+    int64:prv = subj.last_delim;
+    Delim:d = Delim{
+        prev: prv,
+        next: NO_IDX,
+        inl_text: inl_text,
+        delim_char: c,
+        orig_len: length,
+        rem_len: length,
+        can_open: can_open,
+        can_close: can_close
+    };
+    drop list_push(@subj.delims, d);
+    if (prv == NO_IDX) {
+        subj.first_delim = idx;
+    } else {
+        subj.delims[prv].next = idx;
+    }
+    subj.last_delim = idx;
+    pass NIL;
+};
+
+func:remove_delim = NIL(Subject->:subj, int64:d) never fails {
+    int64:prv = subj.delims[d].prev;
+    int64:nxt = subj.delims[d].next;
+    if (prv == NO_IDX) {
+        subj.first_delim = nxt;
+    } else {
+        subj.delims[prv].next = nxt;
+    }
+    if (nxt == NO_IDX) {
+        subj.last_delim = prv;
+    } else {
+        subj.delims[nxt].prev = prv;
+    }
+    subj.delims[d].prev = NO_IDX;
+    subj.delims[d].next = NO_IDX;
+    pass NIL;
+};
+
+func:bottom_slot = int64(int64:delim_char, int64:orig_len, bool:can_open) never fails {
+    int64:kind_idx = 0i64;
+    if (delim_char == 95i64) {
+        kind_idx = 1i64;
+    } else if (delim_char == 39i64) {
+        kind_idx = 2i64;
+    } else if (delim_char == 34i64) {
+        kind_idx = 3i64;
+    }
+    int64:open_bit = 0i64;
+    if (can_open) {
+        open_bit = 1i64;
+    }
+    pass (kind_idx * 6i64) + ((orig_len % 3i64) * 2i64) + open_bit;
+};
+
+// cmark's process_emphasis, handling '*', '_', and (under smart) '\'' and '"'.
+func:process_emphasis = NIL(Subject->:subj, InlPool->:pool, int64:stack_bottom) {
+    List<int64>:openers_bottom = relay list_init::<int64>(24i64);
+    int64:s = 0i64;
+    while (s < 24i64) decreases 24i64 - s {
+        drop list_push(@openers_bottom, stack_bottom);
+        s = s + 1i64;
+    }
+
+    int64:closer = NO_IDX;
+    if (stack_bottom == NO_IDX) {
+        closer = subj.first_delim;
+    } else {
+        closer = subj.delims[stack_bottom].next;
+    }
+
+    while (closer != NO_IDX) unbounded {
+        if (!subj.delims[closer].can_close) {
+            closer = subj.delims[closer].next;
+            continue;
+        }
+
+        int64:c_char = subj.delims[closer].delim_char;
+        int64:c_orig = subj.delims[closer].orig_len;
+        bool:c_open = subj.delims[closer].can_open;
+        int64:slot = raw bottom_slot(c_char, c_orig, c_open);
+        int64:floor = openers_bottom[slot];
+
+        int64:opener = subj.delims[closer].prev;
+        bool:opener_found = false;
+        while (opener != NO_IDX && opener != stack_bottom && opener != floor) unbounded {
+            if (subj.delims[opener].can_open && subj.delims[opener].delim_char == c_char) {
+                int64:o_orig = subj.delims[opener].orig_len;
+                bool:odd_match = (c_open || subj.delims[opener].can_close)
+                    && ((c_orig % 3i64) != 0i64 || (o_orig % 3i64) != 0i64)
+                    && (((o_orig + c_orig) % 3i64) == 0i64);
+                if (!odd_match) {
+                    opener_found = true;
+                    break;
+                }
+            }
+            opener = subj.delims[opener].prev;
+        }
+
+        int64:old_closer = closer;
+        if (c_char == 42i64 || c_char == 95i64) {
+            if (opener_found) {
+                int64:use_delims = 1i64;
+                if (subj.delims[closer].rem_len >= 2i64 && subj.delims[opener].rem_len >= 2i64) {
+                    use_delims = 2i64;
+                }
+                int64:opener_inl = subj.delims[opener].inl_text;
+                int64:closer_inl = subj.delims[closer].inl_text;
+
+                subj.delims[opener].rem_len = subj.delims[opener].rem_len - use_delims;
+                subj.delims[closer].rem_len = subj.delims[closer].rem_len - use_delims;
+
+                string:o_lit = relay string_slice(pool.nodes[opener_inl].literal, 0i64,
+                                                  pool.nodes[opener_inl].literal.len - use_delims);
+                pool.nodes[opener_inl].literal = move(o_lit);
+                string:c_lit = relay string_slice(pool.nodes[closer_inl].literal, 0i64,
+                                                  pool.nodes[closer_inl].literal.len - use_delims);
+                pool.nodes[closer_inl].literal = move(c_lit);
+
+                NodeKind:emph_kind = NodeKind.Emph;
+                if (use_delims == 2i64) {
+                    emph_kind = NodeKind.Strong;
+                }
+                int64:emph = raw inl_new(pool, emph_kind, "");
+
+                int64:tmp = pool.nodes[opener_inl].next;
+                while (tmp != NO_IDX && tmp != closer_inl) unbounded {
+                    int64:nxt = pool.nodes[tmp].next;
+                    drop inl_append(pool, emph, tmp);
+                    tmp = nxt;
+                }
+                drop inl_insert_after(pool, opener_inl, emph);
+
+                int64:mid = subj.delims[opener].next;
+                while (mid != NO_IDX && mid != closer) unbounded {
+                    int64:mid_nxt = subj.delims[mid].next;
+                    drop remove_delim(subj, mid);
+                    mid = mid_nxt;
+                }
+
+                if (subj.delims[opener].rem_len == 0i64) {
+                    drop inl_unlink(pool, opener_inl);
+                    drop remove_delim(subj, opener);
+                }
+                if (subj.delims[closer].rem_len == 0i64) {
+                    drop inl_unlink(pool, closer_inl);
+                    int64:after_closer = subj.delims[closer].next;
+                    drop remove_delim(subj, closer);
+                    closer = after_closer;
+                }
+            } else {
+                closer = subj.delims[closer].next;
+            }
+        } else if (c_char == 39i64) {
+            string:rsq = relay RIGHT_SINGLE_QUOTE.clone();
+            pool.nodes[subj.delims[closer].inl_text].literal = move(rsq);
+            if (opener_found) {
+                string:lsq = relay LEFT_SINGLE_QUOTE.clone();
+                pool.nodes[subj.delims[opener].inl_text].literal = move(lsq);
+            }
+            closer = subj.delims[closer].next;
+            if (opener_found) {
+                drop remove_delim(subj, opener);
+                drop remove_delim(subj, old_closer);
+            }
+        } else if (c_char == 34i64) {
+            string:rdq = relay RIGHT_DOUBLE_QUOTE.clone();
+            pool.nodes[subj.delims[closer].inl_text].literal = move(rdq);
+            if (opener_found) {
+                string:ldq = relay LEFT_DOUBLE_QUOTE.clone();
+                pool.nodes[subj.delims[opener].inl_text].literal = move(ldq);
+            }
+            closer = subj.delims[closer].next;
+            if (opener_found) {
+                drop remove_delim(subj, opener);
+                drop remove_delim(subj, old_closer);
+            }
+        } else {
+            closer = subj.delims[closer].next;
+        }
+
+        if (!opener_found) {
+            openers_bottom[slot] = subj.delims[old_closer].prev;
+            if (!subj.delims[old_closer].can_open) {
+                drop remove_delim(subj, old_closer);
+            }
+        }
+    }
+
+    while (subj.last_delim != NO_IDX && subj.last_delim != stack_bottom) unbounded {
+        drop remove_delim(subj, subj.last_delim);
+    }
+    pass NIL;
+};
+
+// Scan delimiter run for '*', '_', '\'' or '"' and push to delimiter stack if flanking.
+func:handle_delim = NIL(Subject->:subj, InlPool->:pool, string:input, int64:c, bool:smart) {
+    int64:before_char = 10i64;
+    if (subj.pos > 0i64) {
+        int64:back = subj.pos - 1i64;
+        int64:steps = 0i64;
+        while (back > 0i64 && steps < 3i64 && (((raw byte_or_eof(input, back)) & 192i64) == 128i64)) unbounded {
+            back = back - 1i64;
+            steps = steps + 1i64;
+        }
+        Utf8Char:bch = raw utf8_iterate(input, Chunk{ off: back, len: subj.pos - back }, 0i64);
+        before_char = bch.cp;
+        if (bch.width < (subj.pos - back)) {
+            before_char = 65533i64;
+        }
+    }
+
+    int64:run_start = subj.pos;
+    int64:numdelims = 0i64;
+    if (c == 39i64 || c == 34i64) {
+        numdelims = 1i64;
+        subj.pos = subj.pos + 1i64;
+    } else {
+        while (subj.pos < input.len && (raw byte_or_eof(input, subj.pos)) == c) unbounded {
+            numdelims = numdelims + 1i64;
+            subj.pos = subj.pos + 1i64;
+        }
+    }
+
+    int64:after_char = 10i64;
+    if (subj.pos < input.len) {
+        Utf8Char:ach = raw utf8_iterate(input, Chunk{ off: subj.pos, len: input.len - subj.pos }, 0i64);
+        after_char = ach.cp;
+    }
+
+    bool:after_is_ws = (raw utf8_is_space(after_char)) || after_char == 0i64;
+    bool:after_is_punct = (raw utf8_is_punct(after_char)) && !after_is_ws;
+    bool:before_is_ws = (raw utf8_is_space(before_char)) || before_char == 0i64;
+    bool:before_is_punct = (raw utf8_is_punct(before_char)) && !before_is_ws;
+
+    bool:left_flanking = !after_is_ws && (!after_is_punct || before_is_ws || before_is_punct);
+    bool:right_flanking = !before_is_ws && (!before_is_punct || after_is_ws || after_is_punct);
+
+    bool:can_open = false;
+    bool:can_close = false;
+    if (c == 95i64) {
+        can_open = left_flanking && (!right_flanking || before_is_punct);
+        can_close = right_flanking && (!left_flanking || after_is_punct);
+    } else if (c == 39i64 || c == 34i64) {
+        can_open = left_flanking && !right_flanking && before_char != 93i64 && before_char != 41i64;
+        can_close = right_flanking;
+    } else {
+        can_open = left_flanking;
+        can_close = right_flanking;
+    }
+
+    string:lit = "";
+    if (c == 39i64 && smart) {
+        lit = relay RIGHT_SINGLE_QUOTE.clone();
+    } else if (c == 34i64 && smart) {
+        lit = relay LEFT_DOUBLE_QUOTE.clone();
+    } else {
+        lit = relay string_slice(input, run_start, subj.pos);
+    }
+    int64:inl_idx = raw inl_new(pool, NodeKind.Text, move(lit));
+    drop inl_append(pool, 0i64, inl_idx);
+
+    if ((can_open || can_close) && (!(c == 39i64 || c == 34i64) || smart)) {
+        drop push_delim(subj, c, can_open, can_close, inl_idx, numdelims);
+    }
+    pass NIL;
+};
+
+// Smart dashes (`--`, `---`, and arbitrary hyphen runs) under opts.smart.
+func:handle_hyphen = NIL(Subject->:subj, InlPool->:pool, string:input, bool:smart) {
+    int64:start = subj.pos;
+    subj.pos = subj.pos + 1i64;
+    if (!smart || (raw byte_or_eof(input, subj.pos)) != 45i64) {
+        string:h = "-";
+        int64:n = raw inl_new(pool, NodeKind.Text, move(h));
+        drop inl_append(pool, 0i64, n);
+        pass NIL;
+    }
+    while (subj.pos < input.len && (raw byte_or_eof(input, subj.pos)) == 45i64) unbounded {
+        subj.pos = subj.pos + 1i64;
+    }
+    int64:count = subj.pos - start;
+    int64:em_count = 0i64;
+    int64:en_count = 0i64;
+    if ((count % 3i64) == 0i64) {
+        em_count = count / 3i64;
+    } else if ((count % 2i64) == 0i64) {
+        en_count = count / 2i64;
+    } else if ((count % 3i64) == 2i64) {
+        en_count = 1i64;
+        em_count = (count - 2i64) / 3i64;
+    } else {
+        en_count = 2i64;
+        em_count = (count - 4i64) / 3i64;
+    }
+    Buffer:buf = relay buffer_create();
+    int64:i = 0i64;
+    while (i < em_count) decreases em_count - i {
+        discard(relay buffer_puts(@buf, EM_DASH));
+        i = i + 1i64;
+    }
+    int64:j = 0i64;
+    while (j < en_count) decreases en_count - j {
+        discard(relay buffer_puts(@buf, EN_DASH));
+        j = j + 1i64;
+    }
+    string:dashes = raw buffer_detach(move(buf));
+    int64:node = raw inl_new(pool, NodeKind.Text, move(dashes));
+    drop inl_append(pool, 0i64, node);
+    pass NIL;
+};
+
+// Smart ellipses (`...` -> U+2026) under opts.smart.
+func:handle_period = NIL(Subject->:subj, InlPool->:pool, string:input, bool:smart) {
+    subj.pos = subj.pos + 1i64;
+    if (smart && (raw byte_or_eof(input, subj.pos)) == 46i64
+        && (raw byte_or_eof(input, subj.pos + 1i64)) == 46i64) {
+        subj.pos = subj.pos + 2i64;
+        string:el = relay ELLIPSES.clone();
+        int64:n = raw inl_new(pool, NodeKind.Text, move(el));
+        drop inl_append(pool, 0i64, n);
+        pass NIL;
+    }
+    string:dot = ".";
+    int64:n = raw inl_new(pool, NodeKind.Text, move(dot));
+    drop inl_append(pool, 0i64, n);
+    pass NIL;
+};
+
+// Linear-time closing backtick search using per-length last-seen offsets.
+func:scan_to_closing_backticks = int64(Subject->:subj, string:input, int64:openticklength) never fails {
+    if (subj.scanned_for_backticks) {
+        if (openticklength >= subj.backticks.count || subj.backticks[openticklength] <= subj.pos) {
+            pass 0i64;
+        }
+    }
+    while (true) unbounded {
+        while (subj.pos < input.len && (raw byte_or_eof(input, subj.pos)) != 96i64) unbounded {
+            subj.pos = subj.pos + 1i64;
+        }
+        if (subj.pos >= input.len) {
+            subj.scanned_for_backticks = true;
+            pass 0i64;
+        }
+        int64:tick_start = subj.pos;
+        while (subj.pos < input.len && (raw byte_or_eof(input, subj.pos)) == 96i64) unbounded {
+            subj.pos = subj.pos + 1i64;
+        }
+        int64:numticks = subj.pos - tick_start;
+        while (subj.backticks.count <= numticks) unbounded {
+            drop list_push(@subj.backticks, 0i64);
+        }
+        subj.backticks[numticks] = tick_start;
+        if (numticks == openticklength) {
+            pass subj.pos;
+        }
+    }
+    pass 0i64;
+};
+
+func:has_non_space = bool(string:s) never fails {
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        if ((raw byte_or_eof(s, i)) != 32i64) {
+            pass true;
+        }
+        i = i + 1i64;
+    }
+    pass false;
+};
+
+func:handle_backticks = NIL(Subject->:subj, InlPool->:pool, string:input) {
+    int64:open_start = subj.pos;
+    while (subj.pos < input.len && (raw byte_or_eof(input, subj.pos)) == 96i64) unbounded {
+        subj.pos = subj.pos + 1i64;
+    }
+    int64:openticklength = subj.pos - open_start;
+    int64:startpos = subj.pos;
+    int64:endpos = raw scan_to_closing_backticks(subj, input, openticklength);
+    if (endpos == 0i64) {
+        subj.pos = startpos;
+        string:ticks = relay string_slice(input, open_start, startpos);
+        int64:tnode = raw inl_new(pool, NodeKind.Text, move(ticks));
+        drop inl_append(pool, 0i64, tnode);
+        pass NIL;
+    }
+
+    int64:span_hi = endpos - openticklength;
+    Buffer:buf = relay buffer_create();
+    int64:i = startpos;
+    int64:run_lo = startpos;
+    while (i < span_hi) unbounded {
+        int64:b = raw byte_or_eof(input, i);
+        if (b == 10i64 || b == 13i64) {
+            if (i > run_lo) {
+                discard(relay buffer_put(@buf, input, Chunk{ off: run_lo, len: i - run_lo }));
+            }
+            discard(relay buffer_putc(@buf, 32i64));
+            if (b == 13i64 && (raw byte_or_eof(input, i + 1i64)) == 10i64) {
+                i = i + 2i64;
+            } else {
+                i = i + 1i64;
+            }
+            run_lo = i;
+        } else {
+            i = i + 1i64;
+        }
+    }
+    if (span_hi > run_lo) {
+        discard(relay buffer_put(@buf, input, Chunk{ off: run_lo, len: span_hi - run_lo }));
+    }
+
+    string:norm = raw buffer_detach(move(buf));
+    if (norm.len >= 2i64 && (raw byte_or_eof(norm, 0i64)) == 32i64
+        && (raw byte_or_eof(norm, norm.len - 1i64)) == 32i64
+        && (raw has_non_space(norm))) {
+        norm = relay string_slice(norm, 1i64, norm.len - 1i64);
+    }
+    int64:cnode = raw inl_new(pool, NodeKind.Code, move(norm));
+    drop inl_append(pool, 0i64, cnode);
+    pass NIL;
+};
+
+func:skip_line_spaces = NIL(Subject->:subj, string:input) never fails {
+    while (subj.pos < input.len) unbounded {
+        int64:b = raw byte_or_eof(input, subj.pos);
+        if (b != 32i64 && b != 9i64) {
+            break;
+        }
+        subj.pos = subj.pos + 1i64;
+    }
+    pass NIL;
+};
+
+func:handle_newline = NIL(Subject->:subj, InlPool->:pool, string:input) never fails {
+    int64:nlpos = subj.pos;
+    if ((raw byte_or_eof(input, subj.pos)) == 13i64) {
+        subj.pos = subj.pos + 1i64;
+    }
+    if ((raw byte_or_eof(input, subj.pos)) == 10i64) {
+        subj.pos = subj.pos + 1i64;
+    }
+    drop skip_line_spaces(subj, input);
+    NodeKind:brk = NodeKind.Softbreak;
+    if (nlpos > 1i64 && (raw byte_or_eof(input, nlpos - 1i64)) == 32i64
+        && (raw byte_or_eof(input, nlpos - 2i64)) == 32i64) {
+        brk = NodeKind.Linebreak;
+    }
+    int64:n = raw inl_new(pool, brk, "");
+    drop inl_append(pool, 0i64, n);
+    pass NIL;
+};
+
+func:handle_backslash = NIL(Subject->:subj, InlPool->:pool, string:input) {
+    subj.pos = subj.pos + 1i64;
+    int64:b = raw byte_or_eof(input, subj.pos);
+    if (b == 10i64 || b == 13i64) {
+        if (b == 13i64 && (raw byte_or_eof(input, subj.pos + 1i64)) == 10i64) {
+            subj.pos = subj.pos + 2i64;
+        } else {
+            subj.pos = subj.pos + 1i64;
+        }
+        drop skip_line_spaces(subj, input);
+        int64:lb = raw inl_new(pool, NodeKind.Linebreak, "");
+        drop inl_append(pool, 0i64, lb);
+        pass NIL;
+    }
+    if (raw is_ascii_punct(b)) {
+        string:esc = relay string_slice(input, subj.pos, subj.pos + 1i64);
+        subj.pos = subj.pos + 1i64;
+        int64:tn = raw inl_new(pool, NodeKind.Text, move(esc));
+        drop inl_append(pool, 0i64, tn);
+        pass NIL;
+    }
+    string:bs = "\\";
+    int64:bn = raw inl_new(pool, NodeKind.Text, move(bs));
+    drop inl_append(pool, 0i64, bn);
+    pass NIL;
+};
+
+// Entity and numeric character references, delegated to cm_escape.
+func:handle_entity = NIL(Subject->:subj, InlPool->:pool, string:input) {
+    int64:start = subj.pos;
+    int64:k = start + 1i64;
+    if ((raw byte_or_eof(input, k)) == 35i64) {
+        k = k + 1i64;
+    }
+    int64:alnum_start = k;
+    int64:bound = start + 35i64;
+    if (bound > input.len) {
+        bound = input.len;
+    }
+    while (k < bound && (raw is_ascii_alnum(raw byte_or_eof(input, k)))) decreases bound - k {
+        k = k + 1i64;
+    }
+    if (k > alnum_start && (raw byte_or_eof(input, k)) == 59i64) {
+        Chunk:cand = Chunk{ off: start, len: (k - start) + 1i64 };
+        Buffer:buf = relay buffer_create();
+        discard(relay unescape_entities_into(@buf, input, cand));
+        string:decoded = raw buffer_detach(move(buf));
+        if (!(raw chunk_eq(input, cand, decoded))) {
+            subj.pos = k + 1i64;
+            int64:en = raw inl_new(pool, NodeKind.Text, move(decoded));
+            drop inl_append(pool, 0i64, en);
+            pass NIL;
+        }
+    }
+    subj.pos = start + 1i64;
+    string:amp = "&";
+    int64:an = raw inl_new(pool, NodeKind.Text, move(amp));
+    drop inl_append(pool, 0i64, an);
+    pass NIL;
+};
+
+// Autolinks and inline raw HTML, enforcing INTERFACES.md Part 4 caller duties
+// and linear-time skip guards on unclosed sequences.
+func:handle_pointy_brace = NIL(Subject->:subj, InlPool->:pool, string:input) {
+    subj.pos = subj.pos + 1i64;
+    int64:pos = subj.pos;
+
+    int64:uri_len = raw scan_autolink_uri(input, pos);
+    if (uri_len > 0i64) {
+        string:uri = relay string_slice(input, pos, pos + uri_len - 1i64);
+        string:uri_text = relay uri.clone();
+        subj.pos = pos + uri_len;
+        int64:ln = raw inl_new(pool, NodeKind.Link, "");
+        pool.nodes[ln].url = move(uri);
+        int64:tn = raw inl_new(pool, NodeKind.Text, move(uri_text));
+        drop inl_append(pool, ln, tn);
+        drop inl_append(pool, 0i64, ln);
+        pass NIL;
+    }
+
+    int64:email_len = raw scan_autolink_email(input, pos);
+    if (email_len > 0i64) {
+        string:email = relay string_slice(input, pos, pos + email_len - 1i64);
+        string:mailto = string_concat("mailto:", email);
+        subj.pos = pos + email_len;
+        int64:ln = raw inl_new(pool, NodeKind.Link, "");
+        pool.nodes[ln].url = move(mailto);
+        int64:tn = raw inl_new(pool, NodeKind.Text, move(email));
+        drop inl_append(pool, ln, tn);
+        drop inl_append(pool, 0i64, ln);
+        pass NIL;
+    }
+
+    int64:matchlen = raw scan_html_tag(input, pos);
+    if (matchlen == 0i64 && pos < input.len) {
+        int64:first = raw byte_or_eof(input, pos);
+        if (first == 63i64) {
+            // Processing instruction: <? ... ?> (prefix '?', suffix "?>", total = n + 3).
+            if ((pos + 1i64) >= subj.skip_pi_until) {
+                int64:n = raw scan_html_pi(input, pos + 1i64);
+                if ((pos + n + 3i64) <= input.len
+                    && (raw byte_or_eof(input, pos + 1i64 + n)) == 63i64
+                    && (raw byte_or_eof(input, pos + 2i64 + n)) == 62i64) {
+                    matchlen = n + 3i64;
+                } else {
+                    subj.skip_pi_until = pos + 1i64 + n;
+                }
+            }
+        } else if (first == 33i64) {
+            int64:second = raw byte_or_eof(input, pos + 1i64);
+            if (second == 45i64 && (raw byte_or_eof(input, pos + 2i64)) == 45i64) {
+                // Short comments <!--> and <!---> before scan_html_comment.
+                if ((raw byte_or_eof(input, pos + 3i64)) == 62i64) {
+                    matchlen = 4i64;
+                } else if ((raw byte_or_eof(input, pos + 3i64)) == 45i64
+                           && (raw byte_or_eof(input, pos + 4i64)) == 62i64) {
+                    matchlen = 5i64;
+                } else if (!subj.skip_html_comment) {
+                    int64:n = raw scan_html_comment(input, pos + 1i64);
+                    if (n > 0i64) {
+                        matchlen = n + 1i64;
+                    } else {
+                        subj.skip_html_comment = true;
+                    }
+                }
+            } else if (second == 91i64 && (raw has_prefix_at(input, pos + 2i64, "CDATA["))) {
+                // CDATA section: <![CDATA[ ... ]]> (prefix "![", suffix "]]>", total = n + 5).
+                if ((pos + 2i64) >= subj.skip_cdata_until) {
+                    int64:n = raw scan_html_cdata(input, pos + 2i64);
+                    if (n > 0i64 && (pos + n + 5i64) <= input.len
+                        && (raw byte_or_eof(input, pos + 2i64 + n)) == 93i64
+                        && (raw byte_or_eof(input, pos + 3i64 + n)) == 93i64
+                        && (raw byte_or_eof(input, pos + 4i64 + n)) == 62i64) {
+                        matchlen = n + 5i64;
+                    } else {
+                        subj.skip_cdata_until = pos + 2i64 + n;
+                    }
+                }
+            } else if (raw is_ascii_alpha(second)) {
+                // Declaration: <!LETTER ... > (prefix '!', suffix '>', total = n + 2).
+                if ((pos + 1i64) >= subj.skip_decl_until) {
+                    int64:n = raw scan_html_declaration(input, pos + 1i64);
+                    if (n > 0i64 && (pos + n + 2i64) <= input.len
+                        && (raw byte_or_eof(input, pos + 1i64 + n)) == 62i64) {
+                        matchlen = n + 2i64;
+                    } else {
+                        subj.skip_decl_until = pos + 1i64 + n;
+                    }
+                }
+            }
+        }
+    }
+
+    if (matchlen > 0i64) {
+        string:raw_html = relay string_slice(input, pos - 1i64, pos + matchlen);
+        subj.pos = pos + matchlen;
+        int64:hn = raw inl_new(pool, NodeKind.HtmlInline, move(raw_html));
+        drop inl_append(pool, 0i64, hn);
+        pass NIL;
+    }
+
+    string:lt = "<";
+    int64:ltn = raw inl_new(pool, NodeKind.Text, move(lt));
+    drop inl_append(pool, 0i64, ltn);
+    pass NIL;
+};
+
+// Bracket stack helpers and link/image construction.
+func:push_bracket = NIL(Subject->:subj, int64:inl_text, bool:image) never fails {
+    int64:idx = subj.brackets.count;
+    if (subj.last_bracket != NO_IDX) {
+        subj.brackets[subj.last_bracket].bracket_after = true;
+    }
+    Bracket:b = Bracket{
+        prev: subj.last_bracket,
+        prev_link: subj.last_link_bracket,
+        prev_delim: subj.last_delim,
+        inl_text: inl_text,
+        position: subj.pos,
+        image: image,
+        active: true,
+        bracket_after: false
+    };
+    drop list_push(@subj.brackets, b);
+    subj.last_bracket = idx;
+    if (!image) {
+        subj.last_link_bracket = idx;
+    }
+    pass NIL;
+};
+
+func:pop_bracket = NIL(Subject->:subj) never fails {
+    if (subj.last_bracket != NO_IDX) {
+        int64:top = subj.last_bracket;
+        subj.last_bracket = subj.brackets[top].prev;
+        subj.last_link_bracket = subj.brackets[top].prev_link;
+    }
+    pass NIL;
+};
+
+// Spaces/tabs plus at most one line ending followed by spaces/tabs.
+func:spnl = int64(string:input, int64:at) never fails {
+    int64:p = at;
+    while (p < input.len) unbounded {
+        int64:b = raw byte_or_eof(input, p);
+        if (b != 32i64 && b != 9i64) { break; }
+        p = p + 1i64;
+    }
+    int64:nl = raw byte_or_eof(input, p);
+    if (nl == 10i64 || nl == 13i64) {
+        if (nl == 13i64 && (raw byte_or_eof(input, p + 1i64)) == 10i64) {
+            p = p + 2i64;
+        } else {
+            p = p + 1i64;
+        }
+        while (p < input.len) unbounded {
+            int64:b = raw byte_or_eof(input, p);
+            if (b != 32i64 && b != 9i64) { break; }
+            p = p + 1i64;
+        }
+    }
+    pass p;
+};
+
+// cmark's manual_scan_link_url: <...> or bare destination with balanced parentheses (depth <= 32).
+func:scan_inline_url = UrlScan(string:input, int64:at) never fails {
+    UrlScan:miss = UrlScan{ ok: false, raw_url: Chunk{ off: 0i64, len: 0i64 }, next_pos: at };
+    if (at < input.len && (raw byte_or_eof(input, at)) == 60i64) {
+        int64:k = at + 1i64;
+        while (k < input.len) unbounded {
+            int64:b = raw byte_or_eof(input, k);
+            if (b == 62i64) {
+                pass UrlScan{
+                    ok: true,
+                    raw_url: Chunk{ off: at + 1i64, len: k - (at + 1i64) },
+                    next_pos: k + 1i64
+                };
+            }
+            if (b == 0i64 || b == 10i64 || b == 13i64 || b == 60i64) {
+                pass miss;
+            }
+            if (b == 92i64 && (raw is_ascii_punct(raw byte_or_eof(input, k + 1i64)))) {
+                k = k + 2i64;
+            } else {
+                k = k + 1i64;
+            }
+        }
+        pass miss;
+    }
+
+    int64:k = at;
+    int64:parens = 0i64;
+    while (k < input.len) unbounded {
+        int64:b = raw byte_or_eof(input, k);
+        if (b <= 32i64 || b == 127i64) {
+            break;
+        }
+        if (b == 92i64 && (raw is_ascii_punct(raw byte_or_eof(input, k + 1i64)))) {
+            k = k + 2i64;
+        } else if (b == 40i64) {
+            parens = parens + 1i64;
+            if (parens > MAX_LINK_PAREN_DEPTH) {
+                pass miss;
+            }
+            k = k + 1i64;
+        } else if (b == 41i64) {
+            if (parens == 0i64) {
+                break;
+            }
+            parens = parens - 1i64;
+            k = k + 1i64;
+        } else {
+            k = k + 1i64;
+        }
+    }
+    if (parens != 0i64) {
+        pass miss;
+    }
+    pass UrlScan{
+        ok: true,
+        raw_url: Chunk{ off: at, len: k - at },
+        next_pos: k
+    };
+};
+
+// cmark's cmark_link_label: '[' followed by <= 1000 raw bytes with no unescaped '[' or ']', closed by ']'.
+func:scan_link_label = LabelScan(string:input, int64:at) never fails {
+    LabelScan:miss = LabelScan{ ok: false, raw_label: Chunk{ off: 0i64, len: 0i64 }, next_pos: at };
+    if ((raw byte_or_eof(input, at)) != 91i64) {
+        pass miss;
+    }
+    int64:k = at + 1i64;
+    int64:len = 0i64;
+    while (k < input.len) unbounded {
+        int64:b = raw byte_or_eof(input, k);
+        if (b == 0i64 || b == 91i64) {
+            pass miss;
+        }
+        if (b == 93i64) {
+            pass LabelScan{
+                ok: true,
+                raw_label: Chunk{ off: at + 1i64, len: k - (at + 1i64) },
+                next_pos: k + 1i64
+            };
+        }
+        if (b == 92i64) {
+            k = k + 1i64;
+            len = len + 1i64;
+            if (raw is_ascii_punct(raw byte_or_eof(input, k))) {
+                k = k + 1i64;
+                len = len + 1i64;
+            }
+        } else {
+            k = k + 1i64;
+            len = len + 1i64;
+        }
+        if (len > MAX_LINK_LABEL_LEN) {
+            pass miss;
+        }
+    }
+    pass miss;
+};
+
+func:handle_close_bracket = NIL(Document->:doc, Subject->:subj, InlPool->:pool, string:input) {
+    subj.pos = subj.pos + 1i64;
+    int64:savepos = subj.pos;
+
+    int64:opener_idx = subj.last_bracket;
+    if (opener_idx == NO_IDX) {
+        string:rb = "]";
+        int64:rn = raw inl_new(pool, NodeKind.Text, move(rb));
+        drop inl_append(pool, 0i64, rn);
+        pass NIL;
+    }
+    if (!subj.brackets[opener_idx].active) {
+        drop pop_bracket(subj);
+        string:rb = "]";
+        int64:rn = raw inl_new(pool, NodeKind.Text, move(rb));
+        drop inl_append(pool, 0i64, rn);
+        pass NIL;
+    }
+
+    bool:is_image = subj.brackets[opener_idx].image;
+    int64:opener_pos = subj.brackets[opener_idx].position;
+    int64:opener_inl = subj.brackets[opener_idx].inl_text;
+    int64:opener_prev_delim = subj.brackets[opener_idx].prev_delim;
+    bool:opener_bracket_after = subj.brackets[opener_idx].bracket_after;
+
+    bool:matched = false;
+    string:dest_url = "";
+    string:dest_title = "";
+
+    // 1. Inline link/image: [text](destination "title")
+    if ((raw byte_or_eof(input, subj.pos)) == 40i64) {
+        int64:p = raw spnl(input, subj.pos + 1i64);
+        UrlScan:us = raw scan_inline_url(input, p);
+        if (us.ok) {
+            int64:after_url = us.next_pos;
+            int64:after_ws = raw spnl(input, after_url);
+            Chunk:raw_title = Chunk{ off: 0i64, len: 0i64 };
+            bool:title_ok = true;
+            int64:close_p = after_url;
+            if (after_ws > after_url) {
+                if ((raw byte_or_eof(input, after_ws)) == 41i64) {
+                    close_p = after_ws;
+                } else {
+                    int64:tlen = raw scan_link_title(input, after_ws);
+                    if (tlen > 0i64) {
+                        raw_title = Chunk{ off: after_ws, len: tlen };
+                        close_p = raw spnl(input, after_ws + tlen);
+                    } else {
+                        title_ok = false;
+                    }
+                }
+            }
+            if (title_ok && (raw byte_or_eof(input, close_p)) == 41i64) {
+                subj.pos = close_p + 1i64;
+                dest_url = relay clean_url(input, us.raw_url);
+                dest_title = relay clean_title(input, raw_title);
+                matched = true;
+            }
+        }
+        if (!matched) {
+            subj.pos = savepos;
+        }
+    }
+
+    // 2. Reference link/image: full [text][label], collapsed [text][], or shortcut [text].
+    if (!matched) {
+        LabelScan:ls = raw scan_link_label(input, subj.pos);
+        bool:do_lookup = false;
+        Chunk:ref_label = Chunk{ off: 0i64, len: 0i64 };
+        if (ls.ok) {
+            subj.pos = ls.next_pos;
+            if (ls.raw_label.len > 0i64) {
+                ref_label = ls.raw_label;
+                do_lookup = true;
+            } else if (!opener_bracket_after) {
+                ref_label = Chunk{ off: opener_pos, len: (savepos - 1i64) - opener_pos };
+                do_lookup = true;
+            }
+        } else if (!opener_bracket_after) {
+            ref_label = Chunk{ off: opener_pos, len: (savepos - 1i64) - opener_pos };
+            do_lookup = true;
+        }
+
+        if (do_lookup) {
+            RefHit:hit = relay doc_ref_lookup(doc, input, ref_label);
+            if (hit.found) {
+                pick (move(hit)) {
+                    (RefHit{ url, title }) {
+                        dest_url = move(url);
+                        dest_title = move(title);
+                        matched = true;
+                    }
+                }
+            } else {
+                subj.pos = savepos;
+            }
+        } else {
+            subj.pos = savepos;
+        }
+    }
+
+    if (!matched) {
+        drop pop_bracket(subj);
+        subj.pos = savepos;
+        string:rb = "]";
+        int64:rn = raw inl_new(pool, NodeKind.Text, move(rb));
+        drop inl_append(pool, 0i64, rn);
+        pass NIL;
+    }
+
+    // Build Link or Image node and resolve emphasis within its children.
+    NodeKind:lkind = NodeKind.Link;
+    if (is_image) {
+        lkind = NodeKind.Image;
+    }
+    int64:link_node = raw inl_new(pool, lkind, "");
+    pool.nodes[link_node].url = move(dest_url);
+    pool.nodes[link_node].title = move(dest_title);
+
+    discard(relay process_emphasis(subj, pool, opener_prev_delim));
+
+    int64:tmp = pool.nodes[opener_inl].next;
+    while (tmp != NO_IDX) unbounded {
+        int64:nxt = pool.nodes[tmp].next;
+        drop inl_append(pool, link_node, tmp);
+        tmp = nxt;
+    }
+    drop inl_unlink(pool, opener_inl);
+    drop inl_append(pool, 0i64, link_node);
+
+    drop pop_bracket(subj);
+    if (!is_image) {
+        // Deactivate remaining non-image '[' openers via the prev_link chain (O(N) total across block).
+        int64:b = subj.last_link_bracket;
+        while (b != NO_IDX) unbounded {
+            if (!subj.brackets[b].active) {
+                break;
+            }
+            subj.brackets[b].active = false;
+            b = subj.brackets[b].prev_link;
+        }
+    }
+    pass NIL;
+};
+
+// Parse one Paragraph or Heading block's raw content into a fresh local pool.
+func:parse_block_inlines = InlPool(Document->:doc, string:raw_content, Options:opts) {
+    List<InlNode>:init_nodes = relay list_init::<InlNode>(8i64);
+    InlPool:pool = InlPool{ nodes: move(init_nodes) };
+    discard(raw inl_new(@pool, NodeKind.None, ""));
+
+    int64:lo = 0i64;
+    int64:hi = raw_content.len;
+    while (lo < hi && (raw is_cmark_space(raw byte_or_eof(raw_content, lo)))) decreases hi - lo {
+        lo = lo + 1i64;
+    }
+    while (hi > lo && (raw is_cmark_space(raw byte_or_eof(raw_content, hi - 1i64)))) decreases hi - lo {
+        hi = hi - 1i64;
+    }
+    if (lo >= hi) {
+        pass pool;
+    }
+
+    string:input = "";
+    if (lo == 0i64 && hi == raw_content.len) {
+        input = relay raw_content.clone();
+    } else {
+        input = relay string_slice(raw_content, lo, hi);
+    }
+
+    List<Delim>:delims = relay list_init::<Delim>(0i64);
+    List<Bracket>:brackets = relay list_init::<Bracket>(0i64);
+    List<int64>:backticks = relay list_init::<int64>(0i64);
+    Subject:subj = Subject{
+        pos: 0i64,
+        first_delim: NO_IDX,
+        last_delim: NO_IDX,
+        last_bracket: NO_IDX,
+        last_link_bracket: NO_IDX,
+        delims: move(delims),
+        brackets: move(brackets),
+        backticks: move(backticks),
+        scanned_for_backticks: false,
+        skip_html_comment: false,
+        skip_pi_until: 0i64,
+        skip_decl_until: 0i64,
+        skip_cdata_until: 0i64
+    };
+
+    while (subj.pos < input.len) unbounded {
+        int64:c = raw byte_or_eof(input, subj.pos);
+        if (c == 10i64 || c == 13i64) {
+            drop handle_newline(@subj, @pool, input);
+        } else if (c == 96i64) {
+            discard(relay handle_backticks(@subj, @pool, input));
+        } else if (c == 92i64) {
+            discard(relay handle_backslash(@subj, @pool, input));
+        } else if (c == 42i64 || c == 95i64 || (opts.smart && (c == 39i64 || c == 34i64))) {
+            discard(relay handle_delim(@subj, @pool, input, c, opts.smart));
+        } else if (opts.smart && c == 45i64) {
+            discard(relay handle_hyphen(@subj, @pool, input, opts.smart));
+        } else if (opts.smart && c == 46i64) {
+            discard(relay handle_period(@subj, @pool, input, opts.smart));
+        } else if (c == 38i64) {
+            discard(relay handle_entity(@subj, @pool, input));
+        } else if (c == 60i64) {
+            discard(relay handle_pointy_brace(@subj, @pool, input));
+        } else if (c == 91i64) {
+            subj.pos = subj.pos + 1i64;
+            string:lb = "[";
+            int64:ln = raw inl_new(@pool, NodeKind.Text, move(lb));
+            drop inl_append(@pool, 0i64, ln);
+            drop push_bracket(@subj, ln, false);
+        } else if (c == 93i64) {
+            discard(relay handle_close_bracket(doc, @subj, @pool, input));
+        } else if (c == 33i64) {
+            subj.pos = subj.pos + 1i64;
+            if ((raw byte_or_eof(input, subj.pos)) == 91i64) {
+                subj.pos = subj.pos + 1i64;
+                string:ib = "![";
+                int64:in_idx = raw inl_new(@pool, NodeKind.Text, move(ib));
+                drop inl_append(@pool, 0i64, in_idx);
+                drop push_bracket(@subj, in_idx, true);
+            } else {
+                string:bang = "!";
+                int64:bn = raw inl_new(@pool, NodeKind.Text, move(bang));
+                drop inl_append(@pool, 0i64, bn);
+            }
+        } else {
+            int64:startpos = subj.pos;
+            subj.pos = subj.pos + 1i64;
+            while (subj.pos < input.len
+                   && !(raw is_special_char(raw byte_or_eof(input, subj.pos), opts.smart))) unbounded {
+                subj.pos = subj.pos + 1i64;
+            }
+            int64:stop_pos = subj.pos;
+            int64:stop_b = raw byte_or_eof(input, stop_pos);
+            if (stop_b == 10i64 || stop_b == 13i64) {
+                while (stop_pos > startpos && (raw byte_or_eof(input, stop_pos - 1i64)) == 32i64) unbounded {
+                    stop_pos = stop_pos - 1i64;
+                }
+            }
+            if (stop_pos > startpos) {
+                string:txt = relay string_slice(input, startpos, stop_pos);
+                int64:tn = raw inl_new(@pool, NodeKind.Text, move(txt));
+                drop inl_append(@pool, 0i64, tn);
+            }
+        }
+    }
+
+    discard(relay process_emphasis(@subj, @pool, NO_IDX));
+    pass pool;
+};
+
+// Append direct children of pool.nodes[pool_parent] to doc_parent (which is the current Enter node),
+// pushing them onto `pending` in reverse sibling order so each child's own Enter event populates
+// its own fields and direct children.
+func:attach_pool_children = NIL(Document->:doc, int64:doc_parent,
+                                 InlPool:pool, int64:pool_parent,
+                                 List<PendingEmit>->:pending) {
+    List<PendingEmit>:batch = relay list_init::<PendingEmit>(0i64);
+    int64:ch = pool.nodes[pool_parent].first_child;
+    while (ch != NO_IDX) unbounded {
+        int64:dn = raw node_new(doc, pool.nodes[ch].kind);
+        if (!(raw node_append_child(doc, doc_parent, dn))) {
+            #unreachable();
+        }
+        drop list_push(@batch, PendingEmit{ doc_node: dn, pool_idx: ch });
+        ch = pool.nodes[ch].next;
+    }
+    int64:k = batch.count;
+    while (k > 0i64) decreases k {
+        k = k - 1i64;
+        drop list_push(pending, batch[k]);
+    }
+    pass NIL;
+};
+
+pub func:process_inlines = NIL(Document->:doc, Options:opts) {
+    int64:root = raw doc_root(<-doc);
+    if (root == NO_NODE) {
+        pass NIL;
+    }
+
+    List<InlNode>:init_nodes = relay list_init::<InlNode>(0i64);
+    InlPool:pool = InlPool{ nodes: move(init_nodes) };
+    List<PendingEmit>:pending = relay list_init::<PendingEmit>(0i64);
+
+    Iter:it = raw iter_new(root);
+    while (true) unbounded {
+        Step:step = raw iter_next(<-doc, @it);
+        if (step.event == Event.Done) {
+            break;
+        }
+        if (step.event == Event.Enter) {
+            int64:cur = step.node;
+            if (pending.count > 0i64 && pending[pending.count - 1i64].doc_node == cur) {
+                PendingEmit:pe = raw list_pop(@pending);
+                int64:aidx = pe.pool_idx;
+                NodeKind:akind = pool.nodes[aidx].kind;
+                if (akind == NodeKind.Text || akind == NodeKind.Code || akind == NodeKind.HtmlInline) {
+                    string:lit = relay pool.nodes[aidx].literal.clone();
+                    drop node_set_literal(doc, cur, move(lit));
+                } else if (akind == NodeKind.Link || akind == NodeKind.Image) {
+                    string:u = relay pool.nodes[aidx].url.clone();
+                    string:t = relay pool.nodes[aidx].title.clone();
+                    drop node_set_link(doc, cur, move(u), move(t));
+                }
+                if (pool.nodes[aidx].first_child != NO_IDX) {
+                    discard(relay attach_pool_children(doc, cur, pool, aidx, @pending));
+                }
+            } else {
+                NodeInfo:info = raw node_info(<-doc, cur);
+                if (info.kind == NodeKind.Paragraph || info.kind == NodeKind.Heading) {
+                    string:raw_text = relay node_literal(<-doc, cur);
+                    string:empty_lit = "";
+                    drop node_set_literal(doc, cur, move(empty_lit));
+                    pool = relay parse_block_inlines(doc, raw_text, opts);
+                    discard(relay attach_pool_children(doc, cur, pool, 0i64, @pending));
+                }
+            }
+        }
+    }
+    pass NIL;
+};

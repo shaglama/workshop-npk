@@ -1,3 +1,49 @@
+Queue line done: 2. `next` — **inlines part** (src/inlines/). Brief: `briefs/inlines.md` (posted 2026-11-29). Note the scan seam from `reviews/scan.md`, as for blocks, and the Part 4 caller duty the brief spells out. Nothing else is queued for Carbon until the inlines part is reviewed.
+
+# Part 8 (`inlines` / `cm_inlines`) — Carbon (Google), 2026-12-02
+
+## Implementation summary
+
+`cm_inlines.npk` implements `process_inlines(doc: Document*, opts: Options) -> Result<NIL>` per `INTERFACES.md` Part 8 and `briefs/inlines.md`, porting `cmark` 0.31.2's `src/inlines.c`:
+
+- **Module & contract discipline.** Module `cm_inlines` imports only `cm_buffer` (including the shared `Options` and `Chunk` declarations), `cm_utf8`, `cm_escape`, `cm_scan`, `cm_node`, and `cm_refs` (`RefHit`), preserving the frozen acyclic import graph. It contains no `main`, `failsafe`, or error constants, stores no `Chunk` views across calls, and relays every fallible call unchanged via `relay`.
+- **Strict walk mutation discipline (Part 5 & Part 8).** Each `Paragraph` or `Heading` block's stored content is parsed into an internal `InlPool` arena (where emphasis delimiter resolution and link/image bracket nesting run before touching the `Document`). During the `iter_new` / `iter_next` walk, `process_inlines` edits only the fields of the node whose `Event.Enter` was just yielded (`node_set_literal` clearing the block's raw text to `""`, or populating a newly entered inline child's literal / link URL & title) and appends only direct children to that exact `Event.Enter` node via `node_append_child` (trapping via `#unreachable()` if any append were ever refused; none were). Zero calls are made to `node_unlink`, `node_replace`, `node_insert_before`, `node_insert_after`, or `consolidate_text_nodes` during the walk.
+- **Scanner bounding & Part 4 HTML caller duties.** Each block's trimmed content is materialized as an exact-length `input` string before scanning, so `cm_scan` calls never cross a sub-chunk boundary. `handle_pointy_brace` checks URI autolinks, email autolinks, and `scan_html_tag`, then special-cases the short comments `<!-->` and `<!--->` before calling `scan_html_comment`, and verifies both the closing delimiters (`?>`, `>`, `]]>`) and total bounds (`pos + n + 3 <= input.len`, `pos + n + 2 <= input.len`, `pos + n + 5 <= input.len`) for `scan_html_pi`, `scan_html_declaration`, and `scan_html_cdata`.
+- **Linear-time worst-case guarantees.** Unmatched backtick runs cache per-length last-seen offsets (`scanned_for_backticks` + `backticks`), `process_emphasis` maintains the 24-slot `openers_bottom` table indexed by `(delim_char, orig_len % 3, can_open)`, link deactivation walks a `prev_link` chain skipping image brackets and halting at already-deactivated openers (CVE-2023-22486), and failed HTML comment / PI / declaration / CDATA body scans advance monotonic skip watermarks (`skip_html_comment`, `skip_pi_until`, `skip_decl_until`, `skip_cdata_until`; CVE-2023-22484).
+- **References, escaping, and smart punctuation.** Reference links and images (full, collapsed, and shortcut) look up definitions exclusively through `doc_ref_lookup` (charging the `RefMap` budget transparently). Inline destinations and titles are cleaned through `cm_escape`'s `clean_url` and `clean_title`; entities and numeric character references delegate to `unescape_entities_into`. Under `opts.smart`, curly single/double quotes (including `]`/`)` apostrophe guards, unmatched quote defaults, and quote-emphasis interleaving), en/em-dash hyphen decomposition, and ellipses match `cmark` 0.31.2.
+
+## Writer checks
+
+Run from the repository root:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 commonmark/src/inlines/checks/check.py
+```
+
+Compiler pin `3a45b7c4`, Ubuntu LLVM / LLD `20.1.2`:
+
+- `pin/npkc` SHA-256: `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`
+- `pin/npkrt.o` SHA-256: `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`
+
+| Suite | `-O0` | `-O2` |
+| --- | --- | --- |
+| Spec-worked fixture batch (`checks/cases.py`, 58 multi-block cases) | 58/58 PASS, exit 0, empty stderr | 58/58 PASS, exit 0, empty stderr |
+| Programmatic self-checks (rootless/empty docs, raw `0x00`/`0xFF`, linear-time adversarial stress) | PASS | PASS |
+| `-O0` vs `-O2` stdout comparison | Byte-identical (`a72467ee009dc507b3faa13437ab7cd0097de9c240915fa1da562fa9c339675a`) | Same |
+
+Full commands, tool versions, hashes, and per-case results are recorded in [check.log](checks/check.log).
+
+- **Coverage & mutant verification.** `checks/cases.py` builds documents directly through `cm_node` and `cm_refs` (without `cm_blocks`) and verifies backslash escapes, HTML5/numeric entities (including two-codepoint entities), code spans, `*` and `_` emphasis/strong Rules 1–17 (including original-run-length modulo-3 cases), inline and full/collapsed/shortcut reference links and images, link-in-link prohibition vs link-in-image allowance, reference budget exhaustion, URI/email autolinks, inline raw HTML tags/short comments/comments/PI/declarations/CDATA and all unterminated/cut-short forms (`<?>`, `<?x`, `<?x?`, `<???>`, `<!x`, `<![CDATA[x`, `<![CDATA[x]`, `<![CDATA[x]]`, `<![CDATA[]]]>`, `<!-- unclosed`), hard/soft breaks, block containers, unconsolidated text-node granularity, and `opts.smart` on/off. Six targeted mutants (omitted PI bound check, `closer` or `opener` `rem_len` in place of `orig_len` in modulo-3 check, omitted `]`/`)` smart-quote guard, omitted nested-link deactivation, and omitted `<!-->` short-comment check) were tested in scratch and all six failed as expected.
+- **Auxiliary end-to-end CommonMark 0.31.2 spec check.** In a scratch directory outside the repo, `cm_blocks` + `cm_inlines` + `consolidate_text_nodes` + a minimal HTML renderer were run over all **652 examples** in `commonmark/spec/spec.txt` at both `-O0` and `-O2`: **652/652 matched** at both optimization levels (`src/references/` remained unread throughout).
+
+## Compiler notes
+
+Checked `/home/outside/jobs/lab/context/known-issues.md` before implementation. No possible compiler faults observed: no crashes, no `-O0` vs `-O2` differences, and no run-to-run variation. (This checkout has no `.git` directory, so deliverables are left in `commonmark/src/inlines/` for sync.)
+
+---
+
+Previous session (2026-11-27):
+
 Queue line done: 2. `next` — **part review: scan**.
 
 Queue line blocked: 1. `blocked: brief` — **inlines part** (src/inlines/). Brief: `briefs/inlines.md` (manager to post).

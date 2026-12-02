@@ -1,0 +1,481 @@
+// Written by Carbon (Google).
+// Writer check harness for Part 8 (`cm_inlines`), building Document fixtures
+// directly through `cm_node` and `cm_refs` (no `cm_blocks` dependency).
+mod:check_inlines;
+
+use "../cm_inlines.npk".{process_inlines};
+use "../../buffer/cm_buffer.npk".{
+    Buffer, Chunk, Options,
+    buffer_create, buffer_put, buffer_puts, buffer_putc, buffer_detach, chunk_all
+};
+use "../../node/cm_node.npk".*;
+use "../../references/cm_refs.npk".{RefMap, refmap_new, refmap_add, refmap_set_budget};
+
+fixed uint8[16]:HEX_LOWER = [
+    48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8,
+    56u8, 57u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8
+];
+
+struct:BinReader = {
+    string:data;
+    int64:pos;
+};
+
+func:write_all_out = NIL(string:s) never fails {
+    fixed uint8[]:bs = string_bytes(s);
+    int64:off = 0i64;
+    while (off < bs.len) decreases bs.len - off {
+        fixed uint8[]:rem = bs[off...bs.len];
+        Result<int64>:w = write(1i32 =>! fd, rem.ptr, rem.len);
+        if (w.is_error) { pass NIL; }
+        if (w.value <= 0i64) { pass NIL; }
+        off = off + w.value;
+    }
+    pass NIL;
+};
+
+func:read_u8 = int64(BinReader->:r) never fails {
+    fixed uint8[]:bs = string_bytes(r.data);
+    int64:v = bs[r.pos] => int64;
+    r.pos = r.pos + 1i64;
+    pass v;
+};
+
+func:read_u32_le = int64(BinReader->:r) never fails {
+    int64:b0 = raw read_u8(r);
+    int64:b1 = raw read_u8(r);
+    int64:b2 = raw read_u8(r);
+    int64:b3 = raw read_u8(r);
+    pass b0 | (b1 << 8i64) | (b2 << 16i64) | (b3 << 24i64);
+};
+
+func:read_str = string(BinReader->:r) {
+    int64:n = raw read_u32_le(r);
+    string:s = relay string_slice(r.data, r.pos, r.pos + n);
+    r.pos = r.pos + n;
+    pass s;
+};
+
+func:put_hex = NIL(Buffer->:buf, string:s) {
+    discard(relay buffer_puts(buf, " |"));
+    fixed uint8[]:bs = string_bytes(s);
+    int64:i = 0i64;
+    while (i < bs.len) decreases bs.len - i {
+        int64:b = bs[i] => int64;
+        discard(relay buffer_putc(buf, HEX_LOWER[(b >> 4i64) & 15i64] => int64));
+        discard(relay buffer_putc(buf, HEX_LOWER[b & 15i64] => int64));
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:put_indent = NIL(Buffer->:buf, int64:depth) {
+    int64:i = 0i64;
+    while (i < depth) decreases depth - i {
+        discard(relay buffer_puts(buf, "  "));
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:is_leaf_kind = bool(NodeKind:k) never fails {
+    pass (k == NodeKind.HtmlBlock || k == NodeKind.ThematicBreak || k == NodeKind.CodeBlock
+        || k == NodeKind.Text || k == NodeKind.Softbreak || k == NodeKind.Linebreak
+        || k == NodeKind.Code || k == NodeKind.HtmlInline);
+};
+
+func:dump_doc = string(Document:doc, int64:root) {
+    Buffer:buf = relay buffer_create();
+    Iter:it = raw iter_new(root);
+    int64:depth = 0i64;
+    while (true) unbounded {
+        Step:st = raw iter_next(doc, @it);
+        if (st.event == Event.Done) {
+            break;
+        }
+        NodeInfo:info = raw node_info(doc, st.node);
+        if (st.event == Event.Enter) {
+            if (st.node != root) {
+                discard(relay put_indent(@buf, depth - 1i64));
+                pick (info.kind) {
+                    (NodeKind.Paragraph) {
+                        discard(relay buffer_puts(@buf, "para"));
+                    },
+                    (NodeKind.Heading) {
+                        discard(relay buffer_puts(@buf, "head "));
+                        discard(relay buffer_puts(@buf, int_to_string(info.heading.level)));
+                    },
+                    (NodeKind.BlockQuote) {
+                        discard(relay buffer_puts(@buf, "quote"));
+                    },
+                    (NodeKind.List) {
+                        discard(relay buffer_puts(@buf, "list"));
+                    },
+                    (NodeKind.Item) {
+                        discard(relay buffer_puts(@buf, "item"));
+                    },
+                    (NodeKind.ThematicBreak) {
+                        discard(relay buffer_puts(@buf, "hr"));
+                    },
+                    (NodeKind.CodeBlock) {
+                        discard(relay buffer_puts(@buf, "code_block"));
+                        string:lit = relay node_literal(doc, st.node);
+                        discard(relay put_hex(@buf, lit));
+                    },
+                    (NodeKind.HtmlBlock) {
+                        discard(relay buffer_puts(@buf, "html_block"));
+                        string:lit = relay node_literal(doc, st.node);
+                        discard(relay put_hex(@buf, lit));
+                    },
+                    (NodeKind.Text) {
+                        discard(relay buffer_puts(@buf, "text"));
+                        string:lit = relay node_literal(doc, st.node);
+                        discard(relay put_hex(@buf, lit));
+                    },
+                    (NodeKind.Code) {
+                        discard(relay buffer_puts(@buf, "code"));
+                        string:lit = relay node_literal(doc, st.node);
+                        discard(relay put_hex(@buf, lit));
+                    },
+                    (NodeKind.HtmlInline) {
+                        discard(relay buffer_puts(@buf, "html_inline"));
+                        string:lit = relay node_literal(doc, st.node);
+                        discard(relay put_hex(@buf, lit));
+                    },
+                    (NodeKind.Softbreak) {
+                        discard(relay buffer_puts(@buf, "softbreak"));
+                    },
+                    (NodeKind.Linebreak) {
+                        discard(relay buffer_puts(@buf, "linebreak"));
+                    },
+                    (NodeKind.Emph) {
+                        discard(relay buffer_puts(@buf, "emph"));
+                    },
+                    (NodeKind.Strong) {
+                        discard(relay buffer_puts(@buf, "strong"));
+                    },
+                    (NodeKind.Link) {
+                        discard(relay buffer_puts(@buf, "link"));
+                        string:u = relay node_link_url(doc, st.node);
+                        string:t = relay node_link_title(doc, st.node);
+                        discard(relay put_hex(@buf, u));
+                        discard(relay put_hex(@buf, t));
+                    },
+                    (NodeKind.Image) {
+                        discard(relay buffer_puts(@buf, "image"));
+                        string:u = relay node_link_url(doc, st.node);
+                        string:t = relay node_link_title(doc, st.node);
+                        discard(relay put_hex(@buf, u));
+                        discard(relay put_hex(@buf, t));
+                    },
+                    (*) {
+                        discard(relay buffer_puts(@buf, "other"));
+                    }
+                }
+                discard(relay buffer_putc(@buf, 10i64));
+            }
+            if (!(raw is_leaf_kind(info.kind))) {
+                depth = depth + 1i64;
+            }
+        } else if (st.event == Event.Exit) {
+            depth = depth - 1i64;
+        }
+    }
+    pass (raw buffer_detach(move(buf)));
+};
+
+func:verify_cleared_block_literals = bool(Document:doc, int64:root) {
+    Iter:it = raw iter_new(root);
+    while (true) unbounded {
+        Step:st = raw iter_next(doc, @it);
+        if (st.event == Event.Done) {
+            break;
+        }
+        if (st.event == Event.Enter) {
+            NodeInfo:info = raw node_info(doc, st.node);
+            if (info.kind == NodeKind.Paragraph || info.kind == NodeKind.Heading) {
+                string:lit = relay node_literal(doc, st.node);
+                if (lit.len != 0i64) {
+                    pass false;
+                }
+            }
+        }
+    }
+    pass true;
+};
+
+func:default_opts = Options(bool:smart) never fails {
+    pass Options{
+        sourcepos: false,
+        hardbreaks: false,
+        nobreaks: false,
+        unsafe: false,
+        validate_utf8: false,
+        smart: smart
+    };
+};
+
+// Programmatic edge-case & linear-time adversarial checks.
+func:run_self_checks = int32() {
+    Options:plain = raw default_opts(false);
+
+    // 1. Rootless document is handled cleanly.
+    Document:rootless = relay doc_new();
+    discard(relay process_inlines(@rootless, plain));
+    if ((raw doc_root(rootless)) != NO_NODE) {
+        pass 10i32;
+    }
+
+    // 2. Empty document with root only.
+    Document:empty_doc = relay doc_new();
+    int64:eroot = raw node_new(@empty_doc, NodeKind.DocumentNode);
+    discard(relay process_inlines(@empty_doc, plain));
+    if ((raw node_info(empty_doc, eroot)).first_child != NO_NODE) {
+        pass 11i32;
+    }
+
+    // 3. Raw binary bytes (0x00 and 0xFF) built with buffer_putc survive intact.
+    Document:bin_doc = relay doc_new();
+    int64:broot = raw node_new(@bin_doc, NodeKind.DocumentNode);
+    int64:bp = raw node_new(@bin_doc, NodeKind.Paragraph);
+    if (!(raw node_append_child(@bin_doc, broot, bp))) { pass 12i32; }
+    Buffer:bbuf = relay buffer_create();
+    discard(relay buffer_putc(@bbuf, 65i64));
+    discard(relay buffer_putc(@bbuf, 0i64));
+    discard(relay buffer_putc(@bbuf, 255i64));
+    discard(relay buffer_putc(@bbuf, 90i64));
+    string:bstr = raw buffer_detach(move(bbuf));
+    drop node_set_literal(@bin_doc, bp, move(bstr));
+    discard(relay process_inlines(@bin_doc, plain));
+    int64:bt = (raw node_info(bin_doc, bp)).first_child;
+    if (bt == NO_NODE || (raw node_info(bin_doc, bt)).kind != NodeKind.Text) { pass 13i32; }
+    string:got_bin = relay node_literal(bin_doc, bt);
+    if (got_bin.len != 4i64) { pass 14i32; }
+    fixed uint8[]:gbs = string_bytes(got_bin);
+    if (gbs[0i64] != 65u8 || gbs[1i64] != 0u8 || gbs[2i64] != 255u8 || gbs[3i64] != 90u8) {
+        pass 15i32;
+    }
+
+    // 4. Adversarial linear-time stress battery:
+    //    (a) mismatched backtick runs ` a `` a ``` ...
+    //    (b) 6,000 unclosed '*' and '_' delimiters
+    //    (c) 4,000 repetitions of "![[]()" (CVE-2023-22486)
+    //    (d) 4,000 repetitions of unclosed "<!-- ", "<?x ", "<!Ax ", "<![CDATA[x " (CVE-2023-22484)
+    Document:adv_doc = relay doc_new();
+    int64:aroot = raw node_new(@adv_doc, NodeKind.DocumentNode);
+
+    // 4a: backticks
+    Buffer:tbuf = relay buffer_create();
+    int64:i = 1i64;
+    while (i <= 200i64) decreases 201i64 - i {
+        int64:t = 0i64;
+        while (t < i) decreases i - t {
+            discard(relay buffer_putc(@tbuf, 96i64));
+            t = t + 1i64;
+        }
+        discard(relay buffer_putc(@tbuf, 120i64));
+        i = i + 1i64;
+    }
+    int64:p_ticks = raw node_new(@adv_doc, NodeKind.Paragraph);
+    if (!(raw node_append_child(@adv_doc, aroot, p_ticks))) { pass 16i32; }
+    string:s_ticks = raw buffer_detach(move(tbuf));
+    int64:expected_ticks_len = s_ticks.len;
+    drop node_set_literal(@adv_doc, p_ticks, move(s_ticks));
+
+    // 4b: unclosed emphasis delimiters
+    Buffer:ebuf = relay buffer_create();
+    i = 0i64;
+    while (i < 3000i64) decreases 3000i64 - i {
+        discard(relay buffer_puts(@ebuf, "*a _b "));
+        i = i + 1i64;
+    }
+    discard(relay buffer_putc(@ebuf, 122i64));
+    int64:p_emph = raw node_new(@adv_doc, NodeKind.Paragraph);
+    if (!(raw node_append_child(@adv_doc, aroot, p_emph))) { pass 17i32; }
+    string:s_emph = raw buffer_detach(move(ebuf));
+    int64:expected_emph_len = s_emph.len;
+    drop node_set_literal(@adv_doc, p_emph, move(s_emph));
+
+    // 4c: CVE-2023-22486 nested image/link brackets "![[]()"
+    Buffer:lbuf = relay buffer_create();
+    i = 0i64;
+    while (i < 4000i64) decreases 4000i64 - i {
+        discard(relay buffer_puts(@lbuf, "![[]("));
+        i = i + 1i64;
+    }
+    discard(relay buffer_puts(@lbuf, "[x](/u)"));
+    int64:p_links = raw node_new(@adv_doc, NodeKind.Paragraph);
+    if (!(raw node_append_child(@adv_doc, aroot, p_links))) { pass 18i32; }
+    string:s_links = raw buffer_detach(move(lbuf));
+    drop node_set_literal(@adv_doc, p_links, move(s_links));
+
+    // 4d: unclosed HTML comment / PI / declaration / CDATA
+    Buffer:hbuf = relay buffer_create();
+    i = 0i64;
+    while (i < 2000i64) decreases 2000i64 - i {
+        discard(relay buffer_puts(@hbuf, "<!-- <?x <!Ax <![CDATA[x "));
+        i = i + 1i64;
+    }
+    discard(relay buffer_putc(@hbuf, 122i64));
+    int64:p_html = raw node_new(@adv_doc, NodeKind.Paragraph);
+    if (!(raw node_append_child(@adv_doc, aroot, p_html))) { pass 19i32; }
+    string:s_html = raw buffer_detach(move(hbuf));
+    int64:expected_html_len = s_html.len;
+    drop node_set_literal(@adv_doc, p_html, move(s_html));
+
+    int64:t0 = mono_now();
+    discard(relay process_inlines(@adv_doc, raw default_opts(true)));
+    drop consolidate_text_nodes(@adv_doc, aroot);
+    int64:elapsed_ns = mono_now() - t0;
+    if (elapsed_ns > 5000000000i64) {
+        pass 20i32;
+    }
+
+    // Verify all unmatched constructs consolidated back to single Text children of exact length.
+    int64:c_ticks = (raw node_info(adv_doc, p_ticks)).first_child;
+    if ((raw node_info(adv_doc, c_ticks)).next != NO_NODE
+        || (relay node_literal(adv_doc, c_ticks)).len != expected_ticks_len) {
+        pass 21i32;
+    }
+    int64:c_emph = (raw node_info(adv_doc, p_emph)).first_child;
+    if ((raw node_info(adv_doc, c_emph)).next != NO_NODE
+        || (relay node_literal(adv_doc, c_emph)).len != expected_emph_len) {
+        pass 22i32;
+    }
+    int64:c_html = (raw node_info(adv_doc, p_html)).first_child;
+    // Under smart=true, each of the 2,000 unclosed "<!--" falls back to text,
+    // converting its 2-byte "--" into a 3-byte en-dash (+2,000 bytes total).
+    if ((raw node_info(adv_doc, c_html)).next != NO_NODE
+        || (relay node_literal(adv_doc, c_html)).len != (expected_html_len + 2000i64)) {
+        pass 23i32;
+    }
+    // In 4c, the trailing [x](/u) must have become a Link child at the end of p_links.
+    int64:c_last = (raw node_info(adv_doc, p_links)).last_child;
+    if ((raw node_info(adv_doc, c_last)).kind != NodeKind.Link
+        || !string_equals(relay node_link_url(adv_doc, c_last), "/u")) {
+        pass 24i32;
+    }
+
+    pass 0i32;
+};
+
+func:run_batch = int32() {
+    string:stdin_bytes = relay read_stdin();
+    BinReader:rd = BinReader{ data: move(stdin_bytes), pos: 0i64 };
+    int64:num_cases = raw read_u32_le(@rd);
+
+    Buffer:all_out = relay buffer_create();
+    int64:ci = 0i64;
+    while (ci < num_cases) decreases num_cases - ci {
+        string:name = relay read_str(@rd);
+        bool:smart = (raw read_u8(@rd)) != 0i64;
+        bool:consolidate = (raw read_u8(@rd)) != 0i64;
+        bool:has_budget = (raw read_u8(@rd)) != 0i64;
+        int64:budget = raw read_u32_le(@rd);
+        int64:num_refs = raw read_u32_le(@rd);
+
+        Document:doc = relay doc_new();
+        int64:root = raw node_new(@doc, NodeKind.DocumentNode);
+
+        RefMap:refs = relay refmap_new();
+        int64:ri = 0i64;
+        while (ri < num_refs) decreases num_refs - ri {
+            string:lab = relay read_str(@rd);
+            string:rurl = relay read_str(@rd);
+            string:rtit = relay read_str(@rd);
+            discard(relay refmap_add(@refs, lab, raw chunk_all(lab),
+                                     rurl, raw chunk_all(rurl),
+                                     rtit, raw chunk_all(rtit)));
+            ri = ri + 1i64;
+        }
+        if (has_budget) {
+            drop refmap_set_budget(@refs, budget);
+        }
+        drop doc_set_refs(@doc, move(refs));
+
+        int64:num_blocks = raw read_u32_le(@rd);
+        int64:bi = 0i64;
+        while (bi < num_blocks) decreases num_blocks - bi {
+            int64:bkind = raw read_u8(@rd);
+            string:blit = relay read_str(@rd);
+            if (bkind == 0i64) {
+                int64:p = raw node_new(@doc, NodeKind.Paragraph);
+                if (!(raw node_append_child(@doc, root, p))) { pass 30i32; }
+                drop node_set_literal(@doc, p, move(blit));
+            } else if (bkind == 1i64 || bkind == 2i64) {
+                int64:h = raw node_new(@doc, NodeKind.Heading);
+                drop node_set_heading(@doc, h, HeadingData{ level: bkind, setext: false });
+                if (!(raw node_append_child(@doc, root, h))) { pass 31i32; }
+                drop node_set_literal(@doc, h, move(blit));
+            } else if (bkind == 3i64) {
+                int64:q = raw node_new(@doc, NodeKind.BlockQuote);
+                int64:p = raw node_new(@doc, NodeKind.Paragraph);
+                if (!(raw node_append_child(@doc, root, q))) { pass 32i32; }
+                if (!(raw node_append_child(@doc, q, p))) { pass 32i32; }
+                drop node_set_literal(@doc, p, move(blit));
+            } else if (bkind == 4i64) {
+                int64:ls = raw node_new(@doc, NodeKind.List);
+                int64:it_node = raw node_new(@doc, NodeKind.Item);
+                int64:p = raw node_new(@doc, NodeKind.Paragraph);
+                if (!(raw node_append_child(@doc, root, ls))) { pass 33i32; }
+                if (!(raw node_append_child(@doc, ls, it_node))) { pass 33i32; }
+                if (!(raw node_append_child(@doc, it_node, p))) { pass 33i32; }
+                drop node_set_literal(@doc, p, move(blit));
+            } else if (bkind == 5i64) {
+                int64:cb = raw node_new(@doc, NodeKind.CodeBlock);
+                if (!(raw node_append_child(@doc, root, cb))) { pass 34i32; }
+                drop node_set_literal(@doc, cb, move(blit));
+            } else if (bkind == 6i64) {
+                int64:hb = raw node_new(@doc, NodeKind.HtmlBlock);
+                if (!(raw node_append_child(@doc, root, hb))) { pass 35i32; }
+                drop node_set_literal(@doc, hb, move(blit));
+            }
+            bi = bi + 1i64;
+        }
+
+        discard(relay process_inlines(@doc, raw default_opts(smart)));
+        if (!(relay verify_cleared_block_literals(doc, root))) {
+            pass 40i32;
+        }
+        if (consolidate) {
+            drop consolidate_text_nodes(@doc, root);
+        }
+
+        string:dumped = relay dump_doc(doc, root);
+        discard(relay buffer_puts(@all_out, "CASE "));
+        discard(relay buffer_puts(@all_out, name));
+        discard(relay buffer_putc(@all_out, 10i64));
+        discard(relay buffer_puts(@all_out, dumped));
+        discard(relay buffer_puts(@all_out, "END\n"));
+
+        ci = ci + 1i64;
+    }
+
+    int32:sc = relay run_self_checks();
+    if (sc != 0i32) {
+        pass sc;
+    }
+    discard(relay buffer_puts(@all_out, "SELF_CHECKS PASS\n"));
+    string:final_out = raw buffer_detach(move(all_out));
+    drop write_all_out(final_out);
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    Result<int32>:r = run_batch();
+    if (r.is_error) {
+        exit 97i32;
+    }
+    if (r.value != 0i32) {
+        exit r.value;
+    }
+    pass 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, DecreasesViolated, LimitViolated,
+         Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault) { exit 90i32; },
+        (*) { exit 99i32; }
+    }
+};
