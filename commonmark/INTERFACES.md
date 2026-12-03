@@ -38,7 +38,7 @@ Chunk = { off: int64, len: int64 }
 
 A `Chunk` is a byte range inside a `string` **base**. It is meaningless on its own: every function that takes a `Chunk` also takes its base as a lent `string` parameter, named `base` in this contract. A `Chunk` never outlives the call it is passed to, and no part stores one. Functions that need text beyond the call copy it into an owned `string` (see `chunk_to_string` in the `buffer` part). This convention is the port's answer to cmark's pointer views, and it is deliberate: it keeps every borrow inside one call, where the language checks it.
 
-**Options.** One struct of plain data, passed by value:
+**Options.** One struct of plain data, passed by value. **It is owned by `cm_buffer`** (Part 1), as `Chunk` is: the declaration lives once, in `cm_buffer`, and Parts 7, 8, 9 and 10 use that one type through their existing `cm_buffer` imports — no import-graph edge changes. Struct types are nominal per module at the pin, so no part may declare its own copy: two identical declarations are different types (`NITPICK-TYPE-007` on cross-module use, `NITPICK-RESOLVE-008` on wildcard collision). Manager ruling 2026-12-01, raised by Neon's html part and manager-verified with probes at the pin; it supersedes the interim `cm_options` module the blocks part shipped with.
 
 ```
 Options = {
@@ -374,7 +374,7 @@ render_html(doc: Document, root: NodeRef, opts: Options) -> Result<string>
     // the whole document as HTML, owned by the caller
 ```
 
-`render_html` walks with part 5's iterator and follows cmark's `html.c`, including: raw HTML is escaped unless `opts.unsafe`; dangerous URLs (`javascript:`, `vbscript:`, `file:`, and `data:` except image media types — `cm_scan`'s `scan_dangerous_url`) are replaced by the empty string unless `opts.unsafe`; `sourcepos` adds `data-sourcepos="l:c-l:c"` to block elements.
+`render_html` walks with part 5's iterator and follows cmark's `html.c`, including: raw HTML renders as the literal placeholder `<!-- raw HTML omitted -->` unless `opts.unsafe` (cmark 0.31.2 `html.c`, for both block and inline raw HTML; inside an image's alt text, raw inline HTML is escaped instead, as in `html.c`) — an earlier wording of this part said raw HTML is escaped, corrected 2026-12-01 to match the oracle, as with `clean_url`/`clean_title` before it; dangerous URLs (`javascript:`, `vbscript:`, `file:`, and `data:` except image media types — `cm_scan`'s `scan_dangerous_url`) are replaced by the empty string unless `opts.unsafe`; `sourcepos` adds `data-sourcepos="l:c-l:c"` to block elements.
 
 ## Part 10 — `driver` (module `cm_main`)
 
