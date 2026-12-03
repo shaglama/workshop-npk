@@ -488,7 +488,9 @@ func:handle_delim = NIL(Subject->:subj, InlPool->:pool, string:input, int64:c, b
         can_open = left_flanking && (!right_flanking || before_is_punct);
         can_close = right_flanking && (!left_flanking || after_is_punct);
     } else if (c == 39i64 || c == 34i64) {
-        can_open = left_flanking && !right_flanking && before_char != 93i64 && before_char != 41i64;
+        can_open = left_flanking
+            && (!right_flanking || before_char == 40i64 || before_char == 91i64)
+            && before_char != 93i64 && before_char != 41i64;
         can_close = right_flanking;
     } else {
         can_open = left_flanking;

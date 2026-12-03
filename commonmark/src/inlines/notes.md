@@ -1,3 +1,43 @@
+Queue line done: 5. `ready` — **fix round: `--smart` quote straight after an opening bracket, followed at once by another quote, closes when it should open** (src/inlines/, smart punctuation, the can-open test after `(`/`[`). Acceptance review finding 3, word for word: `(""`: cmark gives `(“”`; the port gives `(””`. `[""]`: cmark gives `[“”]`; the port gives `[””]`. `('')`: cmark gives `(‘’)`; the port gives `(’’)`. Single quotes in these spots are otherwise right (`("x`, `(" x`, `(""b`, `""` and `a ""` all match). Add the three cases to the inlines writer checks (run with `--smart`); checks pass at -O0 and -O2. **model: Carbon** — the smart-punctuation state machine is his.
+
+# Part 8 (`inlines` / `cm_inlines`) smart-quote opening-after-bracket fix — Carbon (Google), 2026-12-03
+
+## What changed
+
+- **`cm_inlines.npk` (`handle_delim`).** Updated the `'` / `"` `can_open` condition from `left_flanking && !right_flanking && before_char != 93i64 && before_char != 41i64` to `left_flanking && (!right_flanking || before_char == 40i64 || before_char == 91i64) && before_char != 93i64 && before_char != 41i64`, matching `cmark` 0.31.2's `scan_delims` in `src/inlines.c` (`(!right_flanking || before_char == '(' || before_char == '[')`). When a quote immediately follows `(` or `[` and is followed by another punctuation character (such as a second quote or emphasis marker), it is both left- and right-flanking and now retains `can_open = true` alongside `can_close = true` so a subsequent closing quote matches it as an opener (while an unmatched quote in `(""b` still resolves to `”` via `can_close`).
+- **`checks/cases.py` (+4 cases, 70 total, all with `smart=True`).** Added the three acceptance-review cases (`smart-open-paren-empty-double-quotes` on `(""`, `smart-open-bracket-empty-double-quotes` on `[""]`, `smart-open-paren-empty-single-quotes` on `('')`) plus `smart-bracket-quote-boundaries` covering `("x`, `(" x`, `(""b`, `""`, `a ""`, `['']`, `("")`, `("*a*")`, `[""](/u)`, and non-`(`/`[` punctuation `)"", ]"", {""`.
+
+## Verification
+
+Run from the repository root:
+
+```sh
+python3 -B commonmark/src/inlines/checks/check.py
+```
+
+Compiler pin `3a45b7c4`, Ubuntu LLVM / LLD `20.1.2`:
+
+- `pin/npkc` SHA-256: `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`
+- `pin/npkrt.o` SHA-256: `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`
+
+| Suite | `-O0` | `-O2` |
+| --- | --- | --- |
+| Spec-worked fixture batch (`checks/cases.py`, 70 cases) | 70/70 PASS, exit 0, empty stderr | 70/70 PASS, exit 0, empty stderr |
+| Programmatic self-checks (rootless/empty docs, raw `0x00`/`0xFF`, linear-time adversarial stress) | PASS | PASS |
+| `-O0` vs `-O2` stdout comparison | Byte-identical (`05c8968f503951e54e75dea84b27dd8ccf4b02e64b0359652f6fc5dbdb487691`) | Same |
+
+Full commands, tool versions, hashes, and per-case results are recorded in [check.log](checks/check.log).
+
+- **Mutant & end-to-end checks (in scratch outside the repo).** Four targeted mutants (`no_open_brackets`, restoring `!right_flanking`; `paren_only`, omitting `before_char == 91i64`; `bracket_only`, omitting `before_char == 40i64`; and `any_punct`, allowing any `before_is_punct` to open) were compiled and run at `-O0` and `-O2`, and all four failed as expected at both optimization levels (4, 2, 3, and 1 failing cases respectively). Building `src/driver/cm_main.npk` in scratch at `-O0` and `-O2` verified exact `--smart` HTML output on `(""` (`<p>(“”</p>\n`), `[""]` (`<p>[“”]</p>\n`), `('')` (`<p>(‘’)</p>\n`), `("x` (`<p>(“x</p>\n`), `(" x` (`<p>(” x</p>\n`), `(""b` (`<p>(”“b</p>\n`), `""` (`<p>“”</p>\n`), `a ""` (`<p>a “”</p>\n`), `['']` (`<p>[‘’]</p>\n`), `("")` (`<p>(“”)</p>\n`), `("*a*")` (`<p>(“<em>a</em>”)</p>\n`), `[""](/u)` (`<p><a href="/u">“”</a></p>\n`), and `)"", ]"", {""` (`<p>)””, ]””, {””</p>\n`), plus `652/652` CommonMark 0.31.2 spec examples under `--unsafe` (`580/652` default) at both `-O0` and `-O2`.
+
+## Compiler notes
+
+No possible compiler faults observed: no crashes, no `-O0` vs `-O2` differences, and no run-to-run variation.
+
+---
+
+Previous session (2026-12-03, earlier):
+
 Queue line done: 4. `ready` — **fix round: a trailing tab before a line ending is kept** (src/inlines/, line-end handling). Acceptance review finding 2: cmark strips trailing spaces *and tabs* before a soft or hard break; the port stops at the tab. Word for word: `a\t\nb`: cmark gives `<p>a\nb</p>`; the port gives `<p>a\t\nb</p>`. `a \t\nb`: the port gives `<p>a \t\nb</p>`. `a\t  \nb`: cmark gives `<p>a<br />\nb</p>`; the port gives `<p>a\t<br />\nb</p>`. With `--nobreaks`, a tab survives before the space. Add the cases to the inlines writer checks; checks pass at -O0 and -O2. **model: Carbon** — line-end handling lives in his inlines code.
 
 # Part 8 (`inlines` / `cm_inlines`) trailing-tab line-end fix — Carbon (Google), 2026-12-03

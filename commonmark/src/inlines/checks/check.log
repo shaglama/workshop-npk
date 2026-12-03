@@ -4,7 +4,7 @@ Writer: Carbon (Google)
 Compiler commit: 3a45b7c4
 pin/npkc sha256: 23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0
 pin/npkrt.o sha256: c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e
-encoded fixture batch (66 cases, 8025 bytes) sha256: ea8589fcb18cc36f2697909f3805261d5d0efcf6b1009f5a456439966c78b0eb
+encoded fixture batch (70 cases, 8370 bytes) sha256: a8c1242a2f3fadfa18c3395bd1f769595e22260e935b0a0ce7f016fee1b0f32f
 
 $ opt-20 --version
 Ubuntu LLVM version 20.1.2
@@ -69,13 +69,13 @@ $ ld.lld-20 --version
 Ubuntu LLD 20.1.2 (compatible with GNU linkers)
 
 Compile Nitpick source to LLVM IR:
-$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines.ll
+$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-peespw35/check_inlines.ll
 
 Build and run (-O0):
-$ opt-20 -O0 -S commonmark/src/inlines/checks/build-nwvsbkns/check_inlines.ll -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O0.ll
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O0.o
-$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O0 commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O0.o pin/npkrt.o
-$ commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O0 < batch(66 cases)
+$ opt-20 -O0 -S commonmark/src/inlines/checks/build-peespw35/check_inlines.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.ll
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O0 commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-peespw35/check_inlines-O0 < batch(70 cases)
 PASS -O0 esc-all-ascii-punct
 PASS -O0 esc-non-punct
 PASS -O0 esc-double-backslash-emph
@@ -139,17 +139,21 @@ PASS -O0 unconsolidated-text-nodes-preserved
 PASS -O0 smart-on-quotes-and-dialogue
 PASS -O0 smart-on-apostrophes-and-primes
 PASS -O0 smart-on-quotes-with-emphasis
+PASS -O0 smart-open-paren-empty-double-quotes
+PASS -O0 smart-open-bracket-empty-double-quotes
+PASS -O0 smart-open-paren-empty-single-quotes
+PASS -O0 smart-bracket-quote-boundaries
 PASS -O0 smart-on-dashes-and-ellipses
 PASS -O0 smart-on-escaped-punctuation
 PASS -O0 smart-off-ascii-preserved
 PASS -O0 programmatic self-checks (rootless, empty, binary bytes, linear-time stress)
--O0 summary: 66/66 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
+-O0 summary: 70/70 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
 
 Build and run (-O2):
-$ opt-20 -O2 -S commonmark/src/inlines/checks/build-nwvsbkns/check_inlines.ll -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O2.ll
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O2.o
-$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O2 commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O2.o pin/npkrt.o
-$ commonmark/src/inlines/checks/build-nwvsbkns/check_inlines-O2 < batch(66 cases)
+$ opt-20 -O2 -S commonmark/src/inlines/checks/build-peespw35/check_inlines.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.ll
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O2 commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-peespw35/check_inlines-O2 < batch(70 cases)
 PASS -O2 esc-all-ascii-punct
 PASS -O2 esc-non-punct
 PASS -O2 esc-double-backslash-emph
@@ -213,12 +217,16 @@ PASS -O2 unconsolidated-text-nodes-preserved
 PASS -O2 smart-on-quotes-and-dialogue
 PASS -O2 smart-on-apostrophes-and-primes
 PASS -O2 smart-on-quotes-with-emphasis
+PASS -O2 smart-open-paren-empty-double-quotes
+PASS -O2 smart-open-bracket-empty-double-quotes
+PASS -O2 smart-open-paren-empty-single-quotes
+PASS -O2 smart-bracket-quote-boundaries
 PASS -O2 smart-on-dashes-and-ellipses
 PASS -O2 smart-on-escaped-punctuation
 PASS -O2 smart-off-ascii-preserved
 PASS -O2 programmatic self-checks (rootless, empty, binary bytes, linear-time stress)
--O2 summary: 66/66 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
+-O2 summary: 70/70 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
 
--O0 vs -O2 byte-identical stdout verified (sha256: ee7c077be52e1dfeb8c678337b71ffe088e1d29534d4579e513810f9cfb959da)
+-O0 vs -O2 byte-identical stdout verified (sha256: 05c8968f503951e54e75dea84b27dd8ccf4b02e64b0359652f6fc5dbdb487691)
 
 Overall writer checks: PASS

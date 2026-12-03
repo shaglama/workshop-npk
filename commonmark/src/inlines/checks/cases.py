@@ -1235,6 +1235,79 @@ para
 )
 
 add_case(
+    "smart-open-paren-empty-double-quotes",
+    '(""',
+    r"""
+para
+  text |'(“”'
+""",
+    smart=True,
+)
+
+add_case(
+    "smart-open-bracket-empty-double-quotes",
+    '[""]',
+    r"""
+para
+  text |'[“”]'
+""",
+    smart=True,
+)
+
+add_case(
+    "smart-open-paren-empty-single-quotes",
+    "('')",
+    r"""
+para
+  text |'(‘’)'
+""",
+    smart=True,
+)
+
+add_case(
+    "smart-bracket-quote-boundaries",
+    [
+        (0, '("x'),
+        (0, '(" x'),
+        (0, '(""b'),
+        (0, '""'),
+        (0, 'a ""'),
+        (0, "['']"),
+        (0, '("")'),
+        (0, '("*a*")'),
+        (0, '[""](/u)'),
+        (0, ')"", ]"", {""'),
+    ],
+    r"""
+para
+  text |'(“x'
+para
+  text |'(” x'
+para
+  text |'(”“b'
+para
+  text |'“”'
+para
+  text |'a “”'
+para
+  text |'[‘’]'
+para
+  text |'(“”)'
+para
+  text |'(“'
+  emph
+    text |'a'
+  text |'”)'
+para
+  link |'/u' |''
+    text |'“”'
+para
+  text |')””, ]””, {””'
+""",
+    smart=True,
+)
+
+add_case(
     "smart-on-dashes-and-ellipses",
     "- | -- | --- | ---- | ----- | ------ | ------- | -------- | .. | ... | .... | ..... | ......",
     r"""
