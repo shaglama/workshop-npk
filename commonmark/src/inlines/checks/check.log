@@ -69,13 +69,13 @@ $ ld.lld-20 --version
 Ubuntu LLD 20.1.2 (compatible with GNU linkers)
 
 Compile Nitpick source to LLVM IR:
-$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines.ll
+$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines.ll
 
 Build and run (-O0):
-$ opt-20 -O0 -S commonmark/src/inlines/checks/build-_3mui7j4/check_inlines.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.ll
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.o
-$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0 commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.o pin/npkrt.o
-$ commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0 < batch(62 cases)
+$ opt-20 -O0 -S commonmark/src/inlines/checks/build-93zrbfr8/check_inlines.ll -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O0.ll
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O0.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O0 commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O0.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O0 < batch(62 cases)
 PASS -O0 esc-all-ascii-punct
 PASS -O0 esc-non-punct
 PASS -O0 esc-double-backslash-emph
@@ -142,10 +142,10 @@ PASS -O0 programmatic self-checks (rootless, empty, binary bytes, linear-time st
 -O0 summary: 62/62 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
 
 Build and run (-O2):
-$ opt-20 -O2 -S commonmark/src/inlines/checks/build-_3mui7j4/check_inlines.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.ll
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.o
-$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2 commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.o pin/npkrt.o
-$ commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2 < batch(62 cases)
+$ opt-20 -O2 -S commonmark/src/inlines/checks/build-93zrbfr8/check_inlines.ll -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O2.ll
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O2.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O2 commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O2.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-93zrbfr8/check_inlines-O2 < batch(62 cases)
 PASS -O2 esc-all-ascii-punct
 PASS -O2 esc-non-punct
 PASS -O2 esc-double-backslash-emph
