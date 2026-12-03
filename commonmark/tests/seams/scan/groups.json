@@ -11,7 +11,7 @@
  "20": "autolink uri (scanned after the '<'): scheme, no space/control/</>, then '>'; length includes '>'",
  "21": "autolink email (scanned after the '<'): local part, @, hostname labels, '>'",
  "22": "html tag, open and close tags (scanned after the '<')",
- "23": "html comment, processing instruction, declaration, cdata (scanned after the '<')",
+ "23": "html comment, PI, declaration, CDATA: amended call offsets, body-prefix returns, and the caller's bound rule",
  "24": "link title: quoted by \" ' or ( ), escapes, ambiguous closers; length includes the delimiters",
  "25": "dangerous url: javascript: vbscript: file: data: (not data:image/png|gif|jpeg|webp); length of the scheme and colon",
  "26": "every scanner: no match on an empty base and at the very end of a base"

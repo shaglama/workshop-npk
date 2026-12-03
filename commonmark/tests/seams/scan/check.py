@@ -72,16 +72,17 @@ def main():
     ok = True
     for level in ("-O0", "-O2"):
         print(f"\n{level}")
-        failed, broken = set(), False
+        failed, broken = set(), set()
         with TemporaryDirectory(prefix=".build-", dir=ROOT / SEAM) as temp:
             for groups in batches:
                 got = build_and_test(Path(temp).relative_to(ROOT), level, groups)
                 if got is None:
-                    broken = True
+                    broken |= set(groups)
                 else:
                     failed |= got
         for g in ordered:
-            print(f"{'FAIL' if g in failed else 'PASS'} [{g}] {CASES[g]}")
+            state = "BROKEN" if g in broken else "FAIL" if g in failed else "PASS"
+            print(f"{state} [{g}] {CASES[g]}")
         if failed or broken:
             ok = False
     return 0 if ok else 1

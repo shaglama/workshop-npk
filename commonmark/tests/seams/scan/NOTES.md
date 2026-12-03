@@ -1,4 +1,16 @@
-Queue line done: 1. `next` — **seam tests: scan** (tests/seams/scan/), from INTERFACES.md Part 4 alone.
+Queue line done: 1. `next` — **scan seam group 23 rewrite + runner fix** (tests/seams/scan/): rewrite group 23 to the amended Part 4 reading for the comment/PI/declaration/CDATA scanners (manager's ruling in `reviews/seams-scan.md`: the port's body-prefix behaviour stands; the contract text will state it), and make `check.py` print FAIL/BROKEN for groups in a batch that fails to build instead of PASS. The rewrite includes the PR #5 review's three bound-check cases.
+
+## Round 2 (2026-12-03): group 23 rewrite and runner fix
+
+- **Result: 16 of 16 groups pass at -O0 and -O2** (944 cases; the log is [check.log](check.log), compiler 3a45b7c4, npkc sha256 `23022ef1…`). No failing case, no compiler fault.
+- **Group 23 rewritten from the amended INTERFACES.md Part 4** (still without reading the part's source). Call offsets: comment at the first `-` (return through `-->`, or 0); PI just after `<?`; declaration just after `<!`; CDATA at the `C` (return includes `CDATA[`); the last three return a body prefix, terminator neither counted nor required, and PI's 0 is an empty body. Short forms `<!-->` / `<!--->` are the caller's, so not asserted. Each direct case still runs at offset 0 and offset 3 behind a prefix.
+- **The caller rule is tested too**: four generated harness functions (`caller_comment/pi/decl/cdata` in the generated program) apply the contract's caller duty (add 5/2/3, reject when pos+total exceeds the input) and the cases assert the bytes consumed from the `<`. The PR #5 review's three cases are in: `<![CDATA[x]]`, `<!x` and `<?x?` each give no match; also `<![CDATA[x`, `<!DOCTYPE html`, `<?x`, `<?`, `<?>`, `<!A b`, and the accepting counterparts (`<??>` = 4, `<?x?>` = 5, `<!DOCTYPE html>` = 15, `<![CDATA[]]>` = 12, with and without trailing text).
+- **Runner fix**: `check.py` now prints `BROKEN` for every group in a batch that fails to build, link, or crashes (it printed PASS before); the exit code is nonzero as before.
+- Groups 15–26 other than 23 are unchanged. Group 26 now also runs the four caller wrappers on empty and end-of-base inputs.
+- Not asserted (contract silent): declarations without a space (`<!DOCTYPE>`) or in lower case, the short comment forms.
+- Compiler notes: none. Open questions: none.
+
+Original round-1 notes follow (group 23 text there describes the pre-amendment reading, now superseded).
 
 Written by Sonnet (Claude Sonnet 5.5, Anthropic) from INTERFACES.md Part 4, the scanners.re patterns the contract points to, and the CommonMark 0.31.2 spec (its tag list, `spec/spec.txt`). The part's source was not read before the tests were written (afterwards I read `src/scan/notes.md` once, only to understand the failure below).
 

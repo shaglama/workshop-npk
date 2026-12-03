@@ -6,6 +6,34 @@ mod:scan_seam;
 use "../../../src/buffer/cm_buffer.npk".*;
 use "../../../src/scan/cm_scan.npk".*;
 
+// the caller rule of INTERFACES.md Part 4 (as cm_inlines applies it): bytes from the '<' at `at`, or 0
+func:caller_comment = int64(string:s, int64:at) never fails {
+    if (at + 3i64 > s.len) { pass 0i64; }
+    int64:r = raw scan_html_comment(s, at + 2i64);
+    if (r == 0i64) { pass 0i64; }
+    pass r + 2i64;
+};
+func:caller_pi = int64(string:s, int64:at) never fails {
+    if (at + 3i64 > s.len) { pass 0i64; }
+    int64:r = raw scan_html_pi(s, at + 2i64);
+    if (at + 1i64 + r + 3i64 > s.len) { pass 0i64; }
+    pass r + 4i64;
+};
+func:caller_decl = int64(string:s, int64:at) never fails {
+    if (at + 3i64 > s.len) { pass 0i64; }
+    int64:r = raw scan_html_declaration(s, at + 2i64);
+    if (r == 0i64) { pass 0i64; }
+    if (at + 1i64 + r + 2i64 > s.len) { pass 0i64; }
+    pass r + 3i64;
+};
+func:caller_cdata = int64(string:s, int64:at) never fails {
+    if (at + 3i64 > s.len) { pass 0i64; }
+    int64:r = raw scan_html_cdata(s, at + 3i64);
+    if (r == 0i64) { pass 0i64; }
+    if (at + 1i64 + r + 5i64 > s.len) { pass 0i64; }
+    pass r + 6i64;
+};
+
 func:run = int64(int64:id, string:s, int64:at) never fails {
     if (id == 1i64) { pass raw scan_atx_heading_start(s, at); }
     if (id == 2i64) { pass raw scan_setext_heading_line(s, at); }
@@ -29,6 +57,10 @@ func:run = int64(int64:id, string:s, int64:at) never fails {
     if (id == 20i64) { pass raw scan_html_cdata(s, at); }
     if (id == 21i64) { pass raw scan_link_title(s, at); }
     if (id == 22i64) { pass raw scan_dangerous_url(s, at); }
+    if (id == 23i64) { pass raw caller_comment(s, at); }
+    if (id == 24i64) { pass raw caller_pi(s, at); }
+    if (id == 25i64) { pass raw caller_decl(s, at); }
+    if (id == 26i64) { pass raw caller_cdata(s, at); }
     pass -1i64;
 };
 
@@ -866,50 +898,78 @@ func:g22 = bool() {
     pass true;
 };
 
-// group 23: html comment, processing instruction, declaration, cdata (scanned after the '<')
+// group 23: html comment, PI, declaration, CDATA: amended call offsets, body-prefix returns, and the caller's bound rule
 func:g23 = bool() {
-    if (!(relay chk(17i64, "!---->", 6i64))) { pass false; }
-    if (!(relay chk(17i64, "!-->", 4i64))) { pass false; }
-    if (!(relay chk(17i64, "!--->", 5i64))) { pass false; }
-    if (!(relay chk(17i64, "!-- a -->", 9i64))) { pass false; }
-    if (!(relay chk(17i64, "!-- a --> b -->", 9i64))) { pass false; }
-    if (!(relay chk(17i64, "!--a", 0i64))) { pass false; }
-    if (!(relay chk(17i64, "!-- a --", 0i64))) { pass false; }
-    if (!(relay chk(17i64, "!--", 0i64))) { pass false; }
-    if (!(relay chk(17i64, "!-- a -- b -->", 14i64))) { pass false; }
-    if (!(relay chk(17i64, "!-- \n multi\nline -->", 20i64))) { pass false; }
-    if (!(relay chk(17i64, "!- x -->", 0i64))) { pass false; }
-    if (!(relay chk(17i64, "! -- x -->", 0i64))) { pass false; }
-    if (!(relay chk(17i64, "!--x-->", 7i64))) { pass false; }
+    if (!(relay chk(17i64, "-- a -->", 8i64))) { pass false; }
+    if (!(relay chk(17i64, "-- a --> b -->", 8i64))) { pass false; }
+    if (!(relay chk(17i64, "--a", 0i64))) { pass false; }
+    if (!(relay chk(17i64, "-- a --", 0i64))) { pass false; }
+    if (!(relay chk(17i64, "--", 0i64))) { pass false; }
+    if (!(relay chk(17i64, "-- a -- b -->", 13i64))) { pass false; }
+    if (!(relay chk(17i64, "-- \n multi\nline -->", 19i64))) { pass false; }
+    if (!(relay chk(17i64, "- x -->", 0i64))) { pass false; }
+    if (!(relay chk(17i64, "--x-->", 6i64))) { pass false; }
     if (!(relay chk(17i64, "", 0i64))) { pass false; }
-    if (!(relay chk(17i64, "!-- x --!>", 0i64))) { pass false; }
-    if (!(relay chk(18i64, "?php?>", 6i64))) { pass false; }
-    if (!(relay chk(18i64, "??>", 3i64))) { pass false; }
-    if (!(relay chk(18i64, "?>", 2i64))) { pass false; }
-    if (!(relay chk(18i64, "?a>b?>", 6i64))) { pass false; }
-    if (!(relay chk(18i64, "?x", 0i64))) { pass false; }
-    if (!(relay chk(18i64, "?x?", 0i64))) { pass false; }
-    if (!(relay chk(18i64, "? a ?> b ?>", 6i64))) { pass false; }
-    if (!(relay chk(18i64, "?a?b?>", 6i64))) { pass false; }
+    if (!(relay chk(17i64, "-- x --!>", 0i64))) { pass false; }
+    if (!(relay chk(17i64, "<!-- a -->", 0i64))) { pass false; }
+    if (!(relay chk(17i64, "!-- a -->", 0i64))) { pass false; }
+    if (!(relay chk(18i64, "php?>", 3i64))) { pass false; }
+    if (!(relay chk(18i64, "?>", 0i64))) { pass false; }
+    if (!(relay chk(18i64, "x", 1i64))) { pass false; }
+    if (!(relay chk(18i64, "x?", 1i64))) { pass false; }
+    if (!(relay chk(18i64, "a>b?>", 3i64))) { pass false; }
+    if (!(relay chk(18i64, "a?b?>", 3i64))) { pass false; }
+    if (!(relay chk(18i64, ">", 1i64))) { pass false; }
+    if (!(relay chk(18i64, "php ?> b ?>", 4i64))) { pass false; }
     if (!(relay chk(18i64, "", 0i64))) { pass false; }
-    if (!(relay chk(18i64, "?a\n b ?>", 8i64))) { pass false; }
-    if (!(relay chk(19i64, "!DOCTYPE html>", 14i64))) { pass false; }
-    if (!(relay chk(19i64, "!A b>", 5i64))) { pass false; }
-    if (!(relay chk(19i64, "!1 b>", 0i64))) { pass false; }
-    if (!(relay chk(19i64, "!DOCTYPE html", 0i64))) { pass false; }
-    if (!(relay chk(19i64, "!>", 0i64))) { pass false; }
+    if (!(relay chk(18i64, "a\n b ?>", 5i64))) { pass false; }
+    if (!(relay chk(19i64, "DOCTYPE html>", 12i64))) { pass false; }
+    if (!(relay chk(19i64, "A b>", 3i64))) { pass false; }
+    if (!(relay chk(19i64, "1 b>", 0i64))) { pass false; }
+    if (!(relay chk(19i64, "DOCTYPE html", 12i64))) { pass false; }
+    if (!(relay chk(19i64, ">", 0i64))) { pass false; }
     if (!(relay chk(19i64, "", 0i64))) { pass false; }
-    if (!(relay chk(19i64, "!DOCTYPE html PUBLIC \"x\" \"y\">", 29i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[x]]>", 12i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[]]>", 11i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[a]]b]]>", 15i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[x]]", 0i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[x", 0i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[a]]>b]]>", 12i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA]]>", 0i64))) { pass false; }
+    if (!(relay chk(19i64, "DOCTYPE html PUBLIC \"x\" \"y\">", 27i64))) { pass false; }
+    if (!(relay chk(19i64, "<!DOCTYPE html>", 0i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[x]]>", 7i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[]]>", 6i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[a]]b]]>", 10i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[x]]", 7i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[x", 7i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[a]]>b]]>", 7i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA]]>", 0i64))) { pass false; }
     if (!(relay chk(20i64, "", 0i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[ <b> & ] ]> ]]>", 23i64))) { pass false; }
-    if (!(relay chk(20i64, "![CDATA[\nx\n]]>", 14i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[ <b> & ] ]> ]]>", 18i64))) { pass false; }
+    if (!(relay chk(20i64, "CDATA[\nx\n]]>", 9i64))) { pass false; }
+    if (!(relay chk(20i64, "ATA[x", 0i64))) { pass false; }
+    if (!(relay chk(20i64, "![CDATA[x]]>", 0i64))) { pass false; }
+    if (!(relay chk(23i64, "<!-- a -->", 10i64))) { pass false; }
+    if (!(relay chk(23i64, "<!-- a", 0i64))) { pass false; }
+    if (!(relay chk(23i64, "<!-- a --", 0i64))) { pass false; }
+    if (!(relay chk(23i64, "<!--x-->tail", 8i64))) { pass false; }
+    if (!(relay chk(24i64, "<?php?>", 7i64))) { pass false; }
+    if (!(relay chk(24i64, "<??>", 4i64))) { pass false; }
+    if (!(relay chk(24i64, "<?x?>", 5i64))) { pass false; }
+    if (!(relay chk(24i64, "<?x?", 0i64))) { pass false; }
+    if (!(relay chk(24i64, "<?x", 0i64))) { pass false; }
+    if (!(relay chk(24i64, "<?", 0i64))) { pass false; }
+    if (!(relay chk(24i64, "<?>", 0i64))) { pass false; }
+    if (!(relay chk(24i64, "<?a>", 0i64))) { pass false; }
+    if (!(relay chk(24i64, "<?x?>tail", 5i64))) { pass false; }
+    if (!(relay chk(25i64, "<!DOCTYPE html>", 15i64))) { pass false; }
+    if (!(relay chk(25i64, "<!x", 0i64))) { pass false; }
+    if (!(relay chk(25i64, "<!DOCTYPE html", 0i64))) { pass false; }
+    if (!(relay chk(25i64, "<!A b>", 6i64))) { pass false; }
+    if (!(relay chk(25i64, "<!A b", 0i64))) { pass false; }
+    if (!(relay chk(25i64, "<!", 0i64))) { pass false; }
+    if (!(relay chk(25i64, "<!A b>tail", 6i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[x]]>", 13i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[x]]", 0i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[]]>", 12i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[x", 0i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[", 0i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[]]", 0i64))) { pass false; }
+    if (!(relay chk(26i64, "<![CDATA[x]]>tail", 13i64))) { pass false; }
     pass true;
 };
 
@@ -1007,6 +1067,10 @@ func:g26 = bool() {
     if (!(relay chk(20i64, "", 0i64))) { pass false; }
     if (!(relay chk(21i64, "", 0i64))) { pass false; }
     if (!(relay chk(22i64, "", 0i64))) { pass false; }
+    if (!(relay chk(23i64, "", 0i64))) { pass false; }
+    if (!(relay chk(24i64, "", 0i64))) { pass false; }
+    if (!(relay chk(25i64, "", 0i64))) { pass false; }
+    if (!(relay chk(26i64, "", 0i64))) { pass false; }
     if (!(raw at_end(1i64, "abc"))) { pass false; }
     if (!(raw at_end(2i64, "abc"))) { pass false; }
     if (!(raw at_end(3i64, "abc"))) { pass false; }
@@ -1029,6 +1093,10 @@ func:g26 = bool() {
     if (!(raw at_end(20i64, "abc"))) { pass false; }
     if (!(raw at_end(21i64, "abc"))) { pass false; }
     if (!(raw at_end(22i64, "abc"))) { pass false; }
+    if (!(raw at_end(23i64, "abc"))) { pass false; }
+    if (!(raw at_end(24i64, "abc"))) { pass false; }
+    if (!(raw at_end(25i64, "abc"))) { pass false; }
+    if (!(raw at_end(26i64, "abc"))) { pass false; }
     pass true;
 };
 

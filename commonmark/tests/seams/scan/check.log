@@ -8,46 +8,46 @@ $ ld.lld-20 --version
 exit: 0
 
 -O0
-$ pin/npkc commonmark/tests/seams/scan/.build-olyut8z2/scan_seam.npk -o commonmark/tests/seams/scan/.build-olyut8z2/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam.npk -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-olyut8z2/scan.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-olyut8z2/scan_seam commonmark/tests/seams/scan/.build-olyut8z2/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-olyut8z2/scan_seam
+$ commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam
 exit: 0
-$ pin/npkc commonmark/tests/seams/scan/.build-olyut8z2/scan_seam.npk -o commonmark/tests/seams/scan/.build-olyut8z2/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam.npk -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-olyut8z2/scan.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-olyut8z2/scan_seam commonmark/tests/seams/scan/.build-olyut8z2/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-olyut8z2/scan_seam
+$ commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam
 exit: 0
-$ pin/npkc commonmark/tests/seams/scan/.build-olyut8z2/scan_seam.npk -o commonmark/tests/seams/scan/.build-olyut8z2/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam.npk -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-olyut8z2/scan.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-olyut8z2/scan_seam commonmark/tests/seams/scan/.build-olyut8z2/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-olyut8z2/scan_seam
+$ commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam
 exit: 0
-$ pin/npkc commonmark/tests/seams/scan/.build-olyut8z2/scan_seam.npk -o commonmark/tests/seams/scan/.build-olyut8z2/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam.npk -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-olyut8z2/scan.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/scan/.build-x6zqd8tm/scan.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-olyut8z2/scan.opt.ll -o commonmark/tests/seams/scan/.build-olyut8z2/scan.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-x6zqd8tm/scan.opt.ll -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-olyut8z2/scan_seam commonmark/tests/seams/scan/.build-olyut8z2/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam commonmark/tests/seams/scan/.build-x6zqd8tm/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-olyut8z2/scan_seam
-exit: 1
+$ commonmark/tests/seams/scan/.build-x6zqd8tm/scan_seam
+exit: 0
 PASS [11] atx heading start: 1-6 hashes then space/tab run or one line end
 PASS [12] setext heading line: a run of = or - , spaces/tabs, one line end; length includes the line end
 PASS [13] open code fence: 3+ backticks or tildes; length is the fence only; line end required after the info
@@ -60,52 +60,52 @@ PASS [19] scheme: a letter then 1-31 of letters, digits, + . - and a colon; leng
 PASS [20] autolink uri (scanned after the '<'): scheme, no space/control/</>, then '>'; length includes '>'
 PASS [21] autolink email (scanned after the '<'): local part, @, hostname labels, '>'
 PASS [22] html tag, open and close tags (scanned after the '<')
-FAIL [23] html comment, processing instruction, declaration, cdata (scanned after the '<')
+PASS [23] html comment, PI, declaration, CDATA: amended call offsets, body-prefix returns, and the caller's bound rule
 PASS [24] link title: quoted by " ' or ( ), escapes, ambiguous closers; length includes the delimiters
 PASS [25] dangerous url: javascript: vbscript: file: data: (not data:image/png|gif|jpeg|webp); length of the scheme and colon
 PASS [26] every scanner: no match on an empty base and at the very end of a base
 
 -O2
-$ pin/npkc commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam.npk -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam.npk -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam commonmark/tests/seams/scan/.build-2sibp4tt/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam
+$ commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam
 exit: 0
-$ pin/npkc commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam.npk -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam.npk -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam commonmark/tests/seams/scan/.build-2sibp4tt/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam
+$ commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam
 exit: 0
-$ pin/npkc commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam.npk -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam.npk -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam commonmark/tests/seams/scan/.build-2sibp4tt/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam
+$ commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam
 exit: 0
-$ pin/npkc commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam.npk -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll
+$ pin/npkc commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam.npk -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-7gk0pvnl/scan.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/scan/.build-2sibp4tt/scan.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-7gk0pvnl/scan.opt.ll -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/scan/.build-2sibp4tt/scan.opt.ll -o commonmark/tests/seams/scan/.build-2sibp4tt/scan.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam commonmark/tests/seams/scan/.build-7gk0pvnl/scan.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam commonmark/tests/seams/scan/.build-2sibp4tt/scan.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/scan/.build-7gk0pvnl/scan_seam
-exit: 1
+$ commonmark/tests/seams/scan/.build-2sibp4tt/scan_seam
+exit: 0
 PASS [11] atx heading start: 1-6 hashes then space/tab run or one line end
 PASS [12] setext heading line: a run of = or - , spaces/tabs, one line end; length includes the line end
 PASS [13] open code fence: 3+ backticks or tildes; length is the fence only; line end required after the info
@@ -118,7 +118,7 @@ PASS [19] scheme: a letter then 1-31 of letters, digits, + . - and a colon; leng
 PASS [20] autolink uri (scanned after the '<'): scheme, no space/control/</>, then '>'; length includes '>'
 PASS [21] autolink email (scanned after the '<'): local part, @, hostname labels, '>'
 PASS [22] html tag, open and close tags (scanned after the '<')
-FAIL [23] html comment, processing instruction, declaration, cdata (scanned after the '<')
+PASS [23] html comment, PI, declaration, CDATA: amended call offsets, body-prefix returns, and the caller's bound rule
 PASS [24] link title: quoted by " ' or ( ), escapes, ambiguous closers; length includes the delimiters
 PASS [25] dangerous url: javascript: vbscript: file: data: (not data:image/png|gif|jpeg|webp); length of the scheme and colon
 PASS [26] every scanner: no match on an empty base and at the very end of a base

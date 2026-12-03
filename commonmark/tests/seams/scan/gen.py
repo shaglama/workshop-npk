@@ -10,7 +10,8 @@ from pathlib import Path
 ID = {"atx": 1, "setext": 2, "open": 3, "close": 4, "hbs": 5, "hbs7": 6,
       "end1": 7, "end2": 8, "end3": 9, "end4": 10, "end5": 11, "space": 12,
       "scheme": 13, "uri": 14, "email": 15, "tag": 16, "comment": 17, "pi": 18,
-      "decl": 19, "cdata": 20, "title": 21, "danger": 22}
+      "decl": 19, "cdata": 20, "title": 21, "danger": 22,
+      "ccomment": 23, "cpi": 24, "cdecl": 25, "ccdata": 26}
 FUNC = {"atx": "scan_atx_heading_start", "setext": "scan_setext_heading_line",
         "open": "scan_open_code_fence", "close": "scan_close_code_fence",
         "hbs": "scan_html_block_start", "hbs7": "scan_html_block_start_7",
@@ -21,7 +22,8 @@ FUNC = {"atx": "scan_atx_heading_start", "setext": "scan_setext_heading_line",
         "email": "scan_autolink_email", "tag": "scan_html_tag",
         "comment": "scan_html_comment", "pi": "scan_html_pi",
         "decl": "scan_html_declaration", "cdata": "scan_html_cdata",
-        "title": "scan_link_title", "danger": "scan_dangerous_url"}
+        "title": "scan_link_title", "danger": "scan_dangerous_url",
+        "ccomment": "caller_comment", "cpi": "caller_pi", "cdecl": "caller_decl", "ccdata": "caller_cdata"}
 
 A63, A64 = "a" * 63, "a" * 64
 FULL = None  # want = the whole string's byte length
@@ -153,24 +155,45 @@ group(22, "html tag, open and close tags (scanned after the '<')", [
         ("a b=\"\">", FULL), ("a b=''>", FULL), ("a b=c/>", FULL), ("a rest x>", FULL),
         ("a b c>", FULL)]])
 
-group(23, "html comment, processing instruction, declaration, cdata (scanned after the '<')", [
+group(23, "html comment, PI, declaration, CDATA: amended call offsets, body-prefix returns, and the caller's bound rule", [
+    # scan_html_comment: called AT the first '-' of '<!--'; returns through '-->' or 0
     ("comment", s, w) for s, w in [
-        ("!---->", 6), ("!-->", 4), ("!--->", 5), ("!-- a -->", 9), ("!-- a --> b -->", 9),
-        ("!--a", 0), ("!-- a --", 0), ("!--", 0), ("!-- a -- b -->", FULL), ("!-- \n multi\nline -->", FULL),
-        ("!- x -->", 0), ("! -- x -->", 0), ("!--x-->", 7), ("", 0), ("!-- x --!>", 0)]
+        ("-- a -->", 8), ("-- a --> b -->", 8), ("--a", 0), ("-- a --", 0), ("--", 0),
+        ("-- a -- b -->", FULL), ("-- \n multi\nline -->", FULL), ("- x -->", 0), ("--x-->", 6),
+        ("", 0), ("-- x --!>", 0), ("<!-- a -->", 0), ("!-- a -->", 0)]
 ] + [
+    # scan_html_pi: called just after '<?'; body prefix only; 0 is an empty body (a match)
     ("pi", s, w) for s, w in [
-        ("?php?>", 6), ("??>", 3), ("?>", 2), ("?a>b?>", 6), ("?x", 0), ("?x?", 0),
-        ("? a ?> b ?>", 6), ("?a?b?>", 6), ("", 0), ("?a\n b ?>", FULL)]
+        ("php?>", 3), ("?>", 0), ("x", 1), ("x?", 1), ("a>b?>", 3), ("a?b?>", 3), (">", 1),
+        ("php ?> b ?>", 4), ("", 0), ("a\n b ?>", 5)]
 ] + [
+    # scan_html_declaration: called just after '<!'; letters, a space, then up to (not incl.) '>'
     ("decl", s, w) for s, w in [
-        ("!DOCTYPE html>", 14), ("!A b>", 5), ("!1 b>", 0), ("!DOCTYPE html", 0), ("!>", 0), ("", 0),
-        ("!DOCTYPE html PUBLIC \"x\" \"y\">", FULL)]
+        ("DOCTYPE html>", 12), ("A b>", 3), ("1 b>", 0), ("DOCTYPE html", 12), (">", 0), ("", 0),
+        ("DOCTYPE html PUBLIC \"x\" \"y\">", 27), ("<!DOCTYPE html>", 0)]
 ] + [
+    # scan_html_cdata: called at the C of 'CDATA['; body prefix includes 'CDATA[' itself
     ("cdata", s, w) for s, w in [
-        ("![CDATA[x]]>", 12), ("![CDATA[]]>", 11), ("![CDATA[a]]b]]>", FULL), ("![CDATA[x]]", 0),
-        ("![CDATA[x", 0), ("![CDATA[a]]>b]]>", 12), ("![CDATA]]>", 0), ("", 0),
-        ("![CDATA[ <b> & ] ]> ]]>", FULL), ("![CDATA[\nx\n]]>", FULL)]])
+        ("CDATA[x]]>", 7), ("CDATA[]]>", 6), ("CDATA[a]]b]]>", 10), ("CDATA[x]]", 7), ("CDATA[x", 7),
+        ("CDATA[a]]>b]]>", 7), ("CDATA]]>", 0), ("", 0), ("CDATA[ <b> & ] ]> ]]>", 18),
+        ("CDATA[\nx\n]]>", 9), ("ATA[x", 0), ("![CDATA[x]]>", 0)]
+] + [
+    # the caller rule (cm_inlines / handle_pointy_brace): scanner at cmark's offset, add the
+    # prefix/suffix lengths, reject when pos+total exceeds the input; want = bytes from the '<'
+    ("ccomment", s, w) for s, w in [
+        ("<!-- a -->", 10), ("<!-- a", 0), ("<!-- a --", 0), ("<!--x-->tail", 8)]
+] + [
+    ("cpi", s, w) for s, w in [
+        ("<?php?>", 7), ("<??>", 4), ("<?x?>", 5), ("<?x?", 0), ("<?x", 0), ("<?", 0), ("<?>", 0),
+        ("<?a>", 0), ("<?x?>tail", 5)]
+] + [
+    ("cdecl", s, w) for s, w in [
+        ("<!DOCTYPE html>", 15), ("<!x", 0), ("<!DOCTYPE html", 0), ("<!A b>", 6), ("<!A b", 0),
+        ("<!", 0), ("<!A b>tail", 6)]
+] + [
+    ("ccdata", s, w) for s, w in [
+        ("<![CDATA[x]]>", 13), ("<![CDATA[x]]", 0), ("<![CDATA[]]>", 12), ("<![CDATA[x", 0),
+        ("<![CDATA[", 0), ("<![CDATA[]]", 0), ("<![CDATA[x]]>tail", 13)]])
 
 group(24, "link title: quoted by \" ' or ( ), escapes, ambiguous closers; length includes the delimiters", [
     ("title", s, w) for s, w in [
@@ -219,6 +242,34 @@ def emit():
     w("")
     w('use "../../../src/buffer/cm_buffer.npk".*;')
     w('use "../../../src/scan/cm_scan.npk".*;')
+    w("")
+    w("// the caller rule of INTERFACES.md Part 4 (as cm_inlines applies it): bytes from the '<' at `at`, or 0")
+    w("func:caller_comment = int64(string:s, int64:at) never fails {")
+    w("    if (at + 3i64 > s.len) { pass 0i64; }")
+    w("    int64:r = raw scan_html_comment(s, at + 2i64);")
+    w("    if (r == 0i64) { pass 0i64; }")
+    w("    pass r + 2i64;")
+    w("};")
+    w("func:caller_pi = int64(string:s, int64:at) never fails {")
+    w("    if (at + 3i64 > s.len) { pass 0i64; }")
+    w("    int64:r = raw scan_html_pi(s, at + 2i64);")
+    w("    if (at + 1i64 + r + 3i64 > s.len) { pass 0i64; }")
+    w("    pass r + 4i64;")
+    w("};")
+    w("func:caller_decl = int64(string:s, int64:at) never fails {")
+    w("    if (at + 3i64 > s.len) { pass 0i64; }")
+    w("    int64:r = raw scan_html_declaration(s, at + 2i64);")
+    w("    if (r == 0i64) { pass 0i64; }")
+    w("    if (at + 1i64 + r + 2i64 > s.len) { pass 0i64; }")
+    w("    pass r + 3i64;")
+    w("};")
+    w("func:caller_cdata = int64(string:s, int64:at) never fails {")
+    w("    if (at + 3i64 > s.len) { pass 0i64; }")
+    w("    int64:r = raw scan_html_cdata(s, at + 3i64);")
+    w("    if (r == 0i64) { pass 0i64; }")
+    w("    if (at + 1i64 + r + 5i64 > s.len) { pass 0i64; }")
+    w("    pass r + 6i64;")
+    w("};")
     w("")
     w("func:run = int64(int64:id, string:s, int64:at) never fails {")
     for k, i in ID.items():
