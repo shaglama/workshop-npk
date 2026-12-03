@@ -1,3 +1,43 @@
+Queue line done: 4. `ready` — **fix round: a trailing tab before a line ending is kept** (src/inlines/, line-end handling). Acceptance review finding 2: cmark strips trailing spaces *and tabs* before a soft or hard break; the port stops at the tab. Word for word: `a\t\nb`: cmark gives `<p>a\nb</p>`; the port gives `<p>a\t\nb</p>`. `a \t\nb`: the port gives `<p>a \t\nb</p>`. `a\t  \nb`: cmark gives `<p>a<br />\nb</p>`; the port gives `<p>a\t<br />\nb</p>`. With `--nobreaks`, a tab survives before the space. Add the cases to the inlines writer checks; checks pass at -O0 and -O2. **model: Carbon** — line-end handling lives in his inlines code.
+
+# Part 8 (`inlines` / `cm_inlines`) trailing-tab line-end fix — Carbon (Google), 2026-12-03
+
+## What changed
+
+- **`cm_inlines.npk` (`parse_block_inlines` plain-text branch).** Replaced space-only (`== 32i64`) backward stripping before `\n` / `\r` with `is_cmark_space` (`' '`, `'\t'`, `'\n'`, `'\v'`, `'\f'`, `'\r'`), matching `cmark` 0.31.2's `S_is_line_end_char(peek_char(subj))` + `cmark_chunk_rtrim(&contents)` in `src/inlines.c` while keeping `handle_newline`'s hard-break check (`input[nlpos - 1] == ' ' && input[nlpos - 2] == ' '`) on the untrimmed subject bytes.
+- **`checks/cases.py` (+4 cases, 66 total, plus updated expectation in `breaks-block-ends-headings-and-tabs`).** Corrected `"foo\t\nbar"` in `breaks-block-ends-headings-and-tabs` to strip the trailing tab per `cmark`, and added `breaks-trailing-tab-soft` (`"a\t\nb"`), `breaks-trailing-space-tab-soft` (`"a \t\nb"`), `breaks-trailing-tab-two-spaces-hard` (`"a\t  \nb"`), and `breaks-trailing-tabs-boundaries` (`"a  \t\nb"`, `"a\t\t\nb"`, `"*a*\t\nb"`, `"*a*\t  \nb"`, `"a\tb\t\nc"`, `"a\t\\\nb"`, `"a\u00a0\t\nb"`, `"a\t\r\nb"`).
+
+## Verification
+
+Run from the repository root:
+
+```sh
+python3 -B commonmark/src/inlines/checks/check.py
+```
+
+Compiler pin `3a45b7c4`, Ubuntu LLVM / LLD `20.1.2`:
+
+- `pin/npkc` SHA-256: `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`
+- `pin/npkrt.o` SHA-256: `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`
+
+| Suite | `-O0` | `-O2` |
+| --- | --- | --- |
+| Spec-worked fixture batch (`checks/cases.py`, 66 cases) | 66/66 PASS, exit 0, empty stderr | 66/66 PASS, exit 0, empty stderr |
+| Programmatic self-checks (rootless/empty docs, raw `0x00`/`0xFF`, linear-time adversarial stress) | PASS | PASS |
+| `-O0` vs `-O2` stdout comparison | Byte-identical (`ee7c077be52e1dfeb8c678337b71ffe088e1d29534d4579e513810f9cfb959da`) | Same |
+
+Full commands, tool versions, hashes, and per-case results are recorded in [check.log](checks/check.log).
+
+- **Mutant & end-to-end checks (in scratch outside the repo).** Two targeted mutants (`space_only`, restoring `== 32i64`, and `no_rtrim`, disabling line-end trailing whitespace stripping) were compiled and run at `-O0` and `-O2`; `space_only` failed all 5 trailing-tab cases and `no_rtrim` failed all 6 break-trimming cases at both optimization levels. Building `src/driver/cm_main.npk` in scratch at `-O0` and `-O2` verified exact HTML output on `a\t\nb` (`<p>a\nb</p>\n`, and `<p>a b</p>\n` under `--nobreaks`), `a \t\nb` (`<p>a\nb</p>\n`, and `<p>a b</p>\n` under `--nobreaks`), `a\t  \nb` (`<p>a<br />\nb</p>\n`), `a  \t\nb` (`<p>a\nb</p>\n`), `a\tb\t\nc` (`<p>a\tb\nc</p>\n`), `*a*\t\nb` (`<p><em>a</em>\nb</p>\n`), `*a*\t  \nb` (`<p><em>a</em><br />\nb</p>\n`), and `a\t\\\nb` (`<p>a\t<br />\nb</p>\n`), plus `652/652` CommonMark 0.31.2 spec examples under `--unsafe` (`580/652` default) at both `-O0` and `-O2`.
+
+## Compiler notes
+
+No possible compiler faults observed: no crashes, no `-O0` vs `-O2` differences, and no run-to-run variation.
+
+---
+
+Previous session (2026-12-03, earlier):
+
 Queue line done: 3. `next` — **fix round: entity references not decoded inside autolinks** (src/inlines/). Management's acceptance review (2026-12-03, `results/top/2026-12-03-commonmark-acceptance-review` in the exchange), finding 1: cmark decodes entity and numeric character references inside autolinks (its `cmark_clean_autolink` unescapes them); the port escapes the `&` again on output. Word for word from the review: `<http://a/&amp;>`: cmark gives `<a href="http://a/&amp;">http://a/&amp;</a>`; the port gives `<a href="http://a/&amp;amp;">http://a/&amp;amp;</a>`. `<http://a/&#35;>`: cmark gives `href="http://a/#"`, text `http://a/#`; the port gives `href="http://a/&amp;#35;"`. `<tp:&#0;>`: cmark gives `href="tp:%EF%BF%BD"`; the port gives `href="tp:&amp;#0;"`. Entities in ordinary links already match cmark; the difference is specific to autolinks. Add all three cases to the inlines writer checks so it stays fixed; checks pass at -O0 and -O2. **model: Carbon** — the autolink path is his inlines code, and his inlines delivery was the most exacting in the port.
 
 # Part 8 (`inlines` / `cm_inlines`) autolink entity fix — Carbon (Google), 2026-12-03

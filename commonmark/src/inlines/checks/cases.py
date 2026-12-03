@@ -1044,10 +1044,93 @@ head 2
   emph
     text |'bar'
 para
-  text |'foo\t'
+  text |'foo'
   softbreak
   text |'bar'
 para
+""",
+)
+
+add_case(
+    "breaks-trailing-tab-soft",
+    "a\t\nb",
+    r"""
+para
+  text |'a'
+  softbreak
+  text |'b'
+""",
+)
+
+add_case(
+    "breaks-trailing-space-tab-soft",
+    "a \t\nb",
+    r"""
+para
+  text |'a'
+  softbreak
+  text |'b'
+""",
+)
+
+add_case(
+    "breaks-trailing-tab-two-spaces-hard",
+    "a\t  \nb",
+    r"""
+para
+  text |'a'
+  linebreak
+  text |'b'
+""",
+)
+
+add_case(
+    "breaks-trailing-tabs-boundaries",
+    [
+        (0, "a  \t\nb"),
+        (0, "a\t\t\nb"),
+        (0, "*a*\t\nb"),
+        (0, "*a*\t  \nb"),
+        (0, "a\tb\t\nc"),
+        (0, "a\t\\\nb"),
+        (0, "a\u00a0\t\nb"),
+        (0, "a\t\r\nb"),
+    ],
+    r"""
+para
+  text |'a'
+  softbreak
+  text |'b'
+para
+  text |'a'
+  softbreak
+  text |'b'
+para
+  emph
+    text |'a'
+  softbreak
+  text |'b'
+para
+  emph
+    text |'a'
+  linebreak
+  text |'b'
+para
+  text |'a\tb'
+  softbreak
+  text |'c'
+para
+  text |'a\t'
+  linebreak
+  text |'b'
+para
+  text |'a\u00a0'
+  softbreak
+  text |'b'
+para
+  text |'a'
+  softbreak
+  text |'b'
 """,
 )
 

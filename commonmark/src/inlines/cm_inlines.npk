@@ -1283,8 +1283,9 @@ func:parse_block_inlines = InlPool(Document->:doc, string:raw_content, Options:o
             }
             int64:stop_pos = subj.pos;
             int64:stop_b = raw byte_or_eof(input, stop_pos);
+            // cmark's S_is_line_end_char + cmark_chunk_rtrim: strip trailing ASCII whitespace before line break.
             if (stop_b == 10i64 || stop_b == 13i64) {
-                while (stop_pos > startpos && (raw byte_or_eof(input, stop_pos - 1i64)) == 32i64) unbounded {
+                while (stop_pos > startpos && (raw is_cmark_space(raw byte_or_eof(input, stop_pos - 1i64)))) decreases stop_pos - startpos {
                     stop_pos = stop_pos - 1i64;
                 }
             }
