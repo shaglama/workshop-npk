@@ -1,0 +1,79 @@
+// Written by Astra (OpenAI).
+mod:cm_main;
+
+use "../../../pin/lib/nio.npk".{nio_stdout_fd, nio_stderr_fd, nio_write_all};
+use "../buffer/cm_buffer.npk".{Options};
+use "../blocks/cm_blocks.npk".{Parser, parser_new, parser_feed, parser_finish};
+use "../node/cm_node.npk".{Document, doc_root, consolidate_text_nodes};
+use "../inlines/cm_inlines.npk".{process_inlines};
+use "../html/cm_html.npk".{render_html};
+
+error:InputError;
+
+func:write_bytes = NIL(fd:dest, string:bytes) {
+    pass (relay nio_write_all(dest, bytes.ptr =>! wild int8->, bytes.len));
+};
+
+func:convert = NIL(string:input, Options:opts) {
+    Parser:parser = relay parser_new(opts);
+    discard(relay parser_feed(@parser, input));
+    Document:document = relay parser_finish(move(parser));
+    discard(relay process_inlines(@document, opts));
+    int64:root = raw doc_root(document);
+    drop consolidate_text_nodes(@document, root);
+    string:html = relay render_html(document, root, opts);
+    pass (relay write_bytes(raw nio_stdout_fd(), html));
+};
+
+func:convert_file = NIL(cstring:path, Options:opts) {
+    Result<string>:input = read_file(path);
+    if (input.is_error) {
+        string:name = string_from_bytes(path.ptr, path.len);
+        fd:err = raw nio_stderr_fd();
+        discard(relay write_bytes(err, "cannot read "));
+        discard(relay write_bytes(err, name));
+        discard(relay write_bytes(err, "\n"));
+        fail InputError;
+    }
+    pass (relay convert(input.value, opts));
+};
+
+func:run = NIL(cstring[]:argv) {
+    Options:opts = Options{ sourcepos: false, hardbreaks: false, nobreaks: false,
+                           unsafe: false, validate_utf8: false, smart: false };
+    // Keep argument indices so flags anywhere on the command line apply to every file.
+    List<int64>:files = relay list_init::<int64>(0i64);
+    for (int64:i in 1i64...argv.len) {
+        string:arg = string_from_bytes(argv[i].ptr, argv[i].len);
+        if (raw arg.eq("--sourcepos")) { opts.sourcepos = true; }
+        else if (raw arg.eq("--hardbreaks")) { opts.hardbreaks = true; }
+        else if (raw arg.eq("--nobreaks")) { opts.nobreaks = true; }
+        else if (raw arg.eq("--unsafe")) { opts.unsafe = true; }
+        else if (raw arg.eq("--validate-utf8")) { opts.validate_utf8 = true; }
+        else if (raw arg.eq("--smart")) { opts.smart = true; }
+        else { drop list_push(@files, i); }
+    }
+    if (files.count == 0i64) {
+        string:input = relay read_stdin();
+        pass (relay convert(input, opts));
+    }
+    for (int64:i in 0i64...files.count) {
+        discard(relay convert_file(argv[files[i]], opts));
+    }
+    pass NIL;
+};
+
+func:main = int32(cstring[]:argv) {
+    Result<NIL>:outcome = run(argv);
+    if (outcome.is_error) { !!! outcome.err; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (InputError) { exit 2i32; },
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, DecreasesViolated, LimitViolated,
+         Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault) { exit 1i32; },
+        (*) { exit 1i32; }
+    }
+};
