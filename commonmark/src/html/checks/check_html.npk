@@ -431,6 +431,52 @@ func:group_code_blocks = int32() {
     string:out4 = relay render_html(d4, r4, opts);
     if (!(raw expect_eq("code block info edge cases", out4, want4))) { pass 43i32; }
 
+    // Existing "language-" prefix (cmark test/regression.txt example 20) and boundaries.
+    Document:d5 = relay doc_new();
+    int64:r5 = raw node_new(@d5, NodeKind.DocumentNode);
+
+    int64:c_lr = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_lr, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_lr, "language-r");
+    drop node_set_literal(@d5, c_lr, "x <- 1\n");
+
+    int64:c_lre = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_lre, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_lre, "language-r extra");
+    drop node_set_literal(@d5, c_lre, "y\n");
+
+    int64:c_lbare = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_lbare, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_lbare, "language-");
+
+    int64:c_lshort = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_lshort, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_lshort, "language");
+
+    int64:c_lcase = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_lcase, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_lcase, "Language-r");
+
+    int64:c_lesc = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_lesc, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_lesc, "language-a&b\"c\tignored");
+
+    int64:c_llead = raw add_child(@d5, r5, NodeKind.CodeBlock);
+    drop node_set_code_fence(@d5, c_llead, 3i64, 0i64, 96i64, true);
+    drop node_set_code_info(@d5, c_llead, " language-r");
+
+    Buffer:want5_b = relay buffer_create();
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-r\">x &lt;- 1\n</code></pre>\n"));
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-r\">y\n</code></pre>\n"));
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-\"></code></pre>\n"));
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-language\"></code></pre>\n"));
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-Language-r\"></code></pre>\n"));
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-a&amp;b&quot;c\"></code></pre>\n"));
+    discard(relay buffer_puts(@want5_b, "<pre><code class=\"language-\"></code></pre>\n"));
+    string:want5 = raw buffer_detach(move(want5_b));
+    string:out5 = relay render_html(d5, r5, opts);
+    if (!(raw expect_eq("code block existing language- prefix", out5, want5))) { pass 44i32; }
+
     pass 0i32;
 };
 

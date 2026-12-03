@@ -31,6 +31,24 @@ func:is_ascii_space = bool(uint8:b) never fails {
     pass (b == 32u8 || (b >= 9u8 && b <= 13u8));
 };
 
+// Matches cmark html.c's strncmp(info, "language-", 9) == 0 check.
+func:has_language_prefix = bool(string:s) never fails {
+    string:pfx = "language-";
+    if (s.len < pfx.len) {
+        pass false;
+    }
+    fixed uint8[]:sb = string_bytes(s);
+    fixed uint8[]:pb = string_bytes(pfx);
+    int64:i = 0i64;
+    while (i < pfx.len) decreases pfx.len - i {
+        if (sb[i] != pb[i]) {
+            pass false;
+        }
+        i = i + 1i64;
+    }
+    pass true;
+};
+
 func:emit_str = NIL(Buffer->:html, RenderCtx->:ctx, string:s) {
     if (s.len == 0i64) {
         pass NIL;
@@ -250,7 +268,10 @@ func:render_node = NIL(Document:doc, int64:node, Event:ev, Buffer->:html, Render
                 }
                 discard(relay emit_str(html, ctx, "<pre"));
                 discard(relay emit_sourcepos(html, ctx, info));
-                discard(relay emit_str(html, ctx, "><code class=\"language-"));
+                discard(relay emit_str(html, ctx, "><code class=\""));
+                if (!(raw has_language_prefix(code_info))) {
+                    discard(relay emit_str(html, ctx, "language-"));
+                }
                 discard(relay emit_html_escaped(html, ctx, code_info, raw chunk_of(code_info, 0i64, first_tag)));
                 discard(relay emit_str(html, ctx, "\">"));
             }
