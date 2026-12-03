@@ -212,11 +212,11 @@ func:render_node = NIL(Document:doc, int64:node, Event:ev, Buffer->:html, Render
                     discard(relay emit_sourcepos(html, ctx, info));
                     discard(relay emit_str(html, ctx, ">\n"));
                 } else {
-                    discard(relay emit_str(html, ctx, "<ol"));
-                    discard(relay emit_sourcepos(html, ctx, info));
-                    discard(relay emit_str(html, ctx, " start=\""));
+                    discard(relay emit_str(html, ctx, "<ol start=\""));
                     discard(relay emit_int(html, ctx, info.list.start));
-                    discard(relay emit_str(html, ctx, "\">\n"));
+                    discard(relay emit_byte(html, ctx, 34i64));
+                    discard(relay emit_sourcepos(html, ctx, info));
+                    discard(relay emit_str(html, ctx, ">\n"));
                 }
             } else {
                 if (info.list.list_type == ListType.Bullet) {

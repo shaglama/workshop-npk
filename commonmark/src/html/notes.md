@@ -1,10 +1,18 @@
-Queue line done: 3. `next` — **fix round: the `language-` prefix is added twice** (src/html/).
+Queue line done: 4. `ready` — **fix round: `<ol>` attributes come out in the other order under `--sourcepos`** (src/html/).
 
 # Notes — Part 9: `html` (module `cm_html`)
 
 Writer: Neon (Google)
-Date: 2026-12-03 (fix round — `language-` prefix); initial delivery 2026-12-02
+Date: 2026-12-03 (fix rounds — `<ol>` `--sourcepos` attribute order, `language-` prefix); initial delivery 2026-12-02
 Compiler pin: `3a45b7c4` (`pin/npkc` sha256 `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`, `pin/npkrt.o` sha256 `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`), Ubuntu LLVM / LLD `20.1.2`.
+
+## Fix Round (2026-12-03): `<ol>` attribute order under `--sourcepos`
+
+- **Change in `cm_html.npk`:** In `render_node` (`NodeKind.List`, ordered list with `start != 1`), emit `start="..."` before `emit_sourcepos(...)` — matching cmark 0.31.2 `src/html.c` (`<ol start="N" data-sourcepos="...">\n` instead of `<ol data-sourcepos="..." start="N">\n`). Checked all other `emit_sourcepos` call sites in `cm_html.npk`; no other element emits a second attribute on the same tag as `data-sourcepos`.
+- **Checks updated/added in `checks/check_html.npk` (`group_sourcepos`):** Updated the existing `start=5` expectation to `<ol start="5" data-sourcepos="11:1-12:6">`, added the exact acceptance-review finding 5 case (`2) x` -> `<ol start="2" data-sourcepos="1:1-1:4">\n<li data-sourcepos="1:1-1:4">x</li>\n</ol>\n`), and added `start=1` (no `start` attribute) and `start=0` (`start="0"` before `data-sourcepos`) cases under `sourcepos=true`.
+- **Verification:**
+  - `python3 commonmark/src/html/checks/check.py`: **PASS** at `-O0` and `-O2` (all 10 groups, zero compiler warnings/diagnostics, byte-identical output; updated log in `commonmark/src/html/checks/check.log`).
+  - End-to-end spot-check via `cm_main.npk` built in `/tmp` at `-O0` and `-O2`: `2) x\n` with `--sourcepos` produces `<ol start="2" data-sourcepos="1:1-1:4">\n<li data-sourcepos="1:1-1:4">x</li>\n</ol>\n`, `1) x\n` and `0. x\n` under `--sourcepos` and `2) x\n` without `--sourcepos` match cmark, and `spec/spec.txt` (`--unsafe`) remains 652/652 at both levels.
 
 ## Fix Round (2026-12-03): Avoid doubling `language-` prefix on `CodeBlock`
 
@@ -33,7 +41,7 @@ Implemented `cm_html` in `commonmark/src/html/cm_html.npk` against `commonmark/I
 - **Dangerous URLs (`Link` / `Image`):** Checked at offset 0 with `cm_scan.scan_dangerous_url` on the stored cleaned destination (`node_link_url`). Unless `opts.unsafe`, dangerous schemes (`javascript:`, `vbscript:`, `file:`, and `data:` other than `data:image/png|gif|jpeg|webp`, case-insensitive) emit an empty `href=""` / `src=""` while still rendering any `title` attribute. Safe destinations are escaped via `cm_escape.escape_href_into`.
 - **Breaks:** `Linebreak` always renders `"<br />\n"`. `Softbreak` renders `"<br />\n"` when `opts.hardbreaks`, else `" "` when `opts.nobreaks`, else `"\n"` (`hardbreaks` takes precedence over `nobreaks`).
 - **Code blocks:** Gated on `code_info.len > 0` (matching `html.c`, not `fenced`), extracting the prefix up to the first ASCII whitespace (`cmark_isspace`: `' '`, `'\t'`, `'\n'`, `'\v'`, `'\f'`, `'\r'`, not Unicode space), prepending `"language-"` only when `code_info` does not already begin with `"language-"` (`strncmp(..., "language-", 9) != 0`), and HTML-escaping the first word into `class="..."`. `data-sourcepos` is placed on `<pre>`, not `<code>`.
-- **Lists & paragraphs:** Tightness checks whether the paragraph's grandparent is a `List` with `tight == true` (so a paragraph inside a `BlockQuote` inside a tight list item still renders `<p>`). Ordered lists omit `start` only when `start == 1`; when `opts.sourcepos` is set, `data-sourcepos` precedes `start="..."`.
+- **Lists & paragraphs:** Tightness checks whether the paragraph's grandparent is a `List` with `tight == true` (so a paragraph inside a `BlockQuote` inside a tight list item still renders `<p>`). Ordered lists omit `start` only when `start == 1`; when `opts.sourcepos` is set, `start="..."` precedes `data-sourcepos`.
 - **Sourcepos:** Emitted as ` data-sourcepos="sl:sc-el:ec"` on the seven block HTML elements `html.c` annotates (`BlockQuote`, `List`, `Item`, `Heading`, `CodeBlock`'s `<pre>`, `ThematicBreak`, and non-tight `Paragraph`) and never on `DocumentNode`, tight `Paragraph`, `HtmlBlock`, `CustomBlock`, or any inline.
 - **Custom nodes:** `CustomBlock` emits `on_enter` / `on_exit` raw bracketed by `cr()`; `CustomInline` emits `on_enter` / `on_exit` raw without `cr()`.
 

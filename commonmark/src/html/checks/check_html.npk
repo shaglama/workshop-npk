@@ -793,7 +793,7 @@ func:group_sourcepos = int32() {
     discard(relay buffer_puts(@w_on, "</blockquote>\n"));
     discard(relay buffer_puts(@w_on, "<hr data-sourcepos=\"5:1-5:3\" />\n"));
     discard(relay buffer_puts(@w_on, "<pre data-sourcepos=\"7:1-9:3\"><code class=\"language-py\">x\n</code></pre>\n"));
-    discard(relay buffer_puts(@w_on, "<ol data-sourcepos=\"11:1-12:6\" start=\"5\">\n"));
+    discard(relay buffer_puts(@w_on, "<ol start=\"5\" data-sourcepos=\"11:1-12:6\">\n"));
     discard(relay buffer_puts(@w_on, "<li data-sourcepos=\"11:1-11:6\">it</li>\n"));
     discard(relay buffer_puts(@w_on, "</ol>\n"));
     discard(relay buffer_puts(@w_on, "<ul data-sourcepos=\"14:1-123:45\">\n"));
@@ -832,6 +832,46 @@ func:group_sourcepos = int32() {
     sp_off.unsafe = true;
     string:out_off = relay render_html(d, r, sp_off);
     if (!(raw expect_eq("sourcepos off", out_off, want_off))) { pass 91i32; }
+
+    // Acceptance review finding 5: "2) x" with --sourcepos -> start before data-sourcepos;
+    // also verify start=1 (no start attr) and start=0 (start="0" before data-sourcepos).
+    Document:d_ol2 = relay doc_new();
+    int64:r_ol2 = raw node_new(@d_ol2, NodeKind.DocumentNode);
+    int64:ol2 = raw add_child(@d_ol2, r_ol2, NodeKind.List);
+    drop node_set_list(@d_ol2, ol2, raw make_list_data(ListType.Ordered, 2i64, true));
+    drop node_set_sourcepos(@d_ol2, ol2, 1i64, 1i64, 1i64, 4i64);
+    int64:li2 = raw add_child(@d_ol2, ol2, NodeKind.Item);
+    drop node_set_sourcepos(@d_ol2, li2, 1i64, 1i64, 1i64, 4i64);
+    int64:p2 = raw add_child(@d_ol2, li2, NodeKind.Paragraph);
+    drop node_set_sourcepos(@d_ol2, p2, 1i64, 4i64, 1i64, 4i64);
+    drop put_text(@d_ol2, p2, "x");
+    string:out_ol2 = relay render_html(d_ol2, r_ol2, sp_on);
+    if (!(raw expect_eq(
+        "sourcepos ol start=2 (finding 5)",
+        out_ol2,
+        "<ol start=\"2\" data-sourcepos=\"1:1-1:4\">\n<li data-sourcepos=\"1:1-1:4\">x</li>\n</ol>\n"
+    ))) { pass 92i32; }
+
+    Document:d_ol10 = relay doc_new();
+    int64:r_ol10 = raw node_new(@d_ol10, NodeKind.DocumentNode);
+    int64:ol1 = raw add_child(@d_ol10, r_ol10, NodeKind.List);
+    drop node_set_list(@d_ol10, ol1, raw make_list_data(ListType.Ordered, 1i64, true));
+    drop node_set_sourcepos(@d_ol10, ol1, 1i64, 1i64, 1i64, 4i64);
+    int64:li1 = raw add_child(@d_ol10, ol1, NodeKind.Item);
+    drop node_set_sourcepos(@d_ol10, li1, 1i64, 1i64, 1i64, 4i64);
+    drop put_para_text(@d_ol10, li1, "a");
+    int64:ol0 = raw add_child(@d_ol10, r_ol10, NodeKind.List);
+    drop node_set_list(@d_ol10, ol0, raw make_list_data(ListType.Ordered, 0i64, true));
+    drop node_set_sourcepos(@d_ol10, ol0, 3i64, 1i64, 3i64, 4i64);
+    int64:li0 = raw add_child(@d_ol10, ol0, NodeKind.Item);
+    drop node_set_sourcepos(@d_ol10, li0, 3i64, 1i64, 3i64, 4i64);
+    drop put_para_text(@d_ol10, li0, "b");
+    string:out_ol10 = relay render_html(d_ol10, r_ol10, sp_on);
+    if (!(raw expect_eq(
+        "sourcepos ol start=1 and start=0",
+        out_ol10,
+        "<ol data-sourcepos=\"1:1-1:4\">\n<li data-sourcepos=\"1:1-1:4\">a</li>\n</ol>\n<ol start=\"0\" data-sourcepos=\"3:1-3:4\">\n<li data-sourcepos=\"3:1-3:4\">b</li>\n</ol>\n"
+    ))) { pass 93i32; }
 
     pass 0i32;
 };
