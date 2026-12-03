@@ -1,0 +1,15 @@
+mod:probe_main;
+use "../cm_buffer.npk".{Options};
+use "./probe_lib.npk".{check_opts};
+pub func:failsafe = int32(Error:e) {
+    pick (e) {
+        (Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted,
+         MachineFault, DivByZero, DivOverflow, IntOverflow, OutOfBounds,
+         DecreasesViolated, CastRange) { exit 91i32; },
+        (*) { exit 92i32; }
+    }
+};
+pub func:main = int32(cstring[]:_args) {
+    Options:o = Options{ sourcepos: true, hardbreaks: true, nobreaks: true, unsafe: true, validate_utf8: true, smart: true };
+    exit (raw check_opts(o));
+};
