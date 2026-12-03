@@ -758,6 +758,44 @@ func:handle_entity = NIL(Subject->:subj, InlPool->:pool, string:input) {
     pass NIL;
 };
 
+// cmark's make_autolink + cmark_clean_autolink + make_str_with_entities:
+// decodes HTML entity and numeric character references in both the link URL
+// and its displayed text literal, without backslash unescaping.
+func:append_autolink = NIL(InlPool->:pool, string:input, Chunk:raw_chunk, bool:is_email) {
+    int64:lo = raw_chunk.off;
+    int64:hi = raw_chunk.off + raw_chunk.len;
+    while (lo < hi && (raw is_cmark_space(raw byte_or_eof(input, lo)))) decreases hi - lo {
+        lo = lo + 1i64;
+    }
+    while (hi > lo && (raw is_cmark_space(raw byte_or_eof(input, hi - 1i64)))) decreases hi - lo {
+        hi = hi - 1i64;
+    }
+    Chunk:trimmed = Chunk{ off: lo, len: hi - lo };
+
+    Buffer:text_buf = relay buffer_create();
+    discard(relay unescape_entities_into(@text_buf, input, trimmed));
+    string:label_text = raw buffer_detach(move(text_buf));
+
+    string:dest_url = "";
+    if (trimmed.len > 0i64) {
+        if (is_email) {
+            Buffer:url_buf = relay buffer_create();
+            discard(relay buffer_puts(@url_buf, "mailto:"));
+            discard(relay buffer_puts(@url_buf, label_text));
+            dest_url = raw buffer_detach(move(url_buf));
+        } else {
+            dest_url = relay label_text.clone();
+        }
+    }
+
+    int64:ln = raw inl_new(pool, NodeKind.Link, "");
+    pool.nodes[ln].url = move(dest_url);
+    int64:tn = raw inl_new(pool, NodeKind.Text, move(label_text));
+    drop inl_append(pool, ln, tn);
+    drop inl_append(pool, 0i64, ln);
+    pass NIL;
+};
+
 // Autolinks and inline raw HTML, enforcing INTERFACES.md Part 4 caller duties
 // and linear-time skip guards on unclosed sequences.
 func:handle_pointy_brace = NIL(Subject->:subj, InlPool->:pool, string:input) {
@@ -766,27 +804,15 @@ func:handle_pointy_brace = NIL(Subject->:subj, InlPool->:pool, string:input) {
 
     int64:uri_len = raw scan_autolink_uri(input, pos);
     if (uri_len > 0i64) {
-        string:uri = relay string_slice(input, pos, pos + uri_len - 1i64);
-        string:uri_text = relay uri.clone();
         subj.pos = pos + uri_len;
-        int64:ln = raw inl_new(pool, NodeKind.Link, "");
-        pool.nodes[ln].url = move(uri);
-        int64:tn = raw inl_new(pool, NodeKind.Text, move(uri_text));
-        drop inl_append(pool, ln, tn);
-        drop inl_append(pool, 0i64, ln);
+        discard(relay append_autolink(pool, input, Chunk{ off: pos, len: uri_len - 1i64 }, false));
         pass NIL;
     }
 
     int64:email_len = raw scan_autolink_email(input, pos);
     if (email_len > 0i64) {
-        string:email = relay string_slice(input, pos, pos + email_len - 1i64);
-        string:mailto = string_concat("mailto:", email);
         subj.pos = pos + email_len;
-        int64:ln = raw inl_new(pool, NodeKind.Link, "");
-        pool.nodes[ln].url = move(mailto);
-        int64:tn = raw inl_new(pool, NodeKind.Text, move(email));
-        drop inl_append(pool, ln, tn);
-        drop inl_append(pool, 0i64, ln);
+        discard(relay append_autolink(pool, input, Chunk{ off: pos, len: email_len - 1i64 }, true));
         pass NIL;
     }
 

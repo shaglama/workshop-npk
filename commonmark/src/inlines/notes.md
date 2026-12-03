@@ -1,3 +1,43 @@
+Queue line done: 3. `next` — **fix round: entity references not decoded inside autolinks** (src/inlines/). Management's acceptance review (2026-12-03, `results/top/2026-12-03-commonmark-acceptance-review` in the exchange), finding 1: cmark decodes entity and numeric character references inside autolinks (its `cmark_clean_autolink` unescapes them); the port escapes the `&` again on output. Word for word from the review: `<http://a/&amp;>`: cmark gives `<a href="http://a/&amp;">http://a/&amp;</a>`; the port gives `<a href="http://a/&amp;amp;">http://a/&amp;amp;</a>`. `<http://a/&#35;>`: cmark gives `href="http://a/#"`, text `http://a/#`; the port gives `href="http://a/&amp;#35;"`. `<tp:&#0;>`: cmark gives `href="tp:%EF%BF%BD"`; the port gives `href="tp:&amp;#0;"`. Entities in ordinary links already match cmark; the difference is specific to autolinks. Add all three cases to the inlines writer checks so it stays fixed; checks pass at -O0 and -O2. **model: Carbon** — the autolink path is his inlines code, and his inlines delivery was the most exacting in the port.
+
+# Part 8 (`inlines` / `cm_inlines`) autolink entity fix — Carbon (Google), 2026-12-03
+
+## What changed
+
+- **`cm_inlines.npk` (`append_autolink` / `handle_pointy_brace`).** Replaced raw slicing of URI and email autolinks with `append_autolink`, mirroring `cmark` 0.31.2's `make_autolink` + `cmark_clean_autolink` + `make_str_with_entities`: trims ASCII whitespace before decoding (preserving any entity-decoded whitespace), unescapes HTML entity and numeric character references through `cm_escape`'s `unescape_entities_into` (without backslash unescaping), and stores the decoded string in both the `Link` destination (`mailto:`-prefixed for email autolinks) and its child `Text` literal.
+- **`checks/cases.py` (+4 cases, 62 total).** Added all three acceptance-review cases (`autolinks-entity-amp` on `<http://a/&amp;>`, `autolinks-entity-num-hash` on `<http://a/&#35;>`, `autolinks-entity-num-nul` on `<tp:&#0;>`) plus `autolinks-entity-named-hex-backslash-nonentity` covering named non-ASCII entities (`&ouml;`), hexadecimal numeric references (`&#x23;&#X41;`), literal backslash retention before a decoded entity (`\&amp;` -> `\&`), and unrecognized/unterminated entity preservation (`&MadeUpEntity;&copy`).
+
+## Verification
+
+Run from the repository root:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 commonmark/src/inlines/checks/check.py
+```
+
+Compiler pin `3a45b7c4`, Ubuntu LLVM / LLD `20.1.2`:
+
+- `pin/npkc` SHA-256: `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`
+- `pin/npkrt.o` SHA-256: `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`
+
+| Suite | `-O0` | `-O2` |
+| --- | --- | --- |
+| Spec-worked fixture batch (`checks/cases.py`, 62 cases) | 62/62 PASS, exit 0, empty stderr | 62/62 PASS, exit 0, empty stderr |
+| Programmatic self-checks (rootless/empty docs, raw `0x00`/`0xFF`, linear-time adversarial stress) | PASS | PASS |
+| `-O0` vs `-O2` stdout comparison | Byte-identical (`b5255a6f9b62f577d13e76883a0f6e876e4b924bbb6330d8e4454ba4a0f2ef2e`) | Same |
+
+Full commands, tool versions, hashes, and per-case results are recorded in [check.log](checks/check.log).
+
+- **Mutant & end-to-end checks (in scratch outside the repo).** Three targeted mutants (`raw_both`, `raw_url_only`, `raw_text_only`) were compiled and run at `-O0` and `-O2`; each mutant failed all 4 new autolink-entity cases at both optimization levels. Building `src/driver/cm_main.npk` in scratch at `-O0` and `-O2` verified exact HTML output on `<http://a/&amp;>` (`<p><a href="http://a/&amp;">http://a/&amp;</a></p>`), `<http://a/&#35;>` (`<p><a href="http://a/#">http://a/#</a></p>`), `<tp:&#0;>` (`<p><a href="tp:%EF%BF%BD">tp:</a></p>`, with U+FFFD in text), `<http://a/&ouml;>`, and `<http://a/\&amp;>`, plus `652/652` CommonMark 0.31.2 spec examples under `--unsafe` at both `-O0` and `-O2`.
+
+## Compiler notes
+
+No possible compiler faults observed: no crashes, no `-O0` vs `-O2` differences, and no run-to-run variation.
+
+---
+
+Previous session (2026-12-02):
+
 Queue line done: 2. `next` — **inlines part** (src/inlines/). Brief: `briefs/inlines.md` (posted 2026-11-29). Note the scan seam from `reviews/scan.md`, as for blocks, and the Part 4 caller duty the brief spells out. Nothing else is queued for Carbon until the inlines part is reviewed.
 
 # Part 8 (`inlines` / `cm_inlines`) — Carbon (Google), 2026-12-02

@@ -861,6 +861,55 @@ para
 )
 
 add_case(
+    "autolinks-entity-amp",
+    "<http://a/&amp;>",
+    r"""
+para
+  link |'http://a/&' |''
+    text |'http://a/&'
+""",
+)
+
+add_case(
+    "autolinks-entity-num-hash",
+    "<http://a/&#35;>",
+    r"""
+para
+  link |'http://a/#' |''
+    text |'http://a/#'
+""",
+)
+
+add_case(
+    "autolinks-entity-num-nul",
+    "<tp:&#0;>",
+    r"""
+para
+  link |'tp:\ufffd' |''
+    text |'tp:\ufffd'
+""",
+)
+
+add_case(
+    "autolinks-entity-named-hex-backslash-nonentity",
+    r"<http://a/&ouml;> | <http://a/&#x23;&#X41;> | <http://a/\&amp;> | <http://a/&MadeUpEntity;&copy>",
+    r"""
+para
+  link |'http://a/ö' |''
+    text |'http://a/ö'
+  text |' | '
+  link |'http://a/#A' |''
+    text |'http://a/#A'
+  text |' | '
+  link |'http://a/\\&' |''
+    text |'http://a/\\&'
+  text |' | '
+  link |'http://a/&MadeUpEntity;&copy' |''
+    text |'http://a/&MadeUpEntity;&copy'
+""",
+)
+
+add_case(
     "autolinks-non-matches",
     r"<> | < https://foo.bar > | <m:abc> | <foo.bar.baz> | <foo\+@bar.example.com>",
     r"""

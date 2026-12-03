@@ -4,7 +4,7 @@ Writer: Carbon (Google)
 Compiler commit: 3a45b7c4
 pin/npkc sha256: 23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0
 pin/npkrt.o sha256: c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e
-encoded fixture batch (58 cases, 7364 bytes) sha256: 4bd02e0f86c4b9a68180c04fb4f192fe6aa7d2562d2a3a7cf776ba227a139b53
+encoded fixture batch (62 cases, 7712 bytes) sha256: dbeb54f903e9d80b3f1301d8ee0293bced483bb7846ef53bee1c021f15b5c21e
 
 $ opt-20 --version
 Ubuntu LLVM version 20.1.2
@@ -69,13 +69,13 @@ $ ld.lld-20 --version
 Ubuntu LLD 20.1.2 (compatible with GNU linkers)
 
 Compile Nitpick source to LLVM IR:
-$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines.ll
+$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines.ll
 
 Build and run (-O0):
-$ opt-20 -O0 -S commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines.ll -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O0.ll
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O0.o
-$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O0 commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O0.o pin/npkrt.o
-$ commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O0 < batch(58 cases)
+$ opt-20 -O0 -S commonmark/src/inlines/checks/build-_3mui7j4/check_inlines.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.ll
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0 commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O0 < batch(62 cases)
 PASS -O0 esc-all-ascii-punct
 PASS -O0 esc-non-punct
 PASS -O0 esc-double-backslash-emph
@@ -110,6 +110,10 @@ PASS -O0 link-references-nested-and-precedence
 PASS -O0 images-all-forms
 PASS -O0 link-ref-budget-exhaustion
 PASS -O0 autolinks-uri-and-email
+PASS -O0 autolinks-entity-amp
+PASS -O0 autolinks-entity-num-hash
+PASS -O0 autolinks-entity-num-nul
+PASS -O0 autolinks-entity-named-hex-backslash-nonentity
 PASS -O0 autolinks-non-matches
 PASS -O0 html-inline-valid-tags
 PASS -O0 html-inline-invalid-tags
@@ -135,13 +139,13 @@ PASS -O0 smart-on-dashes-and-ellipses
 PASS -O0 smart-on-escaped-punctuation
 PASS -O0 smart-off-ascii-preserved
 PASS -O0 programmatic self-checks (rootless, empty, binary bytes, linear-time stress)
--O0 summary: 58/58 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
+-O0 summary: 62/62 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
 
 Build and run (-O2):
-$ opt-20 -O2 -S commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines.ll -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O2.ll
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O2.o
-$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O2 commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O2.o pin/npkrt.o
-$ commonmark/src/inlines/checks/build-hw7xw7tj/check_inlines-O2 < batch(58 cases)
+$ opt-20 -O2 -S commonmark/src/inlines/checks/build-_3mui7j4/check_inlines.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.ll
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2 commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-_3mui7j4/check_inlines-O2 < batch(62 cases)
 PASS -O2 esc-all-ascii-punct
 PASS -O2 esc-non-punct
 PASS -O2 esc-double-backslash-emph
@@ -176,6 +180,10 @@ PASS -O2 link-references-nested-and-precedence
 PASS -O2 images-all-forms
 PASS -O2 link-ref-budget-exhaustion
 PASS -O2 autolinks-uri-and-email
+PASS -O2 autolinks-entity-amp
+PASS -O2 autolinks-entity-num-hash
+PASS -O2 autolinks-entity-num-nul
+PASS -O2 autolinks-entity-named-hex-backslash-nonentity
 PASS -O2 autolinks-non-matches
 PASS -O2 html-inline-valid-tags
 PASS -O2 html-inline-invalid-tags
@@ -201,8 +209,8 @@ PASS -O2 smart-on-dashes-and-ellipses
 PASS -O2 smart-on-escaped-punctuation
 PASS -O2 smart-off-ascii-preserved
 PASS -O2 programmatic self-checks (rootless, empty, binary bytes, linear-time stress)
--O2 summary: 58/58 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
+-O2 summary: 62/62 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
 
--O0 vs -O2 byte-identical stdout verified (sha256: a72467ee009dc507b3faa13437ab7cd0097de9c240915fa1da562fa9c339675a)
+-O0 vs -O2 byte-identical stdout verified (sha256: b5255a6f9b62f577d13e76883a0f6e876e4b924bbb6330d8e4454ba4a0f2ef2e)
 
 Overall writer checks: PASS
