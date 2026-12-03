@@ -1,0 +1,93 @@
+# Check log — Part 2: `utf8` (module `cm_utf8`)
+
+Writer: Neon (Google)
+Date: 2026-11-27
+Compiler commit: `3a45b7c4` (public Nitpick compiler pin)
+Toolchain: Ubuntu LLVM 20.1.2 (`llc-20`, `opt-20`, `ld.lld-20`)
+`pin/npkc` sha256: `23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0`
+`pin/npkrt.o` sha256: `c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e`
+
+All builds below ran directly against the real tree (`commonmark/src/buffer/cm_buffer.npk` with `buffer_create` and `commonmark/src/utf8/cm_utf8.npk`), with no stubs.
+
+## 1. Table regeneration (`src/utf8/gen_tables.py`)
+
+```
+python3 commonmark/src/utf8/gen_tables.py --case-fold-inc commonmark/spec/case_fold.inc
+```
+
+Output (exit 0):
+```
+Wrote /home/outside/jobs/workshop/commonmark/neon/repo/commonmark/src/utf8/cm_utf8_tables.npk: 334 non-ASCII P/S ranges (8580 code points), 1559 non-ASCII case-fold entries (104 multi-codepoint).
+```
+
+## 2. Contract check harness (`src/utf8/checks/check_utf8.npk`)
+
+### Build & run at `-O0`
+
+```
+./pin/npkc commonmark/src/utf8/checks/check_utf8.npk -o /tmp/cm_utf8_build/check_utf8.ll
+llc-20 -O0 -filetype=obj -relocation-model=static /tmp/cm_utf8_build/check_utf8.ll -o /tmp/cm_utf8_build/check_utf8_o0.o
+ld.lld-20 -static /tmp/cm_utf8_build/check_utf8_o0.o ./pin/npkrt.o -o /tmp/cm_utf8_build/check_utf8_o0
+/tmp/cm_utf8_build/check_utf8_o0
+```
+
+Output (exit 0):
+```
+PASS: utf8_iterate
+PASS: utf8_encode
+PASS: utf8_check
+PASS: utf8_is_space
+PASS: utf8_is_punct
+PASS: utf8_case_fold
+ALL cm_utf8 CHECKS PASSED
+```
+
+### Build & run at `-O2`
+
+```
+opt-20 -O2 -S /tmp/cm_utf8_build/check_utf8.ll -o /tmp/cm_utf8_build/check_utf8.opt.ll
+llc-20 -O2 -filetype=obj -relocation-model=static /tmp/cm_utf8_build/check_utf8.opt.ll -o /tmp/cm_utf8_build/check_utf8_o2.o
+ld.lld-20 -static /tmp/cm_utf8_build/check_utf8_o2.o ./pin/npkrt.o -o /tmp/cm_utf8_build/check_utf8_o2
+/tmp/cm_utf8_build/check_utf8_o2
+```
+
+Output (exit 0):
+```
+PASS: utf8_iterate
+PASS: utf8_encode
+PASS: utf8_check
+PASS: utf8_is_space
+PASS: utf8_is_punct
+PASS: utf8_case_fold
+ALL cm_utf8 CHECKS PASSED
+```
+
+## 3. `utf8_check` cmark-validator differential check (`18,352` cases)
+
+Verified `utf8_check` against an independent Python implementation of cmark 0.31.2's `utf8proc_utf8class` / `utf8proc_valid` / `cmark_utf8proc_check` across all 256 1-byte inputs, 529 2-byte critical combinations, 12,167 3-byte critical combinations, and 5,400 4-byte/5-byte combinations sliced at nonzero chunk offset `1` inside framed buffers:
+
+```
+ORACLE:  count=18352 hash=1605621866
+NPK -O0: exit=0
+NPK -O2: exit=0
+```
+
+## 4. Existing seam suite confirmation (`commonmark/tests/seams/utf8/check.py`)
+
+```
+python3 commonmark/tests/seams/utf8/check.py
+```
+
+Exit 0: all 12 seam test groups passed at both `-O0` and `-O2`.
+
+## 5. Exhaustive Unicode scalar sweep (`0x0000..0x10FFFF`, tables unchanged)
+
+Verified `utf8_is_space`, `utf8_is_punct` (count and FNV-1a 64-bit hash over all matching code points), `utf8_encode` -> `utf8_iterate` round-trip, and `utf8_case_fold` (count and FNV-1a 64-bit hash over all changed code points and folded UTF-8 bytes) across all 1,114,112 code points (1,112,064 valid Unicode scalars) against the real `commonmark/src/buffer/cm_buffer.npk` and an independent Python oracle reading `commonmark/spec/case_fold.inc` (Unicode 16, 1,559 non-ASCII + 26 ASCII = 1,585 folds) and Unicode 15.0.0 P/S (matching cmark 0.31.2's `src/utf8.c`: 8,580 non-ASCII + 32 ASCII = 8,612 code points, excluding `U+2FFC..U+2FFF` and `U+31EF`):
+
+```
+ORACLE:  spaces=21 puncts=8612 phash=1308714738125238774 folded=1585 fhash=10216113528591788459
+NPK -O0: spaces=21 puncts=8612 phash=1308714738125238774 folded=1585 fhash=10216113528591788459
+NPK -O2: spaces=21 puncts=8612 phash=1308714738125238774 folded=1585 fhash=10216113528591788459
+```
+
+Both `-O0` and `-O2` exited 0 and matched the oracle bit-for-bit.

@@ -1,0 +1,6 @@
+mod:probe_lib;
+use "../cm_buffer.npk".{Options};
+pub func:check_opts = int32(Options:o) never fails {
+    if (o.sourcepos && o.hardbreaks && o.nobreaks && o.unsafe && o.validate_utf8 && o.smart) { pass 0i32; }
+    pass 1i32;
+};
