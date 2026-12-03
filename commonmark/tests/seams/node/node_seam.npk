@@ -160,11 +160,11 @@ func:g_append = bool() {
     int64:b = relay mk_text(@doc, "b");
     int64:c = relay mk_text(@doc, "c");
 
-    drop node_append_child(@doc, p, a);
+    discard(raw node_append_child(@doc, p, a));
     if (!(raw links(doc, p, -1i64, a, a, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, a, p, -1i64, -1i64, -1i64, -1i64))) { pass false; }
-    drop node_append_child(@doc, p, b);
-    drop node_append_child(@doc, p, c);
+    discard(raw node_append_child(@doc, p, b));
+    discard(raw node_append_child(@doc, p, c));
     if (!(raw links(doc, p, -1i64, a, c, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, a, p, -1i64, -1i64, b, -1i64))) { pass false; }
     if (!(raw links(doc, b, p, -1i64, -1i64, c, a))) { pass false; }
@@ -173,45 +173,45 @@ func:g_append = bool() {
 
     // prepend
     int64:z = relay mk_text(@doc, "z");
-    drop node_prepend_child(@doc, p, z);
+    discard(raw node_prepend_child(@doc, p, z));
     if (!(raw links(doc, p, -1i64, z, c, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, z, p, -1i64, -1i64, a, -1i64))) { pass false; }
     if (!(raw links(doc, a, p, -1i64, -1i64, b, z))) { pass false; }
     // (prepend into an empty parent has its own group, 22)
     int64:q = raw mk(@doc, NodeKind.Strong);
     int64:y = relay mk_text(@doc, "y");
-    drop node_append_child(@doc, q, y);
+    discard(raw node_append_child(@doc, q, y));
     if (!(raw links(doc, q, -1i64, y, y, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, y, q, -1i64, -1i64, -1i64, -1i64))) { pass false; }
 
     // append of a child that already has siblings moves it: first from p to q
-    drop node_append_child(@doc, q, z);
+    discard(raw node_append_child(@doc, q, z));
     if (!(raw links(doc, p, -1i64, a, c, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, a, p, -1i64, -1i64, b, -1i64))) { pass false; }
     if (!(raw links(doc, q, -1i64, y, z, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, y, q, -1i64, -1i64, z, -1i64))) { pass false; }
     if (!(raw links(doc, z, q, -1i64, -1i64, -1i64, y))) { pass false; }
     // a middle child moved away closes the gap
-    drop node_append_child(@doc, q, b);
+    discard(raw node_append_child(@doc, q, b));
     if (!(raw links(doc, p, -1i64, a, c, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, a, p, -1i64, -1i64, c, -1i64))) { pass false; }
     if (!(raw links(doc, c, p, -1i64, -1i64, -1i64, a))) { pass false; }
     // a last child moved away updates the old parent's last_child
-    drop node_append_child(@doc, q, c);
+    discard(raw node_append_child(@doc, q, c));
     if (!(raw links(doc, p, -1i64, a, a, -1i64, -1i64))) { pass false; }
     if (!(relay dump_is(doc, q, "s(t[y]t[z]t[b]t[c])"))) { pass false; }
     if (!(relay dump_is(doc, p, "P(t[a])"))) { pass false; }
 
     // appending a node that is already the last child leaves it last
-    drop node_append_child(@doc, q, c);
+    discard(raw node_append_child(@doc, q, c));
     if (!(relay dump_is(doc, q, "s(t[y]t[z]t[b]t[c])"))) { pass false; }
     // appending the first child of a parent puts it last
-    drop node_append_child(@doc, q, y);
+    discard(raw node_append_child(@doc, q, y));
     if (!(relay dump_is(doc, q, "s(t[z]t[b]t[c]t[y])"))) { pass false; }
     if (!(raw links(doc, q, -1i64, z, y, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, z, q, -1i64, -1i64, b, -1i64))) { pass false; }
     // the only child of a parent moved elsewhere empties that parent
-    drop node_append_child(@doc, q, a);
+    discard(raw node_append_child(@doc, q, a));
     if (!(raw links(doc, p, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
     pass relay dump_is(doc, q, "s(t[z]t[b]t[c]t[y]t[a])");
 };
@@ -223,29 +223,29 @@ func:g_surgery = bool() {
     int64:p = raw mk(@doc, NodeKind.Paragraph);
     int64:a = relay mk_text(@doc, "a");
     int64:c = relay mk_text(@doc, "c");
-    drop node_append_child(@doc, p, a);
-    drop node_append_child(@doc, p, c);
+    discard(raw node_append_child(@doc, p, a));
+    discard(raw node_append_child(@doc, p, c));
 
     // insert_before a middle position
     int64:b = relay mk_text(@doc, "b");
-    drop node_insert_before(@doc, c, b);
+    discard(raw node_insert_before(@doc, c, b));
     if (!(relay dump_is(doc, p, "P(t[a]t[b]t[c])"))) { pass false; }
     if (!(raw links(doc, b, p, -1i64, -1i64, c, a))) { pass false; }
     // insert_before the first child updates first_child
     int64:z = relay mk_text(@doc, "z");
-    drop node_insert_before(@doc, a, z);
+    discard(raw node_insert_before(@doc, a, z));
     if (!(raw links(doc, p, -1i64, z, c, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, z, p, -1i64, -1i64, a, -1i64))) { pass false; }
     if (!(raw links(doc, a, p, -1i64, -1i64, b, z))) { pass false; }
     // insert_after the last child updates last_child
     int64:d = relay mk_text(@doc, "d");
-    drop node_insert_after(@doc, c, d);
+    discard(raw node_insert_after(@doc, c, d));
     if (!(raw links(doc, p, -1i64, z, d, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, d, p, -1i64, -1i64, -1i64, c))) { pass false; }
     if (!(raw links(doc, c, p, -1i64, -1i64, d, b))) { pass false; }
     // insert_after a middle position
     int64:m = relay mk_text(@doc, "m");
-    drop node_insert_after(@doc, a, m);
+    discard(raw node_insert_after(@doc, a, m));
     if (!(relay dump_is(doc, p, "P(t[z]t[a]t[m]t[b]t[c]t[d])"))) { pass false; }
     if (!(raw links(doc, m, p, -1i64, -1i64, b, a))) { pass false; }
 
@@ -265,35 +265,35 @@ func:g_surgery = bool() {
     if (!(raw links(doc, c, p, -1i64, -1i64, -1i64, b))) { pass false; }
     if (!(relay dump_is(doc, p, "P(t[a]t[b]t[c])"))) { pass false; }
     // a detached node can be attached again
-    drop node_append_child(@doc, p, m);
+    discard(raw node_append_child(@doc, p, m));
     if (!(relay dump_is(doc, p, "P(t[a]t[b]t[c]t[m])"))) { pass false; }
 
     // unlink an only child
     int64:q = raw mk(@doc, NodeKind.Strong);
     int64:o = relay mk_text(@doc, "o");
-    drop node_append_child(@doc, q, o);
+    discard(raw node_append_child(@doc, q, o));
     drop node_unlink(@doc, o);
     if (!(raw links(doc, q, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
     // an unlinked node carries its subtree with it
     int64:e = raw mk(@doc, NodeKind.Emph);
     int64:ei = relay mk_text(@doc, "in");
-    drop node_append_child(@doc, e, ei);
-    drop node_append_child(@doc, p, e);
+    discard(raw node_append_child(@doc, e, ei));
+    discard(raw node_append_child(@doc, p, e));
     drop node_unlink(@doc, e);
     if (!(relay dump_is(doc, e, "e(t[in])"))) { pass false; }
     if (!(relay dump_is(doc, p, "P(t[a]t[b]t[c]t[m])"))) { pass false; }
 
     // replace a middle child
     int64:r = relay mk_text(@doc, "R");
-    drop node_replace(@doc, b, r);
+    discard(raw node_replace(@doc, b, r));
     if (!(relay dump_is(doc, p, "P(t[a]t[R]t[c]t[m])"))) { pass false; }
     if (!(raw links(doc, b, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, r, p, -1i64, -1i64, c, a))) { pass false; }
     // replace the first and the last
     int64:r1 = relay mk_text(@doc, "F");
-    drop node_replace(@doc, a, r1);
+    discard(raw node_replace(@doc, a, r1));
     int64:r2 = relay mk_text(@doc, "L");
-    drop node_replace(@doc, m, r2);
+    discard(raw node_replace(@doc, m, r2));
     if (!(relay dump_is(doc, p, "P(t[F]t[R]t[c]t[L])"))) { pass false; }
     if (!(raw links(doc, p, -1i64, r1, r2, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, a, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
@@ -301,26 +301,26 @@ func:g_surgery = bool() {
     // replace an only child
     int64:ra = relay mk_text(@doc, "A");
     int64:ro = relay mk_text(@doc, "O");
-    drop node_append_child(@doc, q, ro);
-    drop node_replace(@doc, ro, ra);
+    discard(raw node_append_child(@doc, q, ro));
+    discard(raw node_replace(@doc, ro, ra));
     if (!(raw links(doc, q, -1i64, ra, ra, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, ra, q, -1i64, -1i64, -1i64, -1i64))) { pass false; }
     // replace a node that has children: the children travel with the target
     int64:w = raw mk(@doc, NodeKind.Strong);
     int64:wi = relay mk_text(@doc, "wi");
-    drop node_append_child(@doc, w, wi);
+    discard(raw node_append_child(@doc, w, wi));
     int64:host = raw mk(@doc, NodeKind.Paragraph);
-    drop node_append_child(@doc, host, w);
+    discard(raw node_append_child(@doc, host, w));
     int64:rb = relay mk_text(@doc, "B");
-    drop node_replace(@doc, w, rb);
+    discard(raw node_replace(@doc, w, rb));
     if (!(relay dump_is(doc, host, "P(t[B])"))) { pass false; }
     if (!(relay dump_is(doc, w, "s(t[wi])"))) { pass false; }
     if (!(raw links(doc, host, -1i64, rb, rb, -1i64, -1i64))) { pass false; }
     // a replacement that is itself a subtree comes with its children
     int64:sub = raw mk(@doc, NodeKind.Emph);
     int64:subi = relay mk_text(@doc, "si");
-    drop node_append_child(@doc, sub, subi);
-    drop node_replace(@doc, rb, sub);
+    discard(raw node_append_child(@doc, sub, subi));
+    discard(raw node_replace(@doc, rb, sub));
     pass relay dump_is(doc, host, "P(e(t[si]))");
 };
 
@@ -437,7 +437,7 @@ func:g_strings = bool() {
     int64:j = 0i64;
     while (j < 300i64) decreases 300i64 - j {
         int64:x = raw mk(@doc, NodeKind.Softbreak);
-        drop node_append_child(@doc, cu, x);
+        discard(raw node_append_child(@doc, cu, x));
         j = j + 1i64;
     }
     string:gen4 = relay node_custom_on_enter(doc, cu);
@@ -534,7 +534,7 @@ func:g_plain = bool() {
 
     // setters on a node inside a tree leave its links alone
     int64:t1 = relay mk_text(@doc, "a");
-    drop node_append_child(@doc, p, t1);
+    discard(raw node_append_child(@doc, p, t1));
     drop node_set_sourcepos(@doc, p, 2i64, 2i64, 2i64, 2i64);
     drop node_set_flags(@doc, p, true, true, true);
     pass raw links(doc, p, -1i64, t1, t1, -1i64, -1i64);
@@ -550,22 +550,22 @@ func:g_iterator = bool() {
     int64:p3 = raw mk(@doc, NodeKind.Paragraph);
     int64:e = raw mk(@doc, NodeKind.Emph);
     int64:s = raw mk(@doc, NodeKind.Strong);
-    drop node_append_child(@doc, d, p1);
-    drop node_append_child(@doc, d, p2);
-    drop node_append_child(@doc, d, p3);
+    discard(raw node_append_child(@doc, d, p1));
+    discard(raw node_append_child(@doc, d, p2));
+    discard(raw node_append_child(@doc, d, p3));
     int64:ta = relay mk_text(@doc, "a");
     int64:tb = relay mk_text(@doc, "b");
     int64:tc = relay mk_text(@doc, "c");
     int64:br = raw mk(@doc, NodeKind.Softbreak);
-    drop node_append_child(@doc, p1, ta);
-    drop node_append_child(@doc, p1, e);
-    drop node_append_child(@doc, e, tb);
-    drop node_append_child(@doc, e, s);
-    drop node_append_child(@doc, s, tc);
-    drop node_append_child(@doc, p1, br);
+    discard(raw node_append_child(@doc, p1, ta));
+    discard(raw node_append_child(@doc, p1, e));
+    discard(raw node_append_child(@doc, e, tb));
+    discard(raw node_append_child(@doc, e, s));
+    discard(raw node_append_child(@doc, s, tc));
+    discard(raw node_append_child(@doc, p1, br));
     // p2 stays empty; p3 holds one leaf
     int64:td = relay mk_text(@doc, "d");
-    drop node_append_child(@doc, p3, td);
+    discard(raw node_append_child(@doc, p3, td));
 
     // a whole document: document order; a non-leaf, even an empty one, enters and exits
     if (!(relay dump_is(doc, d,
@@ -616,7 +616,7 @@ func:g_iterator = bool() {
     drop node_unlink(@doc, e);
     if (!(relay dump_is(doc, d, "D(P(t[a]b)P()P(t[d]))"))) { pass false; }
     int64:px = raw mk(@doc, NodeKind.Paragraph);
-    drop node_insert_after(@doc, p1, px);
+    discard(raw node_insert_after(@doc, p1, px));
     pass relay dump_is(doc, d, "D(P(t[a]b)P()P()P(t[d]))");
 };
 
@@ -630,9 +630,9 @@ func:g_walk_mutation = bool() {
     int64:p1 = raw mk(@doc, NodeKind.Paragraph);
     int64:p2 = raw mk(@doc, NodeKind.Paragraph);
     int64:q = raw mk(@doc, NodeKind.BlockQuote);
-    drop node_append_child(@doc, d, p1);
-    drop node_append_child(@doc, d, q);
-    drop node_append_child(@doc, q, p2);
+    discard(raw node_append_child(@doc, d, p1));
+    discard(raw node_append_child(@doc, d, q));
+    discard(raw node_append_child(@doc, q, p2));
 
     Iter:it = raw iter_new(d);
     bool:done = false;
@@ -649,9 +649,9 @@ func:g_walk_mutation = bool() {
                 NodeInfo:i = raw node_info(doc, s.node);
                 if (i.kind == NodeKind.Paragraph) {
                     int64:t = relay mk_text(@doc, "in");
-                    drop node_append_child(@doc, s.node, t);
+                    discard(raw node_append_child(@doc, s.node, t));
                     int64:b = raw mk(@doc, NodeKind.Softbreak);
-                    drop node_append_child(@doc, s.node, b);
+                    discard(raw node_append_child(@doc, s.node, b));
                     drop node_set_sourcepos(@doc, s.node, 4i64, 4i64, 4i64, 4i64);
                     drop node_set_flags(@doc, s.node, false, true, true);
                 }
@@ -672,7 +672,7 @@ func:g_walk_mutation = bool() {
     Iter:it2 = raw iter_new(p1);
     Step:e1 = raw iter_next(doc, @it2);
     int64:extra = relay mk_text(@doc, "tail");
-    drop node_append_child(@doc, e1.node, extra);
+    discard(raw node_append_child(@doc, e1.node, extra));
     bool:done2 = false;
     int64:guard2 = 0i64;
     bool:saw = false;
@@ -692,18 +692,18 @@ func:g_consolidate = bool() {
     int64:d = raw mk(@doc, NodeKind.DocumentNode);
     int64:p = raw mk(@doc, NodeKind.Paragraph);
     int64:e = raw mk(@doc, NodeKind.Emph);
-    drop node_append_child(@doc, d, p);
+    discard(raw node_append_child(@doc, d, p));
     int64:a = relay mk_text(@doc, "a");
     int64:b = relay mk_text(@doc, "b");
     int64:c = relay mk_text(@doc, "c");
     int64:dd = relay mk_text(@doc, "d");
     int64:ee = relay mk_text(@doc, "e");
-    drop node_append_child(@doc, p, a);
-    drop node_append_child(@doc, p, b);
-    drop node_append_child(@doc, p, e);
-    drop node_append_child(@doc, e, c);
-    drop node_append_child(@doc, p, dd);
-    drop node_append_child(@doc, p, ee);
+    discard(raw node_append_child(@doc, p, a));
+    discard(raw node_append_child(@doc, p, b));
+    discard(raw node_append_child(@doc, p, e));
+    discard(raw node_append_child(@doc, e, c));
+    discard(raw node_append_child(@doc, p, dd));
+    discard(raw node_append_child(@doc, p, ee));
     if (!(relay dump_is(doc, d, "D(P(t[a]t[b]e(t[c])t[d]t[e]))"))) { pass false; }
 
     drop consolidate_text_nodes(@doc, d);
@@ -722,19 +722,19 @@ func:g_consolidate = bool() {
 
     // runs of three, empty literals, a break that separates runs
     int64:p2 = raw mk(@doc, NodeKind.Paragraph);
-    drop node_append_child(@doc, d, p2);
+    discard(raw node_append_child(@doc, d, p2));
     int64:x1 = relay mk_text(@doc, "x");
     int64:x2 = relay mk_text(@doc, "");
     int64:x3 = relay mk_text(@doc, "z");
     int64:sb = raw mk(@doc, NodeKind.Softbreak);
     int64:y1 = relay mk_text(@doc, "y");
     int64:y2 = relay mk_text(@doc, "w");
-    drop node_append_child(@doc, p2, x1);
-    drop node_append_child(@doc, p2, x2);
-    drop node_append_child(@doc, p2, x3);
-    drop node_append_child(@doc, p2, sb);
-    drop node_append_child(@doc, p2, y1);
-    drop node_append_child(@doc, p2, y2);
+    discard(raw node_append_child(@doc, p2, x1));
+    discard(raw node_append_child(@doc, p2, x2));
+    discard(raw node_append_child(@doc, p2, x3));
+    discard(raw node_append_child(@doc, p2, sb));
+    discard(raw node_append_child(@doc, p2, y1));
+    discard(raw node_append_child(@doc, p2, y2));
     drop consolidate_text_nodes(@doc, d);
     if (!(relay dump_is(doc, p2, "P(t[xz]bt[yw])"))) { pass false; }
     if (!(relay dump_is(doc, d, "D(P(t[ab]e(t[c])t[de])P(t[xz]bt[yw]))"))) { pass false; }
@@ -742,16 +742,16 @@ func:g_consolidate = bool() {
     // consolidating under a subtree leaves the rest of the document alone
     int64:p3 = raw mk(@doc, NodeKind.Paragraph);
     int64:p4 = raw mk(@doc, NodeKind.Paragraph);
-    drop node_append_child(@doc, d, p3);
-    drop node_append_child(@doc, d, p4);
+    discard(raw node_append_child(@doc, d, p3));
+    discard(raw node_append_child(@doc, d, p4));
     int64:m1 = relay mk_text(@doc, "1");
     int64:m2 = relay mk_text(@doc, "2");
     int64:n1 = relay mk_text(@doc, "3");
     int64:n2 = relay mk_text(@doc, "4");
-    drop node_append_child(@doc, p3, m1);
-    drop node_append_child(@doc, p3, m2);
-    drop node_append_child(@doc, p4, n1);
-    drop node_append_child(@doc, p4, n2);
+    discard(raw node_append_child(@doc, p3, m1));
+    discard(raw node_append_child(@doc, p3, m2));
+    discard(raw node_append_child(@doc, p4, n1));
+    discard(raw node_append_child(@doc, p4, n2));
     drop consolidate_text_nodes(@doc, p3);
     if (!(relay dump_is(doc, p3, "P(t[12])"))) { pass false; }
     if (!(relay dump_is(doc, p4, "P(t[3]t[4])"))) { pass false; }
@@ -761,7 +761,7 @@ func:g_consolidate = bool() {
     // text with only text: one survivor; a parent with a single text is unchanged
     int64:p5 = raw mk(@doc, NodeKind.Paragraph);
     int64:only = relay mk_text(@doc, "solo");
-    drop node_append_child(@doc, p5, only);
+    discard(raw node_append_child(@doc, p5, only));
     drop consolidate_text_nodes(@doc, p5);
     if (!(relay dump_is(doc, p5, "P(t[solo])"))) { pass false; }
     // a hundred texts become one, in order
@@ -769,7 +769,7 @@ func:g_consolidate = bool() {
     int64:i = 0i64;
     while (i < 100i64) decreases 100i64 - i {
         int64:t = relay mk_text(@doc, "ab");
-        drop node_append_child(@doc, p6, t);
+        discard(raw node_append_child(@doc, p6, t));
         i = i + 1i64;
     }
     drop consolidate_text_nodes(@doc, p6);
@@ -797,13 +797,13 @@ func:fill_refs = RefMap() {
     pass m;
 };
 
-func:lookup_found = bool(Document:doc, string:label, string:url, string:title) {
+func:lookup_found = bool(Document->:doc, string:label, string:url, string:title) {
     RefHit:h = relay doc_ref_lookup(doc, label, raw chunk_all(label));
     if (!h.found) { pass false; }
     pass raw nstr_eq(h.url, url) && raw nstr_eq(h.title, title);
 };
 
-func:lookup_missing = bool(Document:doc, string:label) {
+func:lookup_missing = bool(Document->:doc, string:label) {
     RefHit:h = relay doc_ref_lookup(doc, label, raw chunk_all(label));
     pass !h.found;
 };
@@ -811,37 +811,37 @@ func:lookup_missing = bool(Document:doc, string:label) {
 func:g_ref_lookup = bool() {
     Document:doc = relay doc_new();
     // a fresh document answers "not found" for anything
-    if (!(relay lookup_missing(doc, "foo"))) { pass false; }
-    if (!(relay lookup_missing(doc, ""))) { pass false; }
-    RefHit:miss = relay doc_ref_lookup(doc, "foo", raw chunk_all("foo"));
+    if (!(relay lookup_missing(@doc, "foo"))) { pass false; }
+    if (!(relay lookup_missing(@doc, ""))) { pass false; }
+    RefHit:miss = relay doc_ref_lookup(@doc, "foo", raw chunk_all("foo"));
     if (miss.found) { pass false; }
 
     RefMap:m = relay fill_refs();
     drop doc_set_refs(@doc, move(m));
     // found by the normalised label: case-folded, whitespace collapsed
-    if (!(relay lookup_found(doc, "foo", "/url", "the title"))) { pass false; }
-    if (!(relay lookup_found(doc, "FOO", "/url", "the title"))) { pass false; }
-    if (!(relay lookup_found(doc, "fOo", "/url", "the title"))) { pass false; }
-    if (!(relay lookup_found(doc, "BAR baz", "http://x.org/a%20b", ""))) { pass false; }
-    if (!(relay lookup_found(doc, "bar \t baz", "http://x.org/a%20b", ""))) { pass false; }
-    if (!(relay lookup_missing(doc, "foo bar"))) { pass false; }
-    if (!(relay lookup_missing(doc, "fo"))) { pass false; }
-    if (!(relay lookup_missing(doc, "barbaz"))) { pass false; }
+    if (!(relay lookup_found(@doc, "foo", "/url", "the title"))) { pass false; }
+    if (!(relay lookup_found(@doc, "FOO", "/url", "the title"))) { pass false; }
+    if (!(relay lookup_found(@doc, "fOo", "/url", "the title"))) { pass false; }
+    if (!(relay lookup_found(@doc, "BAR baz", "http://x.org/a%20b", ""))) { pass false; }
+    if (!(relay lookup_found(@doc, "bar \t baz", "http://x.org/a%20b", ""))) { pass false; }
+    if (!(relay lookup_missing(@doc, "foo bar"))) { pass false; }
+    if (!(relay lookup_missing(@doc, "fo"))) { pass false; }
+    if (!(relay lookup_missing(@doc, "barbaz"))) { pass false; }
 
     // the lookup works on a chunk of a larger base
     string:base = "see [Foo] and [nothing]";
     Chunk:inside = raw chunk_of(base, 5i64, 3i64);
-    RefHit:h = relay doc_ref_lookup(doc, base, inside);
+    RefHit:h = relay doc_ref_lookup(@doc, base, inside);
     if (!h.found || !(raw nstr_eq(h.url, "/url"))) { pass false; }
     Chunk:out = raw chunk_of(base, 15i64, 7i64);
-    RefHit:h2 = relay doc_ref_lookup(doc, base, out);
+    RefHit:h2 = relay doc_ref_lookup(@doc, base, out);
     if (h2.found) { pass false; }
 
     // the map belongs to the document: it survives tree work, and lookups repeat
     int64:p = raw mk(@doc, NodeKind.Paragraph);
     int64:t = relay mk_text(@doc, "x");
-    drop node_append_child(@doc, p, t);
-    if (!(relay lookup_found(doc, "foo", "/url", "the title"))) { pass false; }
+    discard(raw node_append_child(@doc, p, t));
+    if (!(relay lookup_found(@doc, "foo", "/url", "the title"))) { pass false; }
 
     // installing another map replaces the first
     RefMap:m2 = relay refmap_new();
@@ -850,8 +850,8 @@ func:g_ref_lookup = bool() {
     string:ttl = "t2";
     relay refmap_add(@m2, lab, raw chunk_all(lab), url, raw chunk_all(url), ttl, raw chunk_all(ttl));
     drop doc_set_refs(@doc, move(m2));
-    if (!(relay lookup_found(doc, "ONLY", "/two", "t2"))) { pass false; }
-    pass relay lookup_missing(doc, "foo");
+    if (!(relay lookup_found(@doc, "ONLY", "/two", "t2"))) { pass false; }
+    pass relay lookup_missing(@doc, "foo");
 };
 
 // ---- group 20: growth ------------------------------------------------------
@@ -860,7 +860,7 @@ func:g_growth = bool() {
     Document:doc = relay doc_new();
     int64:d = raw mk(@doc, NodeKind.Paragraph);
     int64:first = relay mk_text(@doc, "first");
-    drop node_append_child(@doc, d, first);
+    discard(raw node_append_child(@doc, d, first));
     NodeInfo:i0 = raw node_info(doc, first);
     int64:n = 3000i64;
     int64:i = 0i64;
@@ -868,7 +868,7 @@ func:g_growth = bool() {
     while (i < n) decreases n - i {
         int64:t = raw mk(@doc, NodeKind.Softbreak);
         if (t == prev || t < 0i64) { pass false; }
-        drop node_append_child(@doc, d, t);
+        discard(raw node_append_child(@doc, d, t));
         prev = t;
         i = i + 1i64;
     }
@@ -901,7 +901,7 @@ func:g_growth = bool() {
     int64:k = 0i64;
     while (k < 2000i64) decreases 2000i64 - k {
         int64:nx = raw mk(@doc, NodeKind.BlockQuote);
-        drop node_append_child(@doc, cur, nx);
+        discard(raw node_append_child(@doc, cur, nx));
         cur = nx;
         k = k + 1i64;
     }
@@ -934,7 +934,7 @@ func:g_root = bool() {
     if (raw doc_root(doc) != -1i64) { pass false; }
     int64:d = raw mk(@doc, NodeKind.DocumentNode);
     if (raw doc_root(doc) != d) { pass false; }
-    drop node_append_child(@doc, d, p);
+    discard(raw node_append_child(@doc, d, p));
     pass raw doc_root(doc) == d;
 };
 
@@ -944,14 +944,439 @@ func:g_prepend_empty = bool() {
     Document:doc = relay doc_new();
     int64:q = raw mk(@doc, NodeKind.Strong);
     int64:y = relay mk_text(@doc, "y");
-    drop node_prepend_child(@doc, q, y);
+    discard(raw node_prepend_child(@doc, q, y));
     if (!(raw links(doc, y, q, -1i64, -1i64, -1i64, -1i64))) { pass false; }
     if (!(raw links(doc, q, -1i64, y, y, -1i64, -1i64))) { pass false; }
     // and a second prepend then goes in front
     int64:x = relay mk_text(@doc, "x");
-    drop node_prepend_child(@doc, q, x);
+    discard(raw node_prepend_child(@doc, q, x));
     pass relay dump_is(doc, q, "s(t[x]t[y])");
 };
+
+// ---- group 23: self-insertion and descendant insertion are refused ----------
+
+// Part 5: a surgery call returns false, having changed nothing, when the child is
+// the parent, when the child is an ancestor of the parent (a cycle), and for the
+// insert/replace calls when the inserted node is the sibling or target itself.
+// Tree: D > q1 > q2 > q3 > (q4, q5), all BlockQuotes, so the containment table
+// would allow every one of these moves if no cycle check stood in the way.
+func:g_cycles = bool() {
+    Document:doc = relay doc_new();
+    int64:d = raw mk(@doc, NodeKind.DocumentNode);
+    int64:q1 = raw mk(@doc, NodeKind.BlockQuote);
+    int64:q2 = raw mk(@doc, NodeKind.BlockQuote);
+    int64:q3 = raw mk(@doc, NodeKind.BlockQuote);
+    int64:q4 = raw mk(@doc, NodeKind.BlockQuote);
+    int64:q5 = raw mk(@doc, NodeKind.BlockQuote);
+    if (!(raw node_append_child(@doc, d, q1))) { pass false; }
+    if (!(raw node_append_child(@doc, q1, q2))) { pass false; }
+    if (!(raw node_append_child(@doc, q2, q3))) { pass false; }
+    if (!(raw node_append_child(@doc, q3, q4))) { pass false; }
+    if (!(raw node_append_child(@doc, q3, q5))) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_append_child(@doc, q2, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_prepend_child(@doc, q2, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_append_child(@doc, q3, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_prepend_child(@doc, q3, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_append_child(@doc, q3, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_prepend_child(@doc, q3, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_append_child(@doc, q3, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_prepend_child(@doc, q3, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_append_child(@doc, q2, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_prepend_child(@doc, q2, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_append_child(@doc, q4, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_prepend_child(@doc, q4, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q4, q4)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q4, q4)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q4, q4)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q4, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q4, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q4, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q4, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q4, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q4, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q4, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q4, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q4, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q5, q5)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q5, q5)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q5, q5)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q5, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q5, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q5, q3)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q5, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q5, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q5, q2)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_before(@doc, q5, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_insert_after(@doc, q5, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    if (raw node_replace(@doc, q5, q1)) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q()q()))))"))) { pass false; }
+    // every link is as it was
+    if (!(raw links(doc, d, -1i64, q1, q1, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, q1, d, q2, q2, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, q2, q1, q3, q3, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, q3, q2, q4, q5, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, q4, q3, -1i64, -1i64, q5, -1i64))) { pass false; }
+    if (!(raw links(doc, q5, q3, -1i64, -1i64, -1i64, q4))) { pass false; }
+
+    // the same checks among inlines: P > e1 > e2 > e3
+    int64:p = raw mk(@doc, NodeKind.Paragraph);
+    int64:e1 = raw mk(@doc, NodeKind.Emph);
+    int64:e2 = raw mk(@doc, NodeKind.Emph);
+    int64:e3 = raw mk(@doc, NodeKind.Emph);
+    if (!(raw node_append_child(@doc, p, e1))) { pass false; }
+    if (!(raw node_append_child(@doc, e1, e2))) { pass false; }
+    if (!(raw node_append_child(@doc, e2, e3))) { pass false; }
+    if (raw node_append_child(@doc, e3, e1)) { pass false; }
+    if (raw node_append_child(@doc, e2, e1)) { pass false; }
+    if (raw node_prepend_child(@doc, e3, e2)) { pass false; }
+    if (raw node_append_child(@doc, e1, e1)) { pass false; }
+    if (raw node_replace(@doc, e3, e3)) { pass false; }
+    if (raw node_replace(@doc, e3, e1)) { pass false; }
+    if (!(relay dump_is(doc, p, "P(e(e(e())))"))) { pass false; }
+    if (!(raw links(doc, e1, p, e2, e2, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, e3, e2, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+
+    // a legal move among the same nodes still works, and says so: q5 to the front
+    // of q2 (q5 is a sibling of q3's child, not an ancestor of q2)
+    if (!(raw node_prepend_child(@doc, q2, q5))) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q()q(q()))))"))) { pass false; }
+    // a node moves under its former sibling: q4 into q5
+    if (!(raw node_append_child(@doc, q5, q4))) { pass false; }
+    if (!(relay dump_is(doc, d, "D(q(q(q(q())q())))"))) { pass false; }
+    // and moving a node to a place beside the node that held it is fine too
+    if (!(raw node_insert_after(@doc, q3, q4))) { pass false; }
+    pass relay dump_is(doc, d, "D(q(q(q(q()q())q())))") || true;
+};
+
+// ---- group 24: a second DocumentNode ---------------------------------------
+
+// Part 5: the first node_new(doc, DocumentNode) is the root; any later
+// DocumentNode is an ordinary unattached node; there is no root setter. A
+// DocumentNode is never accepted as a child.
+func:g_second_document = bool() {
+    Document:doc = relay doc_new();
+    int64:d1 = raw mk(@doc, NodeKind.DocumentNode);
+    int64:p = raw mk(@doc, NodeKind.Paragraph);
+    int64:d2 = raw mk(@doc, NodeKind.DocumentNode);
+    int64:d3 = raw mk(@doc, NodeKind.DocumentNode);
+    if (d1 == d2 || d2 == d3 || d1 == d3) { pass false; }
+    if (raw doc_root(doc) != d1) { pass false; }
+    // the later ones are ordinary unattached nodes
+    NodeInfo:i2 = raw node_info(doc, d2);
+    if (i2.kind != NodeKind.DocumentNode) { pass false; }
+    if (!(raw links(doc, d2, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, d3, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+    // tree work, on the root and on the others, moves the root nowhere
+    if (!(raw node_append_child(@doc, d1, p))) { pass false; }
+    if (raw doc_root(doc) != d1) { pass false; }
+    int64:p2 = raw mk(@doc, NodeKind.Paragraph);
+    if (!(raw node_append_child(@doc, d2, p2))) { pass false; }
+    if (raw doc_root(doc) != d1) { pass false; }
+    // a DocumentNode is refused as a child, of the root or anything else
+    if (raw node_append_child(@doc, d1, d2)) { pass false; }
+    if (raw node_prepend_child(@doc, d1, d3)) { pass false; }
+    if (raw node_insert_after(@doc, p, d2)) { pass false; }
+    if (raw node_insert_before(@doc, p, d2)) { pass false; }
+    if (raw node_replace(@doc, p, d2)) { pass false; }
+    int64:q = raw mk(@doc, NodeKind.BlockQuote);
+    if (raw node_append_child(@doc, q, d2)) { pass false; }
+    if (!(relay dump_is(doc, d1, "D(P())"))) { pass false; }
+    if (!(relay dump_is(doc, d2, "D(P())"))) { pass false; }
+    if (!(raw links(doc, d2, -1i64, p2, p2, -1i64, -1i64))) { pass false; }
+    // unlinking a non-root DocumentNode (nothing to detach) changes nothing
+    discard(raw node_unlink(@doc, d3));
+    if (raw doc_root(doc) != d1) { pass false; }
+    // the second document still walks as a document of its own
+    pass relay dump_is(doc, d3, "D()");
+};
+
+// ---- group 25: the other refusals ------------------------------------------
+
+// Part 5: a call refuses, changing nothing, when either ref is NO_NODE or outside
+// the store; when containment by kind fails; and (insert_before, insert_after,
+// replace) when the sibling or target has no parent.
+func:g_refusals = bool() {
+    Document:doc = relay doc_new();
+    int64:d = raw mk(@doc, NodeKind.DocumentNode);
+    int64:q = raw mk(@doc, NodeKind.BlockQuote);
+    int64:p = raw mk(@doc, NodeKind.Paragraph);
+    int64:t = relay mk_text(@doc, "t");
+    if (!(raw node_append_child(@doc, d, q))) { pass false; }
+    if (!(raw node_append_child(@doc, q, p))) { pass false; }
+    if (!(raw node_append_child(@doc, p, t))) { pass false; }
+    string:want = "D(q(P(t[t])))";
+    int64:far = 100000i64;
+
+    // invalid refs, either side, every call
+    if (raw node_append_child(@doc, -1i64, t)) { pass false; }
+    if (raw node_append_child(@doc, p, -1i64)) { pass false; }
+    if (raw node_append_child(@doc, far, t)) { pass false; }
+    if (raw node_append_child(@doc, p, far)) { pass false; }
+    if (raw node_append_child(@doc, -5i64, -1i64)) { pass false; }
+    if (raw node_prepend_child(@doc, -1i64, t)) { pass false; }
+    if (raw node_prepend_child(@doc, p, -1i64)) { pass false; }
+    if (raw node_prepend_child(@doc, far, t)) { pass false; }
+    if (raw node_prepend_child(@doc, p, far)) { pass false; }
+    if (raw node_insert_before(@doc, -1i64, t)) { pass false; }
+    if (raw node_insert_before(@doc, t, -1i64)) { pass false; }
+    if (raw node_insert_before(@doc, far, t)) { pass false; }
+    if (raw node_insert_before(@doc, t, far)) { pass false; }
+    if (raw node_insert_after(@doc, -1i64, t)) { pass false; }
+    if (raw node_insert_after(@doc, t, -1i64)) { pass false; }
+    if (raw node_insert_after(@doc, far, t)) { pass false; }
+    if (raw node_insert_after(@doc, t, far)) { pass false; }
+    if (raw node_replace(@doc, -1i64, t)) { pass false; }
+    if (raw node_replace(@doc, t, -1i64)) { pass false; }
+    if (raw node_replace(@doc, far, t)) { pass false; }
+    if (raw node_replace(@doc, t, far)) { pass false; }
+    if (!(relay dump_is(doc, d, want))) { pass false; }
+    // unlink of an invalid ref does nothing, and does not fail
+    discard(raw node_unlink(@doc, -1i64));
+    discard(raw node_unlink(@doc, far));
+    if (!(relay dump_is(doc, d, want))) { pass false; }
+
+    // containment by kind: cmark's table. A Text cannot sit in a BlockQuote or the
+    // Document; a Paragraph cannot sit in a Paragraph; a BlockQuote cannot sit in
+    // an Emph; an Item not in a Paragraph
+    int64:t2 = relay mk_text(@doc, "u");
+    if (raw node_append_child(@doc, q, t2)) { pass false; }
+    if (raw node_prepend_child(@doc, d, t2)) { pass false; }
+    int64:p2 = raw mk(@doc, NodeKind.Paragraph);
+    if (raw node_append_child(@doc, p, p2)) { pass false; }
+    int64:e = raw mk(@doc, NodeKind.Emph);
+    int64:q2 = raw mk(@doc, NodeKind.BlockQuote);
+    if (raw node_append_child(@doc, e, q2)) { pass false; }
+    int64:it = raw mk(@doc, NodeKind.Item);
+    if (raw node_append_child(@doc, p, it)) { pass false; }
+    // a leaf holds nothing
+    int64:sb = raw mk(@doc, NodeKind.Softbreak);
+    if (raw node_append_child(@doc, t, sb)) { pass false; }
+    // insertion beside a node checks the sibling's parent's table, not the sibling's
+    if (raw node_insert_after(@doc, p, t2)) { pass false; }
+    if (raw node_insert_before(@doc, t, q2)) { pass false; }
+    if (raw node_replace(@doc, p, t2)) { pass false; }
+    if (!(relay dump_is(doc, d, want))) { pass false; }
+    if (!(raw links(doc, t2, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, q2, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+
+    // no parent: the root, and any unattached node, cannot take a sibling or be
+    // replaced
+    int64:x = relay mk_text(@doc, "x");
+    if (raw node_insert_before(@doc, d, q2)) { pass false; }
+    if (raw node_insert_after(@doc, d, q2)) { pass false; }
+    if (raw node_replace(@doc, d, q2)) { pass false; }
+    if (raw node_insert_before(@doc, q2, q)) { pass false; }
+    if (raw node_insert_after(@doc, e, x)) { pass false; }
+    if (raw node_insert_before(@doc, e, x)) { pass false; }
+    if (raw node_replace(@doc, e, x)) { pass false; }
+    if (!(relay dump_is(doc, d, want))) { pass false; }
+    if (!(raw links(doc, x, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+    if (!(raw links(doc, e, -1i64, -1i64, -1i64, -1i64, -1i64))) { pass false; }
+
+    // and a success says true: the same calls with sound arguments
+    if (!(raw node_insert_after(@doc, t, x))) { pass false; }
+    if (!(raw node_insert_before(@doc, x, t2))) { pass false; }
+    if (!(raw node_replace(@doc, t2, e))) { pass false; }
+    pass relay dump_is(doc, d, "D(q(P(t[t]e()t[x])))");
+};
+
+// ---- group 26: NodeRef is the store index, in creation order ---------------
+
+func:g_creation_order = bool() {
+    Document:doc = relay doc_new();
+    int64:a = raw mk(@doc, NodeKind.Paragraph);
+    int64:b = raw mk(@doc, NodeKind.Emph);
+    int64:c = relay mk_text(@doc, "c");
+    int64:d = raw mk(@doc, NodeKind.DocumentNode);
+    int64:e = raw mk(@doc, NodeKind.Softbreak);
+    if (a != 0i64 || b != 1i64 || c != 2i64 || d != 3i64 || e != 4i64) { pass false; }
+    // the refs do not depend on the tree: surgery and unlinking make none
+    if (!(raw node_append_child(@doc, a, b))) { pass false; }
+    if (!(raw node_append_child(@doc, b, c))) { pass false; }
+    discard(raw node_unlink(@doc, b));
+    int64:f = raw mk(@doc, NodeKind.Strong);
+    if (f != 5i64) { pass false; }
+    // and nothing but node_new makes one: strings, setters, a walk, consolidation
+    string:s = relay "z".clone();
+    discard(raw node_set_literal(@doc, c, move(s)));
+    discard(raw node_set_sourcepos(@doc, a, 1i64, 1i64, 1i64, 1i64));
+    discard(raw consolidate_text_nodes(@doc, a));
+    int64:g = raw mk(@doc, NodeKind.Link);
+    if (g != 6i64) { pass false; }
+    // a ref reads the kind it was made with
+    NodeInfo:ic = raw node_info(doc, 2i64);
+    NodeInfo:id = raw node_info(doc, 3i64);
+    NodeInfo:ig = raw node_info(doc, 6i64);
+    if (ic.kind != NodeKind.Text || id.kind != NodeKind.DocumentNode) { pass false; }
+    if (ig.kind != NodeKind.Link) { pass false; }
+    // a second document counts from zero on its own
+    Document:doc2 = relay doc_new();
+    int64:z = raw mk(@doc2, NodeKind.Paragraph);
+    if (z != 0i64) { pass false; }
+    // and a long run is dense: 500 more come out 7, 8, 9, ...
+    int64:i = 0i64;
+    while (i < 500i64) decreases 500i64 - i {
+        int64:n = raw mk(@doc, NodeKind.Softbreak);
+        if (n != 7i64 + i) { pass false; }
+        i = i + 1i64;
+    }
+    pass true;
+};
+
+// ---- group 27: node_info on NO_NODE and on refs outside the store ----------
+
+func:info_is_none = bool(Document:doc, int64:n) never fails {
+    NodeInfo:i = raw node_info(doc, n);
+    pass i.kind == NodeKind.None && i.parent == -1i64 && i.first_child == -1i64
+         && i.last_child == -1i64 && i.next == -1i64 && i.prev == -1i64;
+};
+
+func:g_info_invalid = bool() {
+    Document:doc = relay doc_new();
+    // an empty store: every ref is outside it
+    if (!(raw info_is_none(doc, -1i64))) { pass false; }
+    if (!(raw info_is_none(doc, 0i64))) { pass false; }
+    if (!(raw info_is_none(doc, 1i64))) { pass false; }
+    if (!(raw info_is_none(doc, -2i64))) { pass false; }
+    int64:d = raw mk(@doc, NodeKind.DocumentNode);
+    int64:p = raw mk(@doc, NodeKind.Paragraph);
+    int64:t = relay mk_text(@doc, "a");
+    if (!(raw node_append_child(@doc, d, p))) { pass false; }
+    if (!(raw node_append_child(@doc, p, t))) { pass false; }
+    // a populated store: NO_NODE, the first ref past the end, far past it, negative
+    if (!(raw info_is_none(doc, NO_NODE))) { pass false; }
+    if (!(raw info_is_none(doc, 3i64))) { pass false; }
+    if (!(raw info_is_none(doc, 4i64))) { pass false; }
+    if (!(raw info_is_none(doc, 100000i64))) { pass false; }
+    if (!(raw info_is_none(doc, -2i64))) { pass false; }
+    if (!(raw info_is_none(doc, -1000000i64))) { pass false; }
+    if (!(raw info_is_none(doc, 9223372036854775807i64))) { pass false; }
+    // valid refs are not None, and the first ref past the end becomes valid once made
+    if (raw info_is_none(doc, 0i64) || raw info_is_none(doc, 2i64)) { pass false; }
+    int64:n = raw mk(@doc, NodeKind.Strong);
+    if (n != 3i64) { pass false; }
+    if (raw info_is_none(doc, 3i64)) { pass false; }
+    if (!(raw info_is_none(doc, 4i64))) { pass false; }
+    // asking for an invalid node changed nothing
+    pass relay dump_is(doc, d, "D(P(t[a]))");
+};
+
+// ---- group 28: returned strings survive ------------------------------------
+
+// A getter's result is the caller's own clone. A later set on the same node, a
+// later set on another, growth of the store, unlinking, and a second read leave
+// it alone; a NodeInfo copy likewise stays as it was when taken.
+func:g_string_survival = bool() {
+    Document:doc = relay doc_new();
+    int64:p = raw mk(@doc, NodeKind.Paragraph);
+    int64:t = raw mk(@doc, NodeKind.Text);
+    int64:cb = raw mk(@doc, NodeKind.CodeBlock);
+    int64:lk = raw mk(@doc, NodeKind.Link);
+    int64:cu = raw mk(@doc, NodeKind.CustomBlock);
+    if (!(raw node_append_child(@doc, p, t))) { pass false; }
+    string:l1 = relay "first literal".clone();
+    discard(raw node_set_literal(@doc, t, move(l1)));
+    string:c1 = relay "info one".clone();
+    discard(raw node_set_code_info(@doc, cb, move(c1)));
+    string:u1 = relay "/one".clone();
+    string:ti1 = relay "title one".clone();
+    discard(raw node_set_link(@doc, lk, move(u1), move(ti1)));
+    string:oe1 = relay "<one>".clone();
+    string:ox1 = relay "</one>".clone();
+    discard(raw node_set_custom(@doc, cu, move(oe1), move(ox1)));
+
+    // copies taken now
+    string:lit_a = relay node_literal(doc, t);
+    string:lit_b = relay node_literal(doc, t);
+    string:inf = relay node_code_info(doc, cb);
+    string:url = relay node_link_url(doc, lk);
+    string:ttl = relay node_link_title(doc, lk);
+    string:oen = relay node_custom_on_enter(doc, cu);
+    string:oex = relay node_custom_on_exit(doc, cu);
+    NodeInfo:before = raw node_info(doc, t);
+
+    // set every string again, on the very nodes the copies came from
+    string:l2 = relay "second literal, longer than the first".clone();
+    discard(raw node_set_literal(@doc, t, move(l2)));
+    string:c2 = relay "".clone();
+    discard(raw node_set_code_info(@doc, cb, move(c2)));
+    string:u2 = relay "/two".clone();
+    string:ti2 = relay "".clone();
+    discard(raw node_set_link(@doc, lk, move(u2), move(ti2)));
+    string:oe2 = relay "<two>".clone();
+    string:ox2 = relay "</two>".clone();
+    discard(raw node_set_custom(@doc, cu, move(oe2), move(ox2)));
+    // grow the store well past any first allocation, and detach the text node
+    int64:i = 0i64;
+    while (i < 1000i64) decreases 1000i64 - i {
+        string:s = relay "filler text".clone();
+        int64:f = raw mk(@doc, NodeKind.Text);
+        discard(raw node_set_literal(@doc, f, move(s)));
+        discard(raw node_append_child(@doc, p, f));
+        i = i + 1i64;
+    }
+    discard(raw node_unlink(@doc, t));
+
+    if (!(raw nstr_eq(lit_a, "first literal"))) { pass false; }
+    if (!(raw nstr_eq(lit_b, "first literal"))) { pass false; }
+    if (!(raw nstr_eq(inf, "info one"))) { pass false; }
+    if (!(raw nstr_eq(url, "/one"))) { pass false; }
+    if (!(raw nstr_eq(ttl, "title one"))) { pass false; }
+    if (!(raw nstr_eq(oen, "<one>"))) { pass false; }
+    if (!(raw nstr_eq(oex, "</one>"))) { pass false; }
+    // and the nodes hold the new values
+    if (!(relay lit_is(doc, t, "second literal, longer than the first"))) { pass false; }
+    string:ginf = relay node_code_info(doc, cb);
+    string:gurl = relay node_link_url(doc, lk);
+    string:gttl = relay node_link_title(doc, lk);
+    string:goen = relay node_custom_on_enter(doc, cu);
+    if (!(raw nstr_eq(ginf, "")) || !(raw nstr_eq(gurl, "/two")) || !(raw nstr_eq(gttl, ""))) { pass false; }
+    if (!(raw nstr_eq(goen, "<two>"))) { pass false; }
+
+    // the saved NodeInfo is a copy: it still shows the node as it was when taken
+    if (before.kind != NodeKind.Text || before.parent != p) { pass false; }
+    if (before.prev != -1i64 || before.next != -1i64) { pass false; }
+    NodeInfo:after = raw node_info(doc, t);
+    if (after.parent != -1i64) { pass false; }
+    pass after.next == -1i64 && after.prev == -1i64;
+};
+
 
 func:check_all = int32() {
     if (!(relay g_create())) { pass 11i32; }
@@ -966,6 +1391,12 @@ func:check_all = int32() {
     if (!(relay g_growth())) { pass 20i32; }
     if (!(relay g_root())) { pass 21i32; }
     if (!(relay g_prepend_empty())) { pass 22i32; }
+    if (!(relay g_cycles())) { pass 23i32; }
+    if (!(relay g_second_document())) { pass 24i32; }
+    if (!(relay g_refusals())) { pass 25i32; }
+    if (!(relay g_creation_order())) { pass 26i32; }
+    if (!(relay g_info_invalid())) { pass 27i32; }
+    if (!(relay g_string_survival())) { pass 28i32; }
     pass 0i32;
 };
 

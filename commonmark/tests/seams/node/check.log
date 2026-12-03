@@ -66,15 +66,15 @@ Ubuntu LLD 20.1.2 (compatible with GNU linkers)
 exit: 0
 
 -O0
-$ pin/npkc commonmark/tests/seams/node/node_seam.npk -o commonmark/tests/seams/node/.build-tsciri9g/node.ll
+$ pin/npkc commonmark/tests/seams/node/node_seam.npk -o commonmark/tests/seams/node/.build-snxx6n_c/node.ll
 exit: 0
-$ opt-20 -O0 -S commonmark/tests/seams/node/.build-tsciri9g/node.ll -o commonmark/tests/seams/node/.build-tsciri9g/node.opt.ll
+$ opt-20 -O0 -S commonmark/tests/seams/node/.build-snxx6n_c/node.ll -o commonmark/tests/seams/node/.build-snxx6n_c/node.opt.ll
 exit: 0
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/node/.build-tsciri9g/node.opt.ll -o commonmark/tests/seams/node/.build-tsciri9g/node.o
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/tests/seams/node/.build-snxx6n_c/node.opt.ll -o commonmark/tests/seams/node/.build-snxx6n_c/node.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/node/.build-tsciri9g/node_seam commonmark/tests/seams/node/.build-tsciri9g/node.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/node/.build-snxx6n_c/node_seam commonmark/tests/seams/node/.build-snxx6n_c/node.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/node/.build-tsciri9g/node_seam
+$ commonmark/tests/seams/node/.build-snxx6n_c/node_seam
 exit: 0
 PASS create: empty document, node_new kinds, unattached links, empty strings
 PASS append/prepend: links, re-parenting detaches from old siblings
@@ -88,17 +88,23 @@ PASS doc_ref_lookup through doc_set_refs: normalised labels, replace
 PASS growth: 3000 nodes, references stay valid, depth 2000
 PASS root: first DocumentNode becomes the root (contract reading)
 PASS prepend into an empty parent
+PASS self-insertion and descendant insertion refused, tree unchanged
+PASS a second DocumentNode: root stays the first; never a child
+PASS other refusals: invalid refs, containment, no parent
+PASS NodeRef is the store index, in creation order
+PASS node_info on NO_NODE and out-of-range refs
+PASS returned strings and NodeInfo copies survive later changes
 
 -O2
-$ pin/npkc commonmark/tests/seams/node/node_seam.npk -o commonmark/tests/seams/node/.build-x1xfsbgc/node.ll
+$ pin/npkc commonmark/tests/seams/node/node_seam.npk -o commonmark/tests/seams/node/.build-f6l7mw3q/node.ll
 exit: 0
-$ opt-20 -O2 -S commonmark/tests/seams/node/.build-x1xfsbgc/node.ll -o commonmark/tests/seams/node/.build-x1xfsbgc/node.opt.ll
+$ opt-20 -O2 -S commonmark/tests/seams/node/.build-f6l7mw3q/node.ll -o commonmark/tests/seams/node/.build-f6l7mw3q/node.opt.ll
 exit: 0
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/node/.build-x1xfsbgc/node.opt.ll -o commonmark/tests/seams/node/.build-x1xfsbgc/node.o
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/tests/seams/node/.build-f6l7mw3q/node.opt.ll -o commonmark/tests/seams/node/.build-f6l7mw3q/node.o
 exit: 0
-$ ld.lld-20 -static -o commonmark/tests/seams/node/.build-x1xfsbgc/node_seam commonmark/tests/seams/node/.build-x1xfsbgc/node.o pin/npkrt.o
+$ ld.lld-20 -static -o commonmark/tests/seams/node/.build-f6l7mw3q/node_seam commonmark/tests/seams/node/.build-f6l7mw3q/node.o pin/npkrt.o
 exit: 0
-$ commonmark/tests/seams/node/.build-x1xfsbgc/node_seam
+$ commonmark/tests/seams/node/.build-f6l7mw3q/node_seam
 exit: 0
 PASS create: empty document, node_new kinds, unattached links, empty strings
 PASS append/prepend: links, re-parenting detaches from old siblings
@@ -112,3 +118,9 @@ PASS doc_ref_lookup through doc_set_refs: normalised labels, replace
 PASS growth: 3000 nodes, references stay valid, depth 2000
 PASS root: first DocumentNode becomes the root (contract reading)
 PASS prepend into an empty parent
+PASS self-insertion and descendant insertion refused, tree unchanged
+PASS a second DocumentNode: root stays the first; never a child
+PASS other refusals: invalid refs, containment, no parent
+PASS NodeRef is the store index, in creation order
+PASS node_info on NO_NODE and out-of-range refs
+PASS returned strings and NodeInfo copies survive later changes

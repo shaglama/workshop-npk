@@ -1,8 +1,27 @@
-Queue line done: 1. `next` — **seam tests: node** (tests/seams/node/), from INTERFACES.md Part 5 alone.
+Queue line done: 2. `ready` — **node seam additions** (tests/seams/node/): groups for self-insertion and descendant insertion, a second-DocumentNode group, NodeRef creation order, `node_info` on NO_NODE / out-of-range, returned-string survival, and the five `doc_ref_lookup` call sites moved to the amended convention. (Earlier: the original seam-tests line, delivered 2026-11-29.)
+
+## Session 2026-12-03: node seam additions
+
+Result: 18 groups (11–28), all pass at -O0 and -O2 against the part as it stands; [check.log](check.log) has the run. No findings against the part, no possible compiler faults.
+
+- `doc_ref_lookup` now takes `Document*`: the helpers `lookup_found` / `lookup_missing` take `Document->` and every call passes `@doc` (the five sites the queue named, plus the helper calls that route through them).
+- The surgery calls return `bool` now, so the old `drop node_append_child(...)` statements stopped building (TYPE-042); they are `discard(raw …)` and the new groups assert the returned value.
+- 23 `g_cycles`: tree D > q1 > q2 > q3 > (q4, q5) of BlockQuotes, chosen so the kind table would allow every move (a Paragraph chain would hide a missing cycle check behind containment). 60 refused calls: append/prepend of self, parent-as-ancestor, grandparent; insert_before/after and replace of the sibling by itself, its parent, and each ancestor. Each returns false and the dump is unchanged; all links checked at the end. An Emph chain repeats a few. Legal moves among the same nodes return true.
+- 24 `g_second_document`: root stays the first DocumentNode through later DocumentNodes, tree work on both, unlink; a DocumentNode is refused by every call that would attach it.
+- 25 `g_refusals`: NO_NODE / far / negative refs either side of all five calls, unlink of an invalid ref; containment (Text in BlockQuote or Document, Paragraph in Paragraph, BlockQuote in Emph, Item in Paragraph, leaf parent, and the sibling-parent table); no-parent (root, unattached) for insert_before/after and replace; then the same calls with sound arguments return true.
+- 26 `g_creation_order`: refs 0, 1, 2, … from `node_new` only; surgery, unlink, setters, consolidation make none; a second document counts from 0; 500 more stay dense.
+- 27 `g_info_invalid`: kind None and all links -1 for NO_NODE, -2, one past the end, far past, int64 max; on empty and populated stores; the first ref past the end turns valid once made.
+- 28 `g_string_survival`: getter results (literal twice, code info, link url/title, custom pair) are unchanged after set on the same node, store growth by 1,000 nodes and unlink; a saved `NodeInfo` keeps the old links.
+
+Mutants (run on scratch copies of src, not in the delivered folders): cycle checks and self check removed from `can_contain` → exit 23 at both levels; every DocumentNode takes the root → exit 24 at both levels. Both were the uncaught ones in `reviews/seams-node.md`.
+
+Readings of the amended contract worth a look: the dumps use only kinds the table allows; group 25's "Item in a Paragraph" and "BlockQuote in Emph" rely on cmark's table, which the contract names but does not list. Group 26 reads "NodeRef is the store index" as the first ref being 0.
+
+Open questions: none. The queue file still shows line 1 as `next` (delivered in commit 7c66b33, waiting on review); I did not touch it.
 
 Written by Sonnet (Claude Sonnet 5.5, Anthropic) from INTERFACES.md Part 5 (with Parts 1 and 6 for `Buffer` and the `RefMap` a `Document` holds) and from cmark 0.31.2's tree and iterator behaviour. The part's source, its notes and its checks were not read.
 
-Run from the repository root: `python3 commonmark/tests/seams/node/check.py`. It builds and runs `node_seam.npk` at `-O0` and `-O2` with `pin/npkc` (3a45b7c4), `pin/npkrt.o` and `pin/lib`. [check.log](check.log) records the compiler sha256 and every command. Result: 12 groups, all pass at both levels. No findings against the part.
+Run from the repository root: `python3 commonmark/tests/seams/node/check.py`. It builds and runs `node_seam.npk` at `-O0` and `-O2` with `pin/npkc` (3a45b7c4), `pin/npkrt.o` and `pin/lib`. [check.log](check.log) records the compiler sha256 and every command. Result (original delivery): 12 groups, all pass at both levels. No findings against the part.
 
 Groups (exit code 11–22 names the failing one):
 
@@ -33,5 +52,3 @@ The suite can fail: a mutant with one wrong consolidation expectation exits 18.
 ## Compiler notes
 
 No possible compiler faults observed; -O0 and -O2 agree on every group. Language points hit while writing, none a fault: a call to a `never fails` function as a statement needs `drop`; `failsafe` must name `LimitViolated` here (D-179) because the compiler reports it can reach `failsafe` through the part's calls; `in` is a keyword.
-
-Queue: next line is 2, **seam tests: scan**; not started (one line at a time).

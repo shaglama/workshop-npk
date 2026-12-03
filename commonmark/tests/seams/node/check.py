@@ -23,6 +23,12 @@ CASES = {
     20: "growth: 3000 nodes, references stay valid, depth 2000",
     21: "root: first DocumentNode becomes the root (contract reading)",
     22: "prepend into an empty parent",
+    23: "self-insertion and descendant insertion refused, tree unchanged",
+    24: "a second DocumentNode: root stays the first; never a child",
+    25: "other refusals: invalid refs, containment, no parent",
+    26: "NodeRef is the store index, in creation order",
+    27: "node_info on NO_NODE and out-of-range refs",
+    28: "returned strings and NodeInfo copies survive later changes",
 }
 
 
