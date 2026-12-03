@@ -1,0 +1,232 @@
+# Check log — Part 8: `inlines` (module `cm_inlines`)
+
+Writer: Carbon (Google)
+Compiler commit: 3a45b7c4
+pin/npkc sha256: 23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0
+pin/npkrt.o sha256: c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e
+encoded fixture batch (70 cases, 8370 bytes) sha256: a8c1242a2f3fadfa18c3395bd1f769595e22260e935b0a0ce7f016fee1b0f32f
+
+$ opt-20 --version
+Ubuntu LLVM version 20.1.2
+  Optimized build.
+  Default target: x86_64-pc-linux-gnu
+  Host CPU: skylake-avx512
+$ llc-20 --version
+Ubuntu LLVM version 20.1.2
+  Optimized build.
+  Default target: x86_64-pc-linux-gnu
+  Host CPU: skylake-avx512
+
+  Registered Targets:
+    aarch64     - AArch64 (little endian)
+    aarch64_32  - AArch64 (little endian ILP32)
+    aarch64_be  - AArch64 (big endian)
+    amdgcn      - AMD GCN GPUs
+    arm         - ARM
+    arm64       - ARM64 (little endian)
+    arm64_32    - ARM64 (little endian ILP32)
+    armeb       - ARM (big endian)
+    avr         - Atmel AVR Microcontroller
+    bpf         - BPF (host endian)
+    bpfeb       - BPF (big endian)
+    bpfel       - BPF (little endian)
+    hexagon     - Hexagon
+    lanai       - Lanai
+    loongarch32 - 32-bit LoongArch
+    loongarch64 - 64-bit LoongArch
+    m68k        - Motorola 68000 family
+    mips        - MIPS (32-bit big endian)
+    mips64      - MIPS (64-bit big endian)
+    mips64el    - MIPS (64-bit little endian)
+    mipsel      - MIPS (32-bit little endian)
+    msp430      - MSP430 [experimental]
+    nvptx       - NVIDIA PTX 32-bit
+    nvptx64     - NVIDIA PTX 64-bit
+    ppc32       - PowerPC 32
+    ppc32le     - PowerPC 32 LE
+    ppc64       - PowerPC 64
+    ppc64le     - PowerPC 64 LE
+    r600        - AMD GPUs HD2XXX-HD6XXX
+    riscv32     - 32-bit RISC-V
+    riscv64     - 64-bit RISC-V
+    sparc       - Sparc
+    sparcel     - Sparc LE
+    sparcv9     - Sparc V9
+    spirv       - SPIR-V Logical
+    spirv32     - SPIR-V 32-bit
+    spirv64     - SPIR-V 64-bit
+    systemz     - SystemZ
+    thumb       - Thumb
+    thumbeb     - Thumb (big endian)
+    ve          - VE
+    wasm32      - WebAssembly 32-bit
+    wasm64      - WebAssembly 64-bit
+    x86         - 32-bit X86: Pentium-Pro and above
+    x86-64      - 64-bit X86: EM64T and AMD64
+    xcore       - XCore
+    xtensa      - Xtensa 32
+$ ld.lld-20 --version
+Ubuntu LLD 20.1.2 (compatible with GNU linkers)
+
+Compile Nitpick source to LLVM IR:
+$ pin/npkc commonmark/src/inlines/checks/check_inlines.npk -o commonmark/src/inlines/checks/build-peespw35/check_inlines.ll
+
+Build and run (-O0):
+$ opt-20 -O0 -S commonmark/src/inlines/checks/build-peespw35/check_inlines.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.ll
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O0 commonmark/src/inlines/checks/build-peespw35/check_inlines-O0.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-peespw35/check_inlines-O0 < batch(70 cases)
+PASS -O0 esc-all-ascii-punct
+PASS -O0 esc-non-punct
+PASS -O0 esc-double-backslash-emph
+PASS -O0 esc-suppressed-constructs
+PASS -O0 ent-named-and-two-codepoint
+PASS -O0 ent-numeric-dec-hex-invalid
+PASS -O0 ent-nonentities
+PASS -O0 ent-not-structural
+PASS -O0 ent-spaces-before-newline
+PASS -O0 code-basic-and-trailing-tick
+PASS -O0 code-strip-space-rules
+PASS -O0 code-line-endings-and-interior-spaces
+PASS -O0 code-literals-and-precedence
+PASS -O0 code-unmatched-and-escaped-opener
+PASS -O0 emph-rule1-and-unicode
+PASS -O0 emph-intraword-star-vs-underscore
+PASS -O0 emph-underscore-punctuation-flanking
+PASS -O0 emph-nested-parens-and-mismatches
+PASS -O0 emph-rule9-10-mod3-torture
+PASS -O0 emph-mod3-original-run-length
+PASS -O0 emph-rule11-12-excess-delims
+PASS -O0 emph-rules13-to-17
+PASS -O0 link-inline-basic-and-empty
+PASS -O0 link-inline-pointy-and-linebreaks
+PASS -O0 link-inline-parens-and-escapes
+PASS -O0 link-inline-titles-and-cleaning
+PASS -O0 link-nesting-and-precedence
+PASS -O0 link-no-links-inside-links
+PASS -O0 link-references-all-forms
+PASS -O0 link-references-chaining-and-fallbacks
+PASS -O0 link-references-nested-and-precedence
+PASS -O0 images-all-forms
+PASS -O0 link-ref-budget-exhaustion
+PASS -O0 autolinks-uri-and-email
+PASS -O0 autolinks-entity-amp
+PASS -O0 autolinks-entity-num-hash
+PASS -O0 autolinks-entity-num-nul
+PASS -O0 autolinks-entity-named-hex-backslash-nonentity
+PASS -O0 autolinks-non-matches
+PASS -O0 html-inline-valid-tags
+PASS -O0 html-inline-invalid-tags
+PASS -O0 html-inline-comments-pi-decl-cdata
+PASS -O0 html-unterm-pi-short
+PASS -O0 html-unterm-pi-body
+PASS -O0 html-unterm-pi-half-close
+PASS -O0 html-unterm-pi-triple-q
+PASS -O0 html-unterm-decl
+PASS -O0 html-unterm-cdata-body
+PASS -O0 html-unterm-cdata-one-bracket
+PASS -O0 html-unterm-cdata-two-brackets
+PASS -O0 html-unterm-cdata-triple-bracket
+PASS -O0 html-unterm-comment
+PASS -O0 breaks-hard-and-soft
+PASS -O0 breaks-block-ends-headings-and-tabs
+PASS -O0 breaks-trailing-tab-soft
+PASS -O0 breaks-trailing-space-tab-soft
+PASS -O0 breaks-trailing-tab-two-spaces-hard
+PASS -O0 breaks-trailing-tabs-boundaries
+PASS -O0 containers-and-untouched-blocks
+PASS -O0 unconsolidated-text-nodes-preserved
+PASS -O0 smart-on-quotes-and-dialogue
+PASS -O0 smart-on-apostrophes-and-primes
+PASS -O0 smart-on-quotes-with-emphasis
+PASS -O0 smart-open-paren-empty-double-quotes
+PASS -O0 smart-open-bracket-empty-double-quotes
+PASS -O0 smart-open-paren-empty-single-quotes
+PASS -O0 smart-bracket-quote-boundaries
+PASS -O0 smart-on-dashes-and-ellipses
+PASS -O0 smart-on-escaped-punctuation
+PASS -O0 smart-off-ascii-preserved
+PASS -O0 programmatic self-checks (rootless, empty, binary bytes, linear-time stress)
+-O0 summary: 70/70 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
+
+Build and run (-O2):
+$ opt-20 -O2 -S commonmark/src/inlines/checks/build-peespw35/check_inlines.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.ll
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.ll -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.o
+$ ld.lld-20 -static -o commonmark/src/inlines/checks/build-peespw35/check_inlines-O2 commonmark/src/inlines/checks/build-peespw35/check_inlines-O2.o pin/npkrt.o
+$ commonmark/src/inlines/checks/build-peespw35/check_inlines-O2 < batch(70 cases)
+PASS -O2 esc-all-ascii-punct
+PASS -O2 esc-non-punct
+PASS -O2 esc-double-backslash-emph
+PASS -O2 esc-suppressed-constructs
+PASS -O2 ent-named-and-two-codepoint
+PASS -O2 ent-numeric-dec-hex-invalid
+PASS -O2 ent-nonentities
+PASS -O2 ent-not-structural
+PASS -O2 ent-spaces-before-newline
+PASS -O2 code-basic-and-trailing-tick
+PASS -O2 code-strip-space-rules
+PASS -O2 code-line-endings-and-interior-spaces
+PASS -O2 code-literals-and-precedence
+PASS -O2 code-unmatched-and-escaped-opener
+PASS -O2 emph-rule1-and-unicode
+PASS -O2 emph-intraword-star-vs-underscore
+PASS -O2 emph-underscore-punctuation-flanking
+PASS -O2 emph-nested-parens-and-mismatches
+PASS -O2 emph-rule9-10-mod3-torture
+PASS -O2 emph-mod3-original-run-length
+PASS -O2 emph-rule11-12-excess-delims
+PASS -O2 emph-rules13-to-17
+PASS -O2 link-inline-basic-and-empty
+PASS -O2 link-inline-pointy-and-linebreaks
+PASS -O2 link-inline-parens-and-escapes
+PASS -O2 link-inline-titles-and-cleaning
+PASS -O2 link-nesting-and-precedence
+PASS -O2 link-no-links-inside-links
+PASS -O2 link-references-all-forms
+PASS -O2 link-references-chaining-and-fallbacks
+PASS -O2 link-references-nested-and-precedence
+PASS -O2 images-all-forms
+PASS -O2 link-ref-budget-exhaustion
+PASS -O2 autolinks-uri-and-email
+PASS -O2 autolinks-entity-amp
+PASS -O2 autolinks-entity-num-hash
+PASS -O2 autolinks-entity-num-nul
+PASS -O2 autolinks-entity-named-hex-backslash-nonentity
+PASS -O2 autolinks-non-matches
+PASS -O2 html-inline-valid-tags
+PASS -O2 html-inline-invalid-tags
+PASS -O2 html-inline-comments-pi-decl-cdata
+PASS -O2 html-unterm-pi-short
+PASS -O2 html-unterm-pi-body
+PASS -O2 html-unterm-pi-half-close
+PASS -O2 html-unterm-pi-triple-q
+PASS -O2 html-unterm-decl
+PASS -O2 html-unterm-cdata-body
+PASS -O2 html-unterm-cdata-one-bracket
+PASS -O2 html-unterm-cdata-two-brackets
+PASS -O2 html-unterm-cdata-triple-bracket
+PASS -O2 html-unterm-comment
+PASS -O2 breaks-hard-and-soft
+PASS -O2 breaks-block-ends-headings-and-tabs
+PASS -O2 breaks-trailing-tab-soft
+PASS -O2 breaks-trailing-space-tab-soft
+PASS -O2 breaks-trailing-tab-two-spaces-hard
+PASS -O2 breaks-trailing-tabs-boundaries
+PASS -O2 containers-and-untouched-blocks
+PASS -O2 unconsolidated-text-nodes-preserved
+PASS -O2 smart-on-quotes-and-dialogue
+PASS -O2 smart-on-apostrophes-and-primes
+PASS -O2 smart-on-quotes-with-emphasis
+PASS -O2 smart-open-paren-empty-double-quotes
+PASS -O2 smart-open-bracket-empty-double-quotes
+PASS -O2 smart-open-paren-empty-single-quotes
+PASS -O2 smart-bracket-quote-boundaries
+PASS -O2 smart-on-dashes-and-ellipses
+PASS -O2 smart-on-escaped-punctuation
+PASS -O2 smart-off-ascii-preserved
+PASS -O2 programmatic self-checks (rootless, empty, binary bytes, linear-time stress)
+-O2 summary: 70/70 fixture cases PASS, self-checks=PASS, exit=0, stderr=empty
+
+-O0 vs -O2 byte-identical stdout verified (sha256: 05c8968f503951e54e75dea84b27dd8ccf4b02e64b0359652f6fc5dbdb487691)
+
+Overall writer checks: PASS

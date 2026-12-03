@@ -1,0 +1,157 @@
+// Block-prefix recognition for cmark 0.31.2. All scanner bases are complete,
+// LF-terminated logical lines. Source positions use bytes; indentation uses
+// columns, so a cursor can be partway through a tab.
+mod:prefixes;
+use "../scan/cm_scan.npk".*;
+use "../node/cm_node.npk".{ListData, ListType};
+
+pub struct:Cursor = { int64:off; int64:column; bool:partial; };
+pub struct:Indent = { int64:at; int64:width; bool:blank; };
+pub func:octet = int64(string:s, int64:i) never fails {
+    if (i >= s.len) { pass 0i64; }
+    fixed uint8[]:b = string_bytes(s);
+    pass b[i] =>! int64;
+};
+pub func:horizontal = bool(int64:b) never fails { pass b == 32i64 || b == 9i64; };
+pub func:whitespace = bool(int64:b) never fails {
+    pass b == 32i64 || (b >= 9i64 && b <= 13i64);
+};
+pub func:advance = NIL(Cursor->:c, string:s, int64:count, bool:columns) never fails {
+    while (count > 0i64 && c.off < s.len) decreases count {
+        int64:width = 1i64;
+        if ((raw octet(s, c.off)) == 9i64) { width = 4i64 - c.column % 4i64; }
+        c.partial = columns && width > count;
+        if (c.partial) { c.column += count; pass NIL; }
+        c.column += width;
+        c.off += 1i64;
+        if (columns) { count -= width; } else { count -= 1i64; }
+    }
+    pass NIL;
+};
+pub func:indentation = Indent(Cursor:c, string:s) never fails {
+    int64:at = c.off;
+    int64:column = c.column;
+    while (at < s.len) decreases s.len - at {
+        int64:b = raw octet(s, at);
+        if (b == 9i64) { column += 4i64 - column % 4i64; }
+        else if (b == 32i64) { column += 1i64; }
+        else { break; }
+        at += 1i64;
+    }
+    pass Indent{ at: at, width: column - c.column, blank: at >= s.len - 1i64 };
+};
+pub func:quote_prefix = NIL(Cursor->:c, string:s, Indent:d) never fails {
+    drop advance(c, s, d.at + 1i64 - c.off, false);
+    if (raw horizontal(raw octet(s, c.off))) { drop advance(c, s, 1i64, true); }
+    pass NIL;
+};
+
+// Remember the first offending byte so nested lists of markers do not rescan
+// the same failed thematic break at every new nesting level.
+pub func:thematic = bool(string:s, int64:at, int64->:retry_at) never fails {
+    int64:marker = raw octet(s, at);
+    if (at < <-retry_at || (marker != 42i64 && marker != 45i64 && marker != 95i64)) { pass false; }
+    int64:count = 0i64;
+    for (int64:i in at...s.len) {
+        int64:b = raw octet(s, i);
+        if (b == marker) { count += 1i64; }
+        else if (b == 10i64) { pass count >= 3i64; }
+        else if (!(raw horizontal(b))) { <-retry_at = i; pass false; }
+    }
+    pass false;
+};
+
+pub struct:Marker = { int64:length; ListData:data; };
+pub func:list_marker = Marker(string:s, Indent:d, bool:interrupts) never fails {
+    ListData:data = ListData{ list_type: ListType.Bullet, start: 0i64, delimiter: 0i64,
+        bullet: 0i64, marker_offset: d.width, padding: 0i64, tight: false };
+    Marker:miss = Marker{ length: 0i64, data: data };
+    int64:at = d.at;
+    int64:b = raw octet(s, at);
+    if (b == 42i64 || b == 45i64 || b == 43i64) { data.bullet = b; }
+    else {
+        data.list_type = ListType.Ordered;
+        while (at - d.at < 9i64 && b >= 48i64 && b <= 57i64) decreases 9i64 - (at - d.at) {
+            data.start = data.start * 10i64 + b - 48i64;
+            at += 1i64;
+            b = raw octet(s, at);
+        }
+        if (at == d.at || (interrupts && data.start != 1i64)) { pass miss; }
+        if (b == 46i64) { data.delimiter = 1i64; }
+        else if (b == 41i64) { data.delimiter = 2i64; }
+        else { pass miss; }
+    }
+    at += 1i64;
+    if (!(raw whitespace(raw octet(s, at)))) { pass miss; }
+    if (interrupts) {
+        int64:i = at;
+        while (i < s.len && (raw horizontal(raw octet(s, i)))) decreases s.len - i { i += 1i64; }
+        if (i >= s.len - 1i64) { pass miss; }
+    }
+    pass Marker{ length: at - d.at, data: data };
+};
+
+pub func:item_padding = int64(Cursor->:c, string:s, Indent:d, int64:marker) never fails {
+    drop advance(c, s, d.at + marker - c.off, false);
+    Indent:after = raw indentation(<-c, s);
+    if (after.width == 0i64 || after.width >= 5i64 || after.blank) {
+        if (after.width > 0i64) { drop advance(c, s, 1i64, true); }
+        pass marker + 1i64;
+    }
+    drop advance(c, s, after.at - c.off, false);
+    pass marker + after.width;
+};
+
+func:tag_is = bool(string:s, int64:at, string:name) never fails {
+    for (int64:i in 0i64...name.len) {
+        int64:b = raw octet(s, at + i);
+        if (b >= 65i64 && b <= 90i64) { b += 32i64; }
+        if (b != (raw octet(name, i))) { pass false; }
+    }
+    int64:end_byte = raw octet(s, at + name.len);
+    pass end_byte == 62i64 || (raw whitespace(end_byte));
+};
+pub func:html_start = int64(string:s, int64:at, bool:allow_seven) never fails {
+    if ((raw scan_html_block_start(s, at)) != 0i64) {
+        int64:b = raw octet(s, at + 1i64);
+        if (b == 63i64) { pass 3i64; }
+        if (b == 33i64) {
+            b = raw octet(s, at + 2i64);
+            if (b == 45i64) { pass 2i64; }
+            if (b == 91i64) { pass 5i64; }
+            pass 4i64;
+        }
+        if ((raw tag_is(s, at + 1i64, "script")) || (raw tag_is(s, at + 1i64, "style")) ||
+            (raw tag_is(s, at + 1i64, "pre")) || (raw tag_is(s, at + 1i64, "textarea"))) { pass 1i64; }
+        pass 6i64;
+    }
+    if (allow_seven && (raw scan_html_block_start_7(s, at)) > 0i64) { pass 7i64; }
+    pass 0i64;
+};
+pub func:html_ended = bool(string:s, int64:at, int64:kind) never fails {
+    pick (kind) {
+        (1i64) { pass (raw scan_html_block_end_1(s, at)) > 0i64; },
+        (2i64) { pass (raw scan_html_block_end_2(s, at)) > 0i64; },
+        (3i64) { pass (raw scan_html_block_end_3(s, at)) > 0i64; },
+        (4i64) { pass (raw scan_html_block_end_4(s, at)) > 0i64; },
+        (5i64) { pass (raw scan_html_block_end_5(s, at)) > 0i64; },
+        (*) { pass false; }
+    }
+};
+
+// cmark trims the heading's whole input chunk. Its resulting length is also
+// the previous-line length used for source positions on the next line.
+pub func:atx_end = int64(string:s) never fails {
+    int64:end_pos = s.len;
+    while (end_pos > 0i64 && (raw whitespace(raw octet(s, end_pos - 1i64)))) decreases end_pos {
+        end_pos -= 1i64;
+    }
+    int64:i = end_pos;
+    while (i > 0i64 && (raw octet(s, i - 1i64)) == 35i64) decreases i { i -= 1i64; }
+    if (i < end_pos && i > 0i64 && (raw horizontal(raw octet(s, i - 1i64)))) {
+        i -= 1i64;
+        while (i > 0i64 && (raw whitespace(raw octet(s, i - 1i64)))) decreases i { i -= 1i64; }
+        pass i;
+    }
+    pass end_pos;
+};
