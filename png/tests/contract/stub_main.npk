@@ -4,13 +4,19 @@ use "../../src/common/png_common.npk".*;
 use "../../src/driver/png_driver.npk".{ Image, decode };
 
 // Contract stub driver: calls png_driver.decode on a 4-byte
-// non-PNG input. The stub decode fails BadSignature, so a
+// non-PNG input, held in a List<uint8> — the owning type
+// behind Image.pixels — and cut into a slice for the call.
+// The stub decode fails BadSignature, so a
 // correct run exits 11 through the failsafe — which also proves
 // every error constant in png_common is named in the census.
 
 func:main = int32(cstring[]:_~argv) {
-    uint8[4]:sig = [137u8, 80u8, 78u8, 71u8];
-    uint8[]:data = sig[0...4];
+    List<uint8>:inp = raw list_init::<uint8>(4i64);
+    drop list_push(@inp, 137u8);
+    drop list_push(@inp, 80u8);
+    drop list_push(@inp, 78u8);
+    drop list_push(@inp, 71u8);
+    uint8[]:data = inp[0...4];
     Image:img = decode(data) ?! BadSignature;
     exit img.w;
 };
@@ -49,6 +55,9 @@ func:failsafe = int32(Error:e) {
         (WildLeak)        { exit 45i32; },
         (StackExhausted)  { exit 46i32; },
         (MachineFault)    { exit 47i32; },
+        (IntOverflow)     { exit 48i32; },
+        (LimitViolated)   { exit 49i32; },
+        (DecreasesViolated) { exit 50i32; },
         (*)               { exit 99i32; }
     }
     exit 99i32;

@@ -11,7 +11,7 @@ use "../rows/png_rows.npk".*;
 pub struct:Image = {
     int32:w;
     int32:h;
-    uint8[]:pixels;
+    List<uint8>:pixels;
 };
 
 pub func:decode = Image(uint8[]:data) {

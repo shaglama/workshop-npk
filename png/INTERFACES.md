@@ -94,6 +94,12 @@ pub func:br_take = int32(BitReader->:br, int32:need);
     // integer, LSB-first as RFC 1951 lays them down. Fails
     // TruncatedInput when the window ends first. puff's longjmp
     // becomes this ordinary failure, propagated by every caller.
+    // A take is ATOMIC (management's second-read point B, option
+    // (a)): if the window cannot supply the whole take from its
+    // pending bits plus its remaining bytes, br_take fails
+    // having consumed nothing — bitbuf, bitcnt and pos are
+    // exactly as they were on entry — so the caller may refill
+    // the window (§4) and call again.
 
 pub struct:Huff = {
     int16[16]:count;    // count[len] = codes of that length;
@@ -167,16 +173,23 @@ May import: `png_common`, `png_bits`, and `png_chunks` for the
 **How the seam's bytes reach the bit reader** (management's
 point 4): `png_inflate` owns a fixed staging window,
 `uint8[8192]`, inside its stream state. Its `BitReader` (§2) is
-aimed at that window. When the reader reaches the window's end
-and more input is needed, `png_inflate` — never `png_bits` —
-calls `idat_next` to refill the window from the seam and re-aims
-the reader at it. A refill returning 0 marks the final window:
-bits taken past its end fail `TruncatedInput`, and a stream that
-ends there without its final block fails as §1 provides. The
-staging window is the only place seam bytes and bit reading
-meet, and `idat_next` may be called with the window at any fill
-level the reader leaves; short refills are handled by looping,
-exactly as the seam's semantics allow.
+aimed at the window's filled prefix. When a take fails
+`TruncatedInput` against the current window (br_take is atomic,
+§2), `png_inflate` — never `png_bits` — refills: **the window's
+unread bytes are moved to the front**, `idat_next` appends new
+bytes after them, the reader is re-aimed at the refilled
+prefix, and the take is retried. A refill returning 0 marks the
+final window: a take that fails against it is the real
+`TruncatedInput`, and a stream that ends there without its
+final block fails as §1 provides. The staging window is the
+only place seam bytes and bit reading meet, and `idat_next` may
+be called with the window at any fill level the reader leaves;
+short refills are handled by looping, exactly as the seam's
+semantics allow. Stored blocks use the same road: once the
+reader is aligned to a byte boundary (the partial byte's
+remaining bits are discarded, as RFC 1951 requires), stored
+bytes are copied out of the window in order, refilling by the
+same rule, so a stored block may span any number of refills.
 
 ```
 pub func:inflate_stream = int64(IdatSrc->:src, uint8[]:out);
@@ -259,9 +272,11 @@ pub struct:PngHead = {
 (nfs, nvec return structs by value; pointers are for lending) —
 and **owned by the driver**, which holds it as a local and drops
 it after `chunks_finish`. The `IdatSrc` is a field of the `PngHead`, not
-a separate allocation: `head_idat` lends it, it is never owned
-on its own, and it must not be used after its `PngHead` is
-freed. Both borrow the input buffer; neither frees or resizes
+a separate allocation: it is never owned on its own, and no
+function returns it — the driver lends it at the one call site,
+writing `inflate_stream(@h.idat, …)`, so the borrow lives inside
+a single expression (management's second-read point C), and it
+must not be used after its `PngHead` is freed. Both borrow the input buffer; neither frees or resizes
 it, and the caller of `decode` must keep the input alive until
 `decode` returns.
 
@@ -283,7 +298,6 @@ pub func:chunks_open = PngHead(uint8[]:data, Limits:lim);
 pub func:head_ihdr = Ihdr(PngHead->:h);
 pub func:head_plte = Plte(PngHead->:h);
 pub func:head_trns = Trns(PngHead->:h);
-pub func:head_idat = IdatSrc->(PngHead->:h);   // lends h.idat
 
 pub func:filtered_size = int64(Ihdr:ih);
     // The exact number of filtered bytes the image's zlib
@@ -375,23 +389,30 @@ From the shape of libspng's `spng_decode_image`. May import:
 the errors and `Limits` live in `png_common` (§1).
 
 ```
-pub struct:Image = { int32:w; int32:h; uint8[]:pixels; };
+pub struct:Image = { int32:w; int32:h; List<uint8>:pixels; };
 
 pub func:decode = Image(uint8[]:data);
 pub func:decode_with = Image(uint8[]:data, Limits:lim);
     // decode_with: chunks_open (limits enforced) -> allocate
-    // the filtered buffer at filtered_size and the output at
-    // w*h*4 -> inflate_stream into the filtered buffer ->
-    // chunks_finish -> rows.assemble -> free the PngHead and
-    // the filtered buffer. First error wins; on any failure
-    // nothing is returned and every buffer is freed. decode
-    // uses PLAN.md's default limits. May fail: any §1 constant.
+    // the filtered buffer (a List<uint8> of filtered_size) and
+    // the output List<uint8> at w*h*4 -> inflate_stream into a
+    // slice cut from the filtered list -> chunks_finish ->
+    // rows.assemble into a slice cut from the output list ->
+    // drop the PngHead and the filtered list. First error wins;
+    // on any failure nothing is returned and every buffer is
+    // freed. decode uses PLAN.md's default limits. May fail:
+    // any §1 constant.
 ```
 
 **Ownership of `Image`:** `decode` returns it by value and the
-**caller owns it** — `pixels` is a fresh allocation of exactly
-w*h*4 bytes, freed by the caller when they are done with it.
-The input `data` is borrowed for the duration of the call only.
+**caller owns it**. `pixels` is a `List<uint8>` (management's
+second-read point A: a slice is a view and owns nothing, so it
+cannot stand behind "the caller frees it") — a fresh list of
+exactly w*h*4 elements, made with `raw list_init::<uint8>(n)`
+as the pin's docs show, and freed by the caller by dropping the
+Image, as the pin's owned values are freed. A caller that wants
+bytes cuts a slice from the list (`pixels[0...n]`). The input
+`data` is borrowed for the duration of the call only.
 
 ## Import graph
 

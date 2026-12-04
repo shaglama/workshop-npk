@@ -109,10 +109,18 @@ file over a limit is refused with `OverLimit`, never a trap.
 | IDAT data | streamed, never accumulated | Inflate pulls it through the seam; the caller's input buffer is the only copy |
 | Chunk length field | ≤ 2^31 − 1 (spec) | Bodies are streamed or skipped, never staged whole (PLTE/tRNS excepted, bounded above) |
 
+The worst case these limits allow: at 2^26 pixels of 16-bit
+RGBA the filtered buffer is about 2^29 bytes and the output
+2^28, or about 768 MiB at peak. That is the honest price of the
+stated limits, and it is why the refusal tests matter: the
+limit tests must show that a file over a limit is refused
+before anything image-sized is allocated — the refusal path
+itself allocates nothing beyond the chunk walk.
+
 ## The parts
 
 Six parts. Sizes are the C lines mapped in from the source study
-(`~/workspace/png-planning/source-study.md`, manager's copy), not
+(`png/research/source-study.md`, committed with this plan), not
 a prediction of Nitpick line counts.
 
 | # | Part (folder) | Team | Source | ~C lines |
@@ -142,22 +150,34 @@ consumes it, and neither side's internals cross it.
 
 ## Testing (per the guide)
 
-- **PngSuite** 2017jul19 (162 valid, 14 corrupt), kept in
-  `tests/pngsuite/` with its licence; the runner checks the
-  archive's sha256 (`0294b244…7bfdc8`) when it is fetched.
+- **PngSuite** 2017jul19 (162 valid, 14 corrupt), **kept** in
+  `tests/pngsuite/` with its licence (its licence allows
+  keeping it). The archive's sha256 (`0294b244…7bfdc8`) is
+  verified once, when the oracle-setup line vendors the suite;
+  test runs never fetch anything.
 - **Pixels:** each valid image's RGBA8 output equals libspng
   v0.7.4's, built from the same tag on the host, byte for byte
   (with `SPNG_DECODE_TRNS`, per decision 5).
 - **Corrupt files:** each of the 14 is refused with the right
   error. A trap, a crash, or a decoded picture is a failure.
+  The runner's table (`tests/runner/`) names each corrupt
+  file's expected error constant, derived by walking the file
+  against the contract's check order — the first check the
+  file fails is its expected constant — and cross-checked
+  against libspng refusing the same file.
 - **Inflate alone:** zlib streams (Python's `zlib` module) at
   every level — stored, fixed and dynamic blocks, empty input,
   long overlapping runs — output equal to the original bytes;
   damaged streams refused with an error.
 - **Mutations:** flipped bits, cut lengths, wrong sizes in
   PngSuite copies. Each either decodes exactly as libspng does or
-  is refused with an error. A trap is a finding: it means a size
-  was not checked first.
+  is refused with an error. **If libspng refuses a file, the
+  port refuses it too.** The one allowed difference is
+  decision 3's CRC rule: the port refuses ancillary-chunk CRC
+  failures that libspng silently drops, so a mutation libspng
+  decodes by dropping a chunk may be a refusal here, and only
+  that way round. A trap is a finding: it means a size was not
+  checked first.
 - Everything builds and runs at -O0 and -O2; each test log
   records the compiler commit and npkc's sha256. The port's own
   output is never its expected output.

@@ -66,10 +66,6 @@ pub func:head_trns = Trns(PngHead->:h) never fails {
     pass h.trns;
 };
 
-pub func:head_idat = IdatSrc->(PngHead->:h) never fails {
-    pass @h.idat;
-};
-
 pub func:filtered_size = int64(Ihdr:ih) never fails {
     pass 0i64;
 };

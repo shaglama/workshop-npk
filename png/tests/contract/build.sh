@@ -6,8 +6,7 @@
 set -e
 PIN=$1
 cd "$(dirname "$0")"
-echo "pin: npkc sha256:"
-sha256sum "$PIN/npkc"
+printf 'pin: npkc sha256: %s\n' "$(sha256sum "$PIN/npkc" | awk '{print $1}')"
 "$PIN/npkc" stub_main.npk -o stub_main.ll
 llc -O0 -filetype=obj -relocation-model=static stub_main.ll -o stub_main.o
 ld.lld -static -o stub_main stub_main.o "$PIN/npkrt.o"
