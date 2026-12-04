@@ -393,26 +393,38 @@ pub struct:Image = { int32:w; int32:h; List<uint8>:pixels; };
 
 pub func:decode = Image(uint8[]:data);
 pub func:decode_with = Image(uint8[]:data, Limits:lim);
-    // decode_with: chunks_open (limits enforced) -> allocate
-    // the filtered buffer (a List<uint8> of filtered_size) and
-    // the output List<uint8> at w*h*4 -> inflate_stream into a
-    // slice cut from the filtered list -> chunks_finish ->
-    // rows.assemble into a slice cut from the output list ->
-    // drop the PngHead and the filtered list. First error wins;
-    // on any failure nothing is returned and every buffer is
-    // freed. decode uses PLAN.md's default limits. May fail:
-    // any §1 constant.
+    // decode_with: chunks_open (limits enforced) -> make the
+    // filtered buffer (a List<uint8> brought to filtered_size,
+    // per the sizing rule below) and the output List<uint8>
+    // brought to w*h*4 -> inflate_stream into a slice cut from
+    // the filtered list -> chunks_finish -> rows.assemble into
+    // a slice cut from the output list -> drop the PngHead and
+    // the filtered list. First error wins; on any failure
+    // nothing is returned and every buffer is freed. decode
+    // uses PLAN.md's default limits. May fail: any §1 constant.
 ```
 
 **Ownership of `Image`:** `decode` returns it by value and the
 **caller owns it**. `pixels` is a `List<uint8>` (management's
 second-read point A: a slice is a view and owns nothing, so it
 cannot stand behind "the caller frees it") — a fresh list of
-exactly w*h*4 elements, made with `raw list_init::<uint8>(n)`
-as the pin's docs show, and freed by the caller by dropping the
+exactly w*h*4 elements, freed by the caller by dropping the
 Image, as the pin's owned values are freed. A caller that wants
 bytes cuts a slice from the list (`pixels[0...n]`). The input
 `data` is borrowed for the duration of the call only.
+
+**The List sizing rule** (management's question on the merged
+PR, answered by a probe at the pin, 2026-12-04):
+`raw list_init::<uint8>(n)` gives a list with **capacity n and
+count 0** — an indexed write, or a slice cut, past the count
+traps `OutOfBounds`. A List's count grows only by `list_push`.
+So every list this part sizes — the filtered buffer and the
+output — is made with `list_init` for capacity and then
+**brought to its exact count by pushing zero bytes**, before
+any slice is cut from it or any indexed write lands. The fill
+is one O(n) pass; the parts see only slices, so the buffer
+kind can change behind the driver later without touching a
+part's interface.
 
 ## Import graph
 
