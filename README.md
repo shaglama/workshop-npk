@@ -9,6 +9,7 @@ Personal side projects written in [Nitpick](https://github.com/alternative-intel
 | Folder | What it is | State |
 |---|---|---|
 | `commonmark/` | A port of a CommonMark Markdown-to-HTML converter, checked against the CommonMark spec's examples | planned |
+| `png/` | A static PNG decoder with its own Inflate, ported from libspng and puff, checked against PngSuite | planned |
 
 ## How the work is done
 
