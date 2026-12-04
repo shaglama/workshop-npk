@@ -1,0 +1,79 @@
+mod:png_chunks;
+
+use "../common/png_common.npk".*;
+
+// png_chunks — chunk reader, CRC-32, header parse, and the
+// IDAT byte source (the seam). Contract: INTERFACES.md §§3, 5.
+// STUB: signatures only.
+
+pub struct:Ihdr = {
+    int32:width;
+    int32:height;
+    int32:bit_depth;
+    int32:colour_type;
+    int32:interlace;
+};
+
+pub struct:Plte = {
+    int32:n;
+    uint8[768]:rgb;
+};
+
+pub struct:Trns = {
+    bool:present;
+    uint16:gray;
+    uint16:red;
+    uint16:green;
+    uint16:blue;
+    int32:n_alpha;
+    uint8[256]:alpha;
+};
+
+pub struct:IdatSrc = {
+    uint8[]:data;
+    int64:pos;
+    int64:chunk_left;
+    uint32:crc;
+    bool:done;
+};
+
+pub struct:PngHead = {
+    Ihdr:ihdr;
+    Plte:plte;
+    Trns:trns;
+    IdatSrc:idat;
+    uint8[]:data;
+    int64:after_idat;
+};
+
+pub func:idat_next = int32(IdatSrc->:s, uint8[]:dst) {
+    fail TruncatedInput;
+};
+
+pub func:chunks_open = PngHead(uint8[]:data, Limits:lim) {
+    fail BadSignature;
+};
+
+pub func:head_ihdr = Ihdr(PngHead->:h) never fails {
+    pass h.ihdr;
+};
+
+pub func:head_plte = Plte(PngHead->:h) never fails {
+    pass h.plte;
+};
+
+pub func:head_trns = Trns(PngHead->:h) never fails {
+    pass h.trns;
+};
+
+pub func:filtered_size = int64(Ihdr:ih) never fails {
+    pass 0i64;
+};
+
+pub func:chunks_finish = NIL(PngHead->:h) {
+    fail TruncatedInput;
+};
+
+pub func:crc32 = uint32(uint32:crc, uint8[]:bytes) never fails {
+    pass crc;
+};

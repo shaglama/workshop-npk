@@ -1,0 +1,34 @@
+mod:png_bits;
+
+use "../common/png_common.npk".*;
+
+// png_bits — bit reader and Huffman tables. Contract:
+// INTERFACES.md §2. STUB: signatures only; bodies fail or
+// return defaults until the part is written.
+
+pub struct:BitReader = {
+    uint8[]:src;
+    int64:pos;
+    int32:bitbuf;
+    int32:bitcnt;
+};
+
+pub func:br_new = BitReader(uint8[]:src) never fails {
+    pass BitReader{ src: src, pos: 0i64, bitbuf: 0i32, bitcnt: 0i32 };
+};
+
+pub struct:Huff = {
+    int16[16]:count;
+    int16[316]:symbol;
+};
+
+pub enum:CodeShape = { Complete; OverSubscribed; Incomplete; };
+
+pub func:huff_build = CodeShape(Huff->:h, int16[]:lengths, int32->:leftover) never fails {
+    <-leftover = 0i32;
+    pass CodeShape.Complete;
+};
+
+pub func:huff_decode = int32(BitReader->:br, Huff->:h) {
+    fail BadCode;
+};
