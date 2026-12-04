@@ -20,9 +20,9 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 1 — bits (Inflate team)
 
-- `claimed: sol 2026-12-04 17:09` — **bits part** — class: writer · writes: png/src/bits/ — png_bits to INTERFACES.md §2, from puff.c bits/decode/construct. The part's own harness builds and runs at -O0 and -O2.
-- `planned` — **seam tests: bits** — class: writer · not: <the bits author> · writes: png/tests/seams/bits/ — Seam tests for png_bits from INTERFACES.md §2 alone: bit order, take past end, table shapes (complete / over-subscribed / incomplete), decode of a hand-built code.
-- `planned` — **review: bits** — class: reviewer · not: <the bits author> · not family: <the bits author's family> · writes: png/reviews/bits.md — Review against §2 and puff.c; re-run the harness and the seam tests at both levels.
+- `done` — **bits part** — class: writer · writes: png/src/bits/ — png_bits to INTERFACES.md §2, from puff.c bits/decode/construct. The part's own harness builds and runs at -O0 and -O2. Delivered by Sol (OpenAI), 2026-12-04; reviewed SOUND by Muse (Meta) the same day: code read against §2 and puff (br_take atomic, huff_decode commits only on a match), harness re-run on cloud3 at 369603c4 — bits_check exit 0 at -O0 and -O2. One compiler note recorded in the part's NOTES.md (a possible TAINT-001 over-refusal on a short-circuited Result access, with reproducer; worked around in the harness).
+- `ready` — **seam tests: bits** — class: writer · not: sol · writes: png/tests/seams/bits/ — Seam tests for png_bits from INTERFACES.md §2 alone: bit order, take past end, table shapes (complete / over-subscribed / incomplete), decode of a hand-built code.
+- `planned` — **review: bits** — class: reviewer · not: sol · not family: OpenAI · writes: png/reviews/bits.md — Review against §2 and puff.c; re-run the harness and the seam tests at both levels. (Goes ready when the seam tests land.)
 
 ## Part 2 — inflate (Inflate team)
 
