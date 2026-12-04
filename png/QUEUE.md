@@ -1,0 +1,59 @@
+# PNG + Inflate — the queue
+
+Line format: `QUEUE_FORMAT.md`. Classes: `CLASS_TABLE.md`.
+Contract: `INTERFACES.md`. Plan: `PLAN.md`.
+
+Every part line below is `planned` until the planning PR merges
+and the contract freezes; the manager then flips the first lines
+to `ready`. Seam-test and review lines get their `not:` (and
+`not family:`) filled in when the part's write line is claimed.
+
+## Planning
+
+- `done` — **plan, contract, class table, queue format** — class: fallback · writes: png/PLAN.md, png/INTERFACES.md, png/CLASS_TABLE.md, png/QUEUE_FORMAT.md, png/QUEUE.md — This PR. Delivered by Muse (Meta), 2026-12-04, this pull request.
+
+## Licences
+
+- `planned` — **licence files** — class: writer · writes: png/LICENSES/ — Copy puff's notice (from puff.h) and libspng's LICENSE whole into png/LICENSES/, with PngSuite's licence beside them.
+
+## Part 1 — bits (Inflate team)
+
+- `planned` — **bits part** — class: writer · writes: png/src/bits/ — png_bits to INTERFACES.md §2, from puff.c bits/decode/construct. The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **seam tests: bits** — class: writer · not: <the bits author> · writes: png/tests/seams/bits/ — Seam tests for png_bits from INTERFACES.md §2 alone: bit order, take past end, table shapes (complete / over-subscribed / incomplete), decode of a hand-built code.
+- `planned` — **review: bits** — class: reviewer · not: <the bits author> · not family: <the bits author's family> · writes: png/reviews/bits.md — Review against §2 and puff.c; re-run the harness and the seam tests at both levels.
+
+## Part 2 — inflate (Inflate team)
+
+- `planned` — **inflate part** — class: writer · writes: png/src/inflate/ — png_inflate to INTERFACES.md §4, from puff.c stored/codes/fixed/dynamic/puff, plus the new zlib wrapper (header checks, Adler-32). The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **seam tests: inflate** — class: writer · not: <the inflate author> · writes: png/tests/seams/inflate/ — Seam tests from INTERFACES.md §3–§4 alone: zlib streams made by Python's zlib at every level (stored, fixed, dynamic), empty input, long overlapping runs, damaged streams refused; the IDAT seam driven by a stub source, including short reads and a mid-stream CrcMismatch.
+- `planned` — **review: inflate** — class: reviewer · not: <the inflate author> · not family: <the inflate author's family> · writes: png/reviews/inflate.md — Review against §4 and puff.c, including every puff error code's mapping; re-run harness and seam tests at both levels.
+
+## Part 3 — chunks (PNG team)
+
+- `planned` — **chunks part** — class: writer · writes: png/src/chunks/ — png_chunks to INTERFACES.md §5, from libspng's chunk machinery slimmed per PLAN.md decision 2, with CRC-32 written new. The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **seam tests: chunks** — class: writer · not: <the chunks author> · writes: png/tests/seams/chunks/ — Seam tests from INTERFACES.md §3 and §5 alone: signature and IHDR validation, limits refused before allocation, CRC failure on any chunk, ordering and duplicate rules, idat_next across chunk boundaries with short reads.
+- `planned` — **review: chunks** — class: reviewer · not: <the chunks author> · not family: <the chunks author's family> · writes: png/reviews/chunks.md — Review against §5, the spec's chunk rules, and libspng's behaviour where PLAN.md keeps it; re-run harness and seam tests at both levels.
+
+## Part 4 — filter (PNG team)
+
+- `planned` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6, from libspng's generic defilter path and unpack_scanline. The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **seam tests: filter** — class: writer · not: <the filter author> · writes: png/tests/seams/filter/ — Seam tests from INTERFACES.md §6 alone: all five filter types against hand-computed rows at several bytes-per-pixel, filter byte 5 refused, sub-8-bit unpacking.
+- `planned` — **review: filter** — class: reviewer · not: <the filter author> · not family: <the filter author's family> · writes: png/reviews/filter.md — Review against §6 and the generic defilter source; re-run harness and seam tests at both levels.
+
+## Part 5 — rows (PNG team)
+
+- `planned` — **rows part** — class: writer · writes: png/src/rows/ — png_rows to INTERFACES.md §7, from libspng's subimage geometry and row assembly; the brief pins the 16-to-8 reduction and sub-8 expansion rules from spng.c before coding (PLAN.md decision 8). The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **seam tests: rows** — class: writer · not: <the rows author> · writes: png/tests/seams/rows/ — Seam tests from INTERFACES.md §7 alone: pass geometries for a table of sizes, scatter positions, palette and tRNS expansion on hand-built rows.
+- `planned` — **review: rows** — class: reviewer · not: <the rows author> · not family: <the rows author's family> · writes: png/reviews/rows.md — Review against §7 and libspng's row path; re-run harness and seam tests at both levels.
+
+## Part 6 — driver (joins both teams)
+
+- `planned` — **driver part** — class: writer · writes: png/src/driver/ — png_driver to INTERFACES.md §8: sequencing, buffer allocation at exact sizes, first error wins. The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **review: driver** — class: reviewer · not: <the driver author> · not family: <the driver's author's family> · writes: png/reviews/driver.md — Review against §8 and PLAN.md's limits table; re-run the harness at both levels. (No separate seam line: the driver's seam is the whole decoder, tested by the suite lines below.)
+
+## Oracles and the whole
+
+- `planned` — **oracle setup** — class: writer · writes: png/tests/oracle/ — Build libspng v0.7.4 from its tag on the host as the pixel oracle (with SPNG_DECODE_TRNS, PLAN.md decision 5); fetch PngSuite 2017jul19, verify its sha256, and lay it under png/tests/pngsuite/ with its licence.
+- `planned` — **suite runner** — class: writer · writes: png/tests/ — The runner: every PngSuite image decoded and compared byte for byte with the oracle (valid) or checked for the right refusal (the 14 corrupt); the Inflate stream set; the mutation set (flipped bits, cut lengths, wrong sizes). Logs record the compiler commit and npkc's sha256.
+- `planned` — **whole-suite run** — class: run-and-report · writes: png/tests/results/ — Run the full suite at -O0 and -O2 and record the results per category, exactly as they come out.
+- `planned` — **final PR** — class: fallback · writes: png/README.md, png/NOTES.md — The pull request to main per WORKFLOW.md, with the results, the credits (originals and each model by name and role), and every spec-vs-libspng case in NOTES.md. Delivered by Muse (Meta) as manager.
