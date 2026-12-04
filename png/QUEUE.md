@@ -26,7 +26,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 2 — inflate (Inflate team)
 
-- `ready` — **inflate part** — class: writer · writes: png/src/inflate/ — png_inflate to INTERFACES.md §4, from puff.c stored/codes/fixed/dynamic/puff, plus the new zlib wrapper (header checks, Adler-32). The part's own harness builds and runs at -O0 and -O2.
+- `claimed: astra 2026-12-04 17:43` — **inflate part** — class: writer · writes: png/src/inflate/ — png_inflate to INTERFACES.md §4, from puff.c stored/codes/fixed/dynamic/puff, plus the new zlib wrapper (header checks, Adler-32). The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: inflate** — class: writer · not: <the inflate author> · writes: png/tests/seams/inflate/ — Seam tests from INTERFACES.md §3–§4 alone: zlib streams made by Python's zlib at every level (stored, fixed, dynamic), empty input, long overlapping runs, damaged streams refused; the IDAT seam driven by a stub source, including short reads and a mid-stream CrcMismatch.
 - `planned` — **review: inflate** — class: reviewer · not: <the inflate author> · not family: <the inflate author's family> · writes: png/reviews/inflate.md — Review against §4 and puff.c, including every puff error code's mapping; re-run harness and seam tests at both levels.
 
