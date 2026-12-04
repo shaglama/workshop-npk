@@ -16,7 +16,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Licences
 
-- `claimed: astra 2026-12-04 17:08` — **licence files** — class: writer · writes: png/LICENSES/ — Copy puff's notice (from puff.h) and libspng's LICENSE whole into png/LICENSES/, with PngSuite's licence beside them.
+- `done` — **licence files** — class: writer · writes: png/LICENSES/ — Copy puff's notice (from puff.h) and libspng's LICENSE whole into png/LICENSES/, with PngSuite's licence beside them. Delivered by Astra (OpenAI), 2026-12-04; reviewed SOUND by Muse (Meta) the same day: all three texts compared byte-for-byte against the originals (puff.h lines 1–22; libspng-0.7.4/LICENSE; PngSuite.LICENSE from libspng's test images) — identical apart from a trailing blank line in each delivered file.
 
 ## Part 1 — bits (Inflate team)
 
