@@ -87,7 +87,7 @@ validation, not a claim that the full converter passes the spec examples.
 ## Compiler notes
 
 No possible compiler fault observed. Read
-`/home/outside/jobs/lab/context/known-issues.md` before implementation.
+the lab’s known-issues list before implementation.
 Both optimization levels compile, link, and run without crashes, diagnostics,
 or differing output. No compiler-fault reproducer is needed.
 

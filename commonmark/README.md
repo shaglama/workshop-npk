@@ -30,7 +30,7 @@ Flags: `--sourcepos`, `--hardbreaks`, `--nobreaks`, `--unsafe`, `--validate-utf8
 Two behaviours where the port deliberately does not match cmark byte for byte, both found by management's acceptance review (2026-12-03) and ruled deliberate by the manager:
 
 - **Sourcepos of an empty ATX heading after a leading space.** For ` #`, cmark emits `data-sourcepos="1:2-1:0"` — an end column of 0, before its start. The port emits `1:2-1:2`. The port's answer is the sensible one; cmark's is a bug.
-- **A leading space in a list item after a reference definition, then a lazy line.** For `+ [o]:"` followed by ` [`, cmark gives `<li> [</li>`; the port gives `<li>[</li>`. The spec strips leading whitespace from paragraph content, so the port follows the spec and cmark keeps the space.
+- **A continuation line's leading whitespace after a reference definition.** After a reference definition, cmark keeps a following continuation line's leading whitespace in the paragraph text; the port strips it. The spec strips leading whitespace from paragraph content, so the port follows the spec and cmark keeps the space. Seen in a list item (`+ [o]:"` followed by ` [` — cmark `<li> [</li>`, port `<li>[</li>`) and in a block quote (`>[f]:"` followed by a tab and `]` — cmark `<p>	]</p>`, port `<p>]</p>`; `>[o]:"` followed by ` /` — cmark `<p> /</p>`, port `<p>/</p>`).
 
 One more, at the contract level: link labels are capped at 1,000 bytes (INTERFACES.md Part 6), where the spec's text speaks of 999 characters.
 

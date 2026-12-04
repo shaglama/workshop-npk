@@ -439,21 +439,28 @@ func:process_emphasis = NIL(Subject->:subj, InlPool->:pool, int64:stack_bottom) 
     pass NIL;
 };
 
+// The flanking neighbour of a delimiter run, as cmark's scan_delims takes it:
+// a sequence that fails to decode counts as a line feed (10). utf8_iterate
+// reports a failed decode as U+FFFD with width 1; a genuine U+FFFD has width 3
+// and keeps its code point.
+func:delim_neighbour = int64(Utf8Char:ch) never fails {
+    if (ch.width == 1i64 && ch.cp == 65533i64) { pass 10i64; }
+    pass ch.cp;
+};
+
 // Scan delimiter run for '*', '_', '\'' or '"' and push to delimiter stack if flanking.
 func:handle_delim = NIL(Subject->:subj, InlPool->:pool, string:input, int64:c, bool:smart) {
     int64:before_char = 10i64;
     if (subj.pos > 0i64) {
+        // As cmark: walk back over every continuation byte (no limit), then
+        // decode one character from there. A successful decode is used even
+        // if continuation bytes are left over before the run.
         int64:back = subj.pos - 1i64;
-        int64:steps = 0i64;
-        while (back > 0i64 && steps < 3i64 && (((raw byte_or_eof(input, back)) & 192i64) == 128i64)) unbounded {
+        while (back > 0i64 && (((raw byte_or_eof(input, back)) & 192i64) == 128i64)) decreases back {
             back = back - 1i64;
-            steps = steps + 1i64;
         }
         Utf8Char:bch = raw utf8_iterate(input, Chunk{ off: back, len: subj.pos - back }, 0i64);
-        before_char = bch.cp;
-        if (bch.width < (subj.pos - back)) {
-            before_char = 65533i64;
-        }
+        before_char = raw delim_neighbour(bch);
     }
 
     int64:run_start = subj.pos;
@@ -471,7 +478,7 @@ func:handle_delim = NIL(Subject->:subj, InlPool->:pool, string:input, int64:c, b
     int64:after_char = 10i64;
     if (subj.pos < input.len) {
         Utf8Char:ach = raw utf8_iterate(input, Chunk{ off: subj.pos, len: input.len - subj.pos }, 0i64);
-        after_char = ach.cp;
+        after_char = raw delim_neighbour(ach);
     }
 
     bool:after_is_ws = (raw utf8_is_space(after_char)) || after_char == 0i64;

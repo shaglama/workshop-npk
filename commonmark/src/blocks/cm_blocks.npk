@@ -169,12 +169,27 @@ func:close_to = NIL(Parser->:p, int64:ancestor) {
     pass NIL;
 };
 func:open_child = int64(Parser->:p, int64:parent, NodeKind:kind, int64:column) {
+    // cmark's add_child finalizes a list that cannot hold the new block while
+    // the unmatched blocks inside it are still open; they close afterwards, in
+    // add_text_to_container. So the list's tightness is decided with a
+    // paragraph that only holds reference definitions still among its item's
+    // children (finding 9). Decide it at that moment here too, and keep that
+    // answer once the inner blocks have closed.
+    NodeInfo:pi = raw node_info(p.doc, parent);
+    bool:early = pi.kind == NodeKind.List && kind != NodeKind.Item && p.current != parent;
+    bool:early_tight = true;
+    if (early) { early_tight = raw list_tight(@p.doc, pi.first_child); }
     discard(relay close_to(p, parent));
     while (p.current != NO_NODE) decreases p.current {
         NodeKind:k = (raw node_info(p.doc, p.current)).kind;
         if (k == NodeKind.DocumentNode || k == NodeKind.Item || k == NodeKind.BlockQuote ||
             (k == NodeKind.List && kind == NodeKind.Item)) { break; }
         discard(relay close_current(p, false));
+    }
+    if (early) {
+        ListData:data = (raw node_info(p.doc, parent)).list;
+        data.tight = early_tight;
+        drop node_set_list(@p.doc, parent, data);
     }
     int64:n = raw node_new(@p.doc, kind);
     if (!(raw node_append_child(@p.doc, p.current, n))) { #unreachable(); }

@@ -3,15 +3,15 @@ Compiler commit 3a45b7c4
 pin/npkc sha256 23022ef161268018fb83227c8f5f0f26d80917eff715af738c7e7e54a41f90a0
 pin/npkrt.o sha256 c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e
 $ opt-20 --version
-Ubuntu LLVM version 20.1.2
+Ubuntu LLVM version 20.1.8
   Optimized build.
   Default target: x86_64-pc-linux-gnu
-  Host CPU: skylake-avx512
+  Host CPU: znver1
 $ llc-20 --version
-Ubuntu LLVM version 20.1.2
+Ubuntu LLVM version 20.1.8
   Optimized build.
   Default target: x86_64-pc-linux-gnu
-  Host CPU: skylake-avx512
+  Host CPU: znver1
 
   Registered Targets:
     aarch64     - AArch64 (little endian)
@@ -62,44 +62,44 @@ Ubuntu LLVM version 20.1.2
     xcore       - XCore
     xtensa      - Xtensa 32
 $ ld.lld-20 --version
-Ubuntu LLD 20.1.2 (compatible with GNU linkers)
-$ pin/npkc commonmark/src/blocks/checks/check_blocks.npk -o commonmark/src/blocks/checks/build-tcudnka8/blocks.ll
-$ opt-20 -O0 commonmark/src/blocks/checks/build-tcudnka8/blocks.ll -o commonmark/src/blocks/checks/build-tcudnka8/blocks.bc
-$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/blocks/checks/build-tcudnka8/blocks.bc -o commonmark/src/blocks/checks/build-tcudnka8/blocks.o
-$ ld.lld-20 -static commonmark/src/blocks/checks/build-tcudnka8/blocks.o pin/npkrt.o -o commonmark/src/blocks/checks/build-tcudnka8/blocks-O0
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(empty)
+Ubuntu LLD 20.1.8 (compatible with GNU linkers)
+$ pin/npkc commonmark/src/blocks/checks/check_blocks.npk -o commonmark/src/blocks/checks/build-dxj0vro7/blocks.ll
+$ opt-20 -O0 commonmark/src/blocks/checks/build-dxj0vro7/blocks.ll -o commonmark/src/blocks/checks/build-dxj0vro7/blocks.bc
+$ llc-20 -O0 -filetype=obj -relocation-model=static commonmark/src/blocks/checks/build-dxj0vro7/blocks.bc -o commonmark/src/blocks/checks/build-dxj0vro7/blocks.o
+$ ld.lld-20 -static commonmark/src/blocks/checks/build-dxj0vro7/blocks.o pin/npkrt.o -o commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(empty)
 exit 0, stderr empty, stdout:
 doc 1:1-0:0
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(empty)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(empty)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(empty)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(empty)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(empty)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(empty)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout:
 doc 1:1-2:1
  head 1:3-1:6 2 0 |41
  head 2:1-2:1 1 0 |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout:
 doc 1:1-6:5
  hr 1:1-1:3
  head 2:1-5:0 1 1 |46697273740a7365636f6e640a
  hr 6:1-6:5
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout:
 doc 1:1-5:5
  quote 1:1-5:5
@@ -107,13 +107,13 @@ doc 1:1-5:5
    item 1:3-4:1 bullet 0 0 45 0 2 0
     para 1:5-3:8 |66697273740a6c617a790a6e6578740a
   para 5:3-5:5 |656e640a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout:
 doc 1:1-3:8
  list 1:3-3:8 ordered 7 2 0 2 3 0
@@ -121,13 +121,13 @@ doc 1:1-3:8
    para 1:6-1:8 |6f6e650a
   item 3:3-3:8 ordered 8 2 0 2 3 0
    para 3:6-3:8 |74776f0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(list-interruption)
 exit 0, stderr empty, stdout:
 doc 1:1-5:4
  para 1:1-3:1 |610a322e20620a2b0a
@@ -136,26 +136,26 @@ doc 1:1-5:4
    para 4:4-4:4 |630a
   item 5:1-5:4 ordered 2 1 0 0 3 0
    para 5:4-5:4 |640a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(list-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(list-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(list-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout:
 doc 1:1-3:3
  list 1:1-3:3 bullet 0 0 45 0 2 0
   item 1:1-3:3 bullet 0 0 45 0 2 0
    para 1:3-1:3 |610a
    para 3:3-3:3 |620a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(nested-list)
 exit 0, stderr empty, stdout:
 doc 1:1-3:3
  list 1:1-3:3 bullet 0 0 42 0 2 1
@@ -166,294 +166,352 @@ doc 1:1-3:3
      para 2:5-2:5 |620a
   item 3:1-3:3 bullet 0 0 42 0 2 0
    para 3:3-3:3 |630a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(nested-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(nested-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(nested-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(indented-code)
 exit 0, stderr empty, stdout:
 doc 1:1-5:3
  code 1:2-4:0 0 0 0 0 | |666f6f20200a0a626172090a
  para 5:1-5:3 |656e640a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(indented-code)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(indented-code)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(indented-code)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout:
 doc 1:1-1:6
  list 1:1-1:6 bullet 0 0 45 0 2 1
   item 1:1-1:6 bullet 0 0 45 0 2 0
    code 1:3-1:6 0 0 0 0 | |2020666f6f0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout:
 doc 1:1-4:8
  code 1:3-4:8 1 3 2 126 |61266221 |2020580a7e7e0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(unclosed-fence)
 exit 0, stderr empty, stdout:
 doc 1:1-3:4
  quote 1:1-2:4
   code 1:3-3:4 1 3 0 96 | |68690a
  para 3:1-3:4 |656c73650a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(unclosed-fence)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(unclosed-fence)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(unclosed-fence)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout:
 doc 1:1-2:1
  list 1:1-1:5 bullet 0 0 45 0 2 1
   item 1:1-1:5 bullet 0 0 45 0 2 0
    code 1:3-2:1 1 3 0 126 | |
  para 2:1-2:1 |610a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout:
 doc 1:1-7:5
  list 1:1-7:5 bullet 0 0 45 0 2 1
   item 1:1-7:5 bullet 0 0 45 0 2 0
    code 1:3-7:5 1 3 0 126 | |610a0a0a0a620a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(fence-length-cap)
 exit 0, stderr empty, stdout:
 doc 1:1-3:255
  code 1:1-3:255 1 255 0 126 | |746578740a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(fence-length-cap)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(fence-length-cap)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(fence-length-cap)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-1)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 1 |3c5363526950743e0a0a3c2f7072653e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-1)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-1)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-1)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-2)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 2 |3c212d2d0a0a2d2d3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-2)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-2)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-2)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-3)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 3 |3c3f0a0a3f3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-3)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-3)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-3)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-4)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 4 |3c21446f63747970650a0a3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-4)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-4)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-4)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-5)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 5 |3c215b43444154415b0a0a5d5d3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-5)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-5)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-5)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-6)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:3 6 |3c6469763e0a7261770a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-6)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-6)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-6)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-7)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:3 7 |3c7363726970742f3e0a7261770a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-7)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-7)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-7)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(html-interruption)
 exit 0, stderr empty, stdout:
 doc 1:1-4:0
  para 1:1-2:3 |700a3c783e0a
  html 3:1-3:5 6 |3c6469763e0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(html-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(html-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(html-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definition-after-use)
 exit 0, stderr empty, stdout:
 doc 1:1-5:10
  para 1:1-1:3 |5b615d0a
 ref a |2f6f6e65 |7469746c65
 ref b |74776f |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definition-after-use)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definition-after-use)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definition-after-use)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definition-before-setext)
 exit 0, stderr empty, stdout:
 doc 1:1-3:3
  head 1:1-3:3 2 1 |626f64790a
 ref a |2f75 |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definition-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definition-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definition-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout:
 doc 1:1-2:3
  para 1:1-2:3 |2d2d2d0a
 ref a |2f75 |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(bom-and-nul)
 exit 0, stderr empty, stdout:
 doc 1:1-3:5
  head 1:1-1:4 1 0 |c3a9
  para 3:1-3:5 |41efbfbd420a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(bom-and-nul)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(bom-and-nul)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(bom-and-nul)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout:
 doc 1:1-1:4
  para 1:1-1:4 |58ffc3a90a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout:
 doc 1:1-1:6
  para 1:1-1:6 |58efbfbdc3a90a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 mixed validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 bytes validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(budget-floor)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout:
+doc 1:1-4:1
+ list 1:1-3:9 ordered 1 1 0 0 3 0
+  item 1:1-3:9 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+ quote 4:1-4:1
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout:
+doc 1:1-4:3
+ list 1:1-3:9 ordered 1 1 0 0 3 0
+  item 1:1-3:9 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+ list 4:1-4:3 bullet 0 0 45 0 2 1
+  item 4:1-4:3 bullet 0 0 45 0 2 0
+   para 4:3-4:3 |620a
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout:
+doc 1:1-5:1
+ list 1:1-4:0 ordered 1 1 0 0 3 1
+  item 1:1-4:0 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+ quote 5:1-5:1
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout:
+doc 1:1-4:1
+ list 1:1-4:1 ordered 1 1 0 0 3 0
+  item 1:1-4:1 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+   para 3:4-4:1 |620a
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 mixed < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 bytes < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(budget-floor)
 exit 0, stderr empty, stdout:
 doc 1:1-1:10010
 ref budget 10
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(budget-floor)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(budget-floor)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 whole < fixture(budget-raw-input)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 whole < fixture(budget-raw-input)
 exit 0, stderr empty, stdout:
 doc 1:1-2:99986
 ref budget 11
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O0 lines < fixture(budget-raw-input)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O0 lines < fixture(budget-raw-input)
 exit 0, stderr empty, stdout matches whole-feed expectation
--O0 120/120 tree and lookup dumps match
-$ opt-20 -O2 commonmark/src/blocks/checks/build-tcudnka8/blocks.ll -o commonmark/src/blocks/checks/build-tcudnka8/blocks.bc
-$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/blocks/checks/build-tcudnka8/blocks.bc -o commonmark/src/blocks/checks/build-tcudnka8/blocks.o
-$ ld.lld-20 -static commonmark/src/blocks/checks/build-tcudnka8/blocks.o pin/npkrt.o -o commonmark/src/blocks/checks/build-tcudnka8/blocks-O2
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(empty)
+-O0 136/136 tree and lookup dumps match
+$ opt-20 -O2 commonmark/src/blocks/checks/build-dxj0vro7/blocks.ll -o commonmark/src/blocks/checks/build-dxj0vro7/blocks.bc
+$ llc-20 -O2 -filetype=obj -relocation-model=static commonmark/src/blocks/checks/build-dxj0vro7/blocks.bc -o commonmark/src/blocks/checks/build-dxj0vro7/blocks.o
+$ ld.lld-20 -static commonmark/src/blocks/checks/build-dxj0vro7/blocks.o pin/npkrt.o -o commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(empty)
 exit 0, stderr empty, stdout:
 doc 1:1-0:0
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(empty)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(empty)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(empty)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(empty)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(empty)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(empty)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout:
 doc 1:1-2:1
  head 1:3-1:6 2 0 |41
  head 2:1-2:1 1 0 |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(atx-closing-hashes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(atx-closing-hashes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout:
 doc 1:1-6:5
  hr 1:1-1:3
  head 2:1-5:0 1 1 |46697273740a7365636f6e640a
  hr 6:1-6:5
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(setext-or-thematic)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(setext-or-thematic)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout:
 doc 1:1-5:5
  quote 1:1-5:5
@@ -461,13 +519,13 @@ doc 1:1-5:5
    item 1:3-4:1 bullet 0 0 45 0 2 0
     para 1:5-3:8 |66697273740a6c617a790a6e6578740a
   para 5:3-5:5 |656e640a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(nested-lazy-crlf)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(nested-lazy-crlf)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout:
 doc 1:1-3:8
  list 1:3-3:8 ordered 7 2 0 2 3 0
@@ -475,13 +533,13 @@ doc 1:1-3:8
    para 1:6-1:8 |6f6e650a
   item 3:3-3:8 ordered 8 2 0 2 3 0
    para 3:6-3:8 |74776f0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(ordered-padding-loose)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(ordered-padding-loose)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(list-interruption)
 exit 0, stderr empty, stdout:
 doc 1:1-5:4
  para 1:1-3:1 |610a322e20620a2b0a
@@ -490,26 +548,26 @@ doc 1:1-5:4
    para 4:4-4:4 |630a
   item 5:1-5:4 ordered 2 1 0 0 3 0
    para 5:4-5:4 |640a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(list-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(list-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(list-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(list-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout:
 doc 1:1-3:3
  list 1:1-3:3 bullet 0 0 45 0 2 0
   item 1:1-3:3 bullet 0 0 45 0 2 0
    para 1:3-1:3 |610a
    para 3:3-3:3 |620a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(list-loose-within-item)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(list-loose-within-item)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(nested-list)
 exit 0, stderr empty, stdout:
 doc 1:1-3:3
  list 1:1-3:3 bullet 0 0 42 0 2 1
@@ -520,255 +578,313 @@ doc 1:1-3:3
      para 2:5-2:5 |620a
   item 3:1-3:3 bullet 0 0 42 0 2 0
    para 3:3-3:3 |630a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(nested-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(nested-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(nested-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(nested-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(indented-code)
 exit 0, stderr empty, stdout:
 doc 1:1-5:3
  code 1:2-4:0 0 0 0 0 | |666f6f20200a0a626172090a
  para 5:1-5:3 |656e640a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(indented-code)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(indented-code)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(indented-code)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(indented-code)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout:
 doc 1:1-1:6
  list 1:1-1:6 bullet 0 0 45 0 2 1
   item 1:1-1:6 bullet 0 0 45 0 2 0
    code 1:3-1:6 0 0 0 0 | |2020666f6f0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(partial-tab-after-marker)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(partial-tab-after-marker)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout:
 doc 1:1-4:8
  code 1:3-4:8 1 3 2 126 |61266221 |2020580a7e7e0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(fence-info-and-offset)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(fence-info-and-offset)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(unclosed-fence)
 exit 0, stderr empty, stdout:
 doc 1:1-3:4
  quote 1:1-2:4
   code 1:3-3:4 1 3 0 96 | |68690a
  para 3:1-3:4 |656c73650a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(unclosed-fence)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(unclosed-fence)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(unclosed-fence)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(unclosed-fence)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout:
 doc 1:1-2:1
  list 1:1-1:5 bullet 0 0 45 0 2 1
   item 1:1-1:5 bullet 0 0 45 0 2 0
    code 1:3-2:1 1 3 0 126 | |
  para 2:1-2:1 |610a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(fence-outdented-from-list)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(fence-outdented-from-list)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout:
 doc 1:1-7:5
  list 1:1-7:5 bullet 0 0 45 0 2 1
   item 1:1-7:5 bullet 0 0 45 0 2 0
    code 1:3-7:5 1 3 0 126 | |610a0a0a0a620a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(list-fence-retains-blanks)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(list-fence-retains-blanks)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(fence-length-cap)
 exit 0, stderr empty, stdout:
 doc 1:1-3:255
  code 1:1-3:255 1 255 0 126 | |746578740a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(fence-length-cap)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(fence-length-cap)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(fence-length-cap)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(fence-length-cap)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-1)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 1 |3c5363526950743e0a0a3c2f7072653e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-1)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-1)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-1)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-1)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-2)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 2 |3c212d2d0a0a2d2d3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-2)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-2)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-2)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-2)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-3)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 3 |3c3f0a0a3f3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-3)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-3)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-3)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-3)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-4)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 4 |3c21446f63747970650a0a3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-4)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-4)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-4)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-4)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-5)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:0 5 |3c215b43444154415b0a0a5d5d3e0a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-5)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-5)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-5)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-5)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-6)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:3 6 |3c6469763e0a7261770a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-6)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-6)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-6)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-6)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-7)
 exit 0, stderr empty, stdout:
 doc 1:1-4:1
  html 1:1-2:3 7 |3c7363726970742f3e0a7261770a
  para 4:1-4:1 |500a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-7)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-7)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-7)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-7)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(html-interruption)
 exit 0, stderr empty, stdout:
 doc 1:1-4:0
  para 1:1-2:3 |700a3c783e0a
  html 3:1-3:5 6 |3c6469763e0a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(html-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(html-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(html-interruption)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(html-interruption)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definition-after-use)
 exit 0, stderr empty, stdout:
 doc 1:1-5:10
  para 1:1-1:3 |5b615d0a
 ref a |2f6f6e65 |7469746c65
 ref b |74776f |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definition-after-use)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definition-after-use)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(definition-after-use)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definition-after-use)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definition-before-setext)
 exit 0, stderr empty, stdout:
 doc 1:1-3:3
  head 1:1-3:3 2 1 |626f64790a
 ref a |2f75 |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definition-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definition-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(definition-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definition-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout:
 doc 1:1-2:3
  para 1:1-2:3 |2d2d2d0a
 ref a |2f75 |
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(definition-only-before-setext)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definition-only-before-setext)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(bom-and-nul)
 exit 0, stderr empty, stdout:
 doc 1:1-3:5
  head 1:1-1:4 1 0 |c3a9
  para 3:1-3:5 |41efbfbd420a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(bom-and-nul)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(bom-and-nul)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(bom-and-nul)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(bom-and-nul)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout:
 doc 1:1-1:4
  para 1:1-1:4 |58ffc3a90a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes < fixture(unvalidated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(unvalidated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout:
 doc 1:1-1:6
  para 1:1-1:6 |58efbfbdc3a90a
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 mixed validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 bytes validate < fixture(validated-bytes)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes validate < fixture(validated-bytes)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(budget-floor)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout:
+doc 1:1-4:1
+ list 1:1-3:9 ordered 1 1 0 0 3 0
+  item 1:1-3:9 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+ quote 4:1-4:1
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definitions-only-item-end-closed-by-quote)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout:
+doc 1:1-4:3
+ list 1:1-3:9 ordered 1 1 0 0 3 0
+  item 1:1-3:9 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+ list 4:1-4:3 bullet 0 0 45 0 2 1
+  item 4:1-4:3 bullet 0 0 45 0 2 0
+   para 4:3-4:3 |620a
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definitions-only-item-end-closed-by-list)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout:
+doc 1:1-5:1
+ list 1:1-4:0 ordered 1 1 0 0 3 1
+  item 1:1-4:0 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+ quote 5:1-5:1
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definitions-only-item-end-blank-first)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout:
+doc 1:1-4:1
+ list 1:1-4:1 ordered 1 1 0 0 3 0
+  item 1:1-4:1 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |610a
+   para 3:4-4:1 |620a
+ref a |78 |
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 mixed < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 bytes < fixture(definitions-then-lazy-line)
+exit 0, stderr empty, stdout matches whole-feed expectation
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(budget-floor)
 exit 0, stderr empty, stdout:
 doc 1:1-1:10010
 ref budget 10
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(budget-floor)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(budget-floor)
 exit 0, stderr empty, stdout matches whole-feed expectation
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 whole < fixture(budget-raw-input)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 whole < fixture(budget-raw-input)
 exit 0, stderr empty, stdout:
 doc 1:1-2:99986
 ref budget 11
-$ commonmark/src/blocks/checks/build-tcudnka8/blocks-O2 lines < fixture(budget-raw-input)
+$ commonmark/src/blocks/checks/build-dxj0vro7/blocks-O2 lines < fixture(budget-raw-input)
 exit 0, stderr empty, stdout matches whole-feed expectation
--O2 120/120 tree and lookup dumps match
+-O2 136/136 tree and lookup dumps match
