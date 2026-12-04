@@ -1,0 +1,228 @@
+mod:bits_check;
+
+use "../png_bits.npk".*;
+use "../../common/png_common.npk".{ BadCode, TruncatedInput };
+
+// Compare against the bits in the original bytes by absolute bit position.
+func:bits_at = int32(uint8[]:bytes, int32:start, int32:need) never fails {
+    int32:value = 0i32;
+    for (int32:bit in 0i32...need) {
+        int32:pos = start + bit;
+        int32:byte = bytes[pos / 8i32] => int32;
+        value += ((byte >> (pos % 8i32)) & 1i32) << bit;
+    }
+    pass value;
+};
+
+func:failed_with = bool(Result<int32>:got, Error:expected) never fails {
+    if (got.is_error) { pass (got.err == expected); }
+    pass false;
+};
+
+func:empty_table = Huff() never fails {
+    pass Huff{
+        count: [0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16,
+                0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16, 0i16],
+        symbol: [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]
+    };
+};
+
+func:check_takes = int32() {
+    uint8[3]:bytes = [0ADhexu8, 52hexu8, 0E7hexu8];
+    for (int32:size in 0i32...4i32) {
+        int32:available = size * 8i32;
+        for (int32:start in 0i32...(available + 1i32)) {
+            BitReader:initial = raw br_new(bytes[0i64...(size => int64)]);
+            for (int32:i in 0i32...start) {
+                discard(relay br_take(@initial, 1i32));
+            }
+
+            for (int32:need in 0i32...14i32) {
+                BitReader:reader = initial;
+                Result<int32>:taken = br_take(@reader, need);
+                int32:after = start + need;
+                if (after > available) {
+                    if (!(raw failed_with(taken, TruncatedInput))) { pass 1i32; }
+                    if (reader.pos != initial.pos || reader.bitcnt != initial.bitcnt
+                        || reader.bitbuf != initial.bitbuf) { pass 2i32; }
+                } else {
+                    if ((relay taken) != raw bits_at(bytes[0i64...(size => int64)], start, need)) {
+                        pass 3i32;
+                    }
+                    int32:loaded = (after + 7i32) / 8i32;
+                    int32:pending = loaded * 8i32 - after;
+                    if (reader.pos != (loaded => int64) || reader.bitcnt != pending
+                        || reader.bitbuf != raw bits_at(bytes[0i64...(size => int64)], after, pending)) {
+                        pass 4i32;
+                    }
+                }
+            }
+        }
+    }
+    pass 0i32;
+};
+
+func:check_take_refill = int32() {
+    uint8[3]:bytes = [0ADhexu8, 52hexu8, 0E7hexu8];
+    BitReader:reader = raw br_new(bytes[0i64...2i64]);
+    if ((relay br_take(@reader, 5i32)) != 13i32) { pass 5i32; }
+    Result<int32>:short = br_take(@reader, 13i32);
+    if (!(raw failed_with(short, TruncatedInput))) { pass 6i32; }
+
+    // The refilled window starts with the previously unread byte, 0x52.
+    reader.src = bytes[1i64...3i64];
+    reader.pos = 0i64;
+    if ((relay br_take(@reader, 13i32)) != 6805i32) { pass 7i32; }
+    if ((relay br_take(@reader, 6i32)) != 57i32) { pass 8i32; }
+    pass 0i32;
+};
+
+func:check_canonical = int32() {
+    // The RFC 1951 §3.2.2 alphabet, with one unused symbol appended.
+    int16[9]:lengths = [3i16, 3i16, 3i16, 3i16, 3i16, 2i16, 4i16, 4i16, 0i16];
+    Huff:table = raw empty_table();
+    int32:left = -1i32;
+    if (raw huff_build(@table, lengths[0i64...9i64], @left) != CodeShape.Complete
+        || left != 0i32) { pass 9i32; }
+    if (table.count[0i64] != 1i16 || table.count[1i64] != 0i16 || table.count[2i64] != 1i16
+        || table.count[3i64] != 5i16 || table.count[4i64] != 2i16) { pass 10i32; }
+    int16[8]:order = [5i16, 0i16, 1i16, 2i16, 3i16, 4i16, 6i16, 7i16];
+    for (int64:i in 0i64...8i64) {
+        if (table.symbol[i] != order[i]) { pass 11i32; }
+    }
+
+    // D, A, E, B, C, F, G, H encoded with the RFC's listed codes.
+    uint8[4]:data = [0D5hexu8, 1Chexu8, 0EEhexu8, 01hexu8];
+    int32[8]:expected = [3i32, 0i32, 4i32, 1i32, 2i32, 5i32, 6i32, 7i32];
+    BitReader:reader = raw br_new(data[0i64...4i64]);
+    for (int64:i in 0i64...8i64) {
+        if ((relay huff_decode(@reader, @table)) != expected[i]) { pass 12i32; }
+    }
+    if (reader.pos != 4i64 || reader.bitcnt != 7i32 || reader.bitbuf != 0i32) { pass 13i32; }
+    pass 0i32;
+};
+
+func:check_shapes = int32() {
+    Huff:table = raw empty_table();
+    int32:left = 0i32;
+    int16[6]:over = [1i16, 2i16, 2i16, 2i16, 2i16, 2i16];
+    if (raw huff_build(@table, over[0i64...6i64], @left) != CodeShape.OverSubscribed
+        || left != -3i32 || table.count[2i64] != 5i16) { pass 14i32; }
+
+    int16[4]:partial = [0i16, 2i16, 0i16, 3i16];
+    if (raw huff_build(@table, partial[0i64...4i64], @left) != CodeShape.Incomplete
+        || left != 20480i32 || table.count[0i64] != 2i16 || table.count[1i64] != 0i16
+        || table.count[2i64] != 1i16 || table.symbol[0i64] != 1i16
+        || table.symbol[1i64] != 3i16) { pass 15i32; }
+    uint8[2]:ones = [0FFhexu8, 0FFhexu8];
+    BitReader:reader = raw br_new(ones[0i64...2i64]);
+    Result<int32>:invalid = huff_decode(@reader, @table);
+    if (!(raw failed_with(invalid, BadCode))) { pass 16i32; }
+    reader = raw br_new(ones[0i64...1i64]);
+    Result<int32>:short = huff_decode(@reader, @table);
+    if (!(raw failed_with(short, TruncatedInput))) { pass 17i32; }
+
+    int16[2]:empty = [0i16, 0i16];
+    if (raw huff_build(@table, empty[0i64...2i64], @left) != CodeShape.Complete
+        || left != 0i32 || table.count[0i64] != 2i16) { pass 18i32; }
+    for (int64:i in 1i64...16i64) {
+        if (table.count[i] != 0i16) { pass 19i32; }
+    }
+    reader = raw br_new(ones[0i64...2i64]);
+    Result<int32>:no_code = huff_decode(@reader, @table);
+    if (!(raw failed_with(no_code, BadCode))) { pass 20i32; }
+    pass 0i32;
+};
+
+func:check_decode_refill = int32() {
+    // A complete code whose final symbol is fifteen consecutive ones.
+    int16[16]:lengths = [1i16, 2i16, 3i16, 4i16, 5i16, 6i16, 7i16, 8i16,
+                         9i16, 10i16, 11i16, 12i16, 13i16, 14i16, 15i16, 15i16];
+    Huff:table = raw empty_table();
+    int32:left = -1i32;
+    if (raw huff_build(@table, lengths[0i64...16i64], @left) != CodeShape.Complete
+        || left != 0i32 || table.count[15i64] != 2i16) { pass 21i32; }
+
+    // Consume seven leading bits, then see only nine bits of the symbol.
+    uint8[3]:bytes = [80hexu8, 0FFhexu8, 3Fhexu8];
+    BitReader:reader = raw br_new(bytes[0i64...2i64]);
+    if ((relay br_take(@reader, 7i32)) != 0i32) { pass 22i32; }
+    Result<int32>:short = huff_decode(@reader, @table);
+    if (!(raw failed_with(short, TruncatedInput)) || reader.pos != 1i64
+        || reader.bitcnt != 1i32 || reader.bitbuf != 1i32) { pass 23i32; }
+    reader.src = bytes[1i64...3i64];
+    reader.pos = 0i64;
+    if ((relay huff_decode(@reader, @table)) != 15i32 || reader.pos != 2i64
+        || reader.bitcnt != 2i32 || reader.bitbuf != 0i32) { pass 24i32; }
+    pass 0i32;
+};
+
+func:check_capacity = int32() {
+    Huff:table = raw empty_table();
+    int16[316]:lengths = table.symbol;
+    for (int64:i in 0i64...316i64) {
+        lengths[i] = 9i16;
+    }
+    int32:left = -1i32;
+    if (raw huff_build(@table, lengths[0i64...316i64], @left) != CodeShape.Incomplete
+        || left != 12544i32 || table.count[9i64] != 316i16) { pass 25i32; }
+    for (int64:i in 0i64...316i64) {
+        if ((table.symbol[i] => int64) != i) { pass 26i32; }
+    }
+
+    // Symbol 315 has the nine-bit code 100111011.
+    uint8[2]:bytes = [0B9hexu8, 01hexu8];
+    BitReader:reader = raw br_new(bytes[0i64...2i64]);
+    if ((relay huff_decode(@reader, @table)) != 315i32) { pass 27i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    int32:status = check_takes() ?! TruncatedInput;
+    if (status != 0i32) { exit status; }
+    status = check_take_refill() ?! TruncatedInput;
+    if (status != 0i32) { exit status; }
+    status = check_canonical() ?! BadCode;
+    if (status != 0i32) { exit status; }
+    status = check_shapes() ?! BadCode;
+    if (status != 0i32) { exit status; }
+    status = check_decode_refill() ?! BadCode;
+    if (status != 0i32) { exit status; }
+    exit (check_capacity() ?! BadCode);
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (TruncatedInput) { exit 90i32; },
+        (BadCode) { exit 91i32; },
+        (OutOfBounds) { exit 92i32; },
+        (IntOverflow) { exit 93i32; },
+        (ShiftRange) { exit 94i32; },
+        (DecreasesViolated) { exit 95i32; },
+        (Unreachable) { exit 96i32; },
+        (HeapOom) { exit 97i32; },
+        (HeapBadRequest) { exit 98i32; },
+        (WildLeak) { exit 99i32; },
+        (StackExhausted) { exit 100i32; },
+        (MachineFault) { exit 101i32; },
+        (DivByZero) { exit 102i32; },
+        (DivOverflow) { exit 103i32; },
+        (*) { exit 104i32; }
+    }
+    exit 104i32;
+};
