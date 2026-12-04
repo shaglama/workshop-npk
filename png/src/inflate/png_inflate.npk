@@ -1,16 +1,279 @@
+// Altered Nitpick port of stored, codes, fixed, dynamic and puff from puff 2.3.
+// Copyright (C) 2002-2013 Mark Adler. See png/LICENSES/puff.LICENSE.
+// The staging window and RFC 1950 wrapper are new to this port.
 mod:png_inflate;
 
 use "../common/png_common.npk".*;
 use "../bits/png_bits.npk".*;
 use "../chunks/png_chunks.npk".{ IdatSrc, idat_next };
 
-// png_inflate — Inflate core + zlib wrapper. Contract:
-// INTERFACES.md §4. STUB: signatures only.
+struct:Input = {
+    IdatSrc->?:idat;
+    uint8[]:data;
+    uint8[8192]:window;
+    int64:filled;
+    int64:pos;
+    int32:bitbuf;
+    int32:bitcnt;
+    int64:base;             // absolute byte offset of window[0]
+};
+
+func:pull = int64(IdatSrc->?:idat, uint8[]:data, int64:start, uint8[]:dst) {
+    if (idat != NIL) {
+        int32:n = relay idat_next(idat ??! Unreachable, dst);
+        if (n == 0i32) { fail IdatTooShort; }
+        pass (n => int64);
+    }
+    int64:n = data.len - start;
+    if (n == 0i64) { fail TruncatedInput; }
+    if (n > dst.len) { n = dst.len; }
+    for (int64:i in 0i64...n) { dst[i] = data[start + i]; }
+    pass n;
+};
+
+func:refill = NIL(Input->:s) {
+    int64:unread = s.filled - s.pos;
+    for (int64:i in 0i64...unread) { s.window[i] = s.window[s.pos + i]; }
+    s.base += s.pos;
+    int64:n = relay pull(s.idat, s.data, s.base + unread, s.window[unread...8192i64]);
+    s.filled = unread + n;
+    s.pos = 0i64;
+    pass NIL;
+};
+
+// Lend the window to the bit reader for one operation. Only the cursor
+// survives the call, so refill may compact the same array in place.
+func:read_window = int32(Input->:s, int32:need, Huff->?:table) {
+    BitReader:br = BitReader{ src: s.window[0i64...s.filled], pos: s.pos,
+                              bitbuf: s.bitbuf, bitcnt: s.bitcnt };
+    int32:value = 0i32;
+    if (table != NIL) {
+        value = relay huff_decode(@br, table ??! Unreachable);
+    } else {
+        value = relay br_take(@br, need);
+    }
+    s.pos = br.pos;
+    s.bitbuf = br.bitbuf;
+    s.bitcnt = br.bitcnt;
+    pass value;
+};
+
+func:read_retry = int32(Input->:s, int32:need, Huff->?:table) {
+    // Each short read leaves the cursor intact. A refill adds at least one byte.
+    while (true) decreases 8192i64 - (s.filled - s.pos) {
+        Result<int32>:r = read_window(s, need, table);
+        if (r.is_error) {
+            if (r.err != TruncatedInput) { fail r.err; }
+        } else { pass r.value; }
+        discard(relay refill(s));
+    }
+    fail TruncatedInput;
+};
+
+func:take = int32(Input->:s, int32:need) {
+    pass (relay read_retry(s, need, NIL));
+};
+
+func:symbol = int32(Input->:s, Huff->:h) {
+    pass (relay read_retry(s, 0i32, h));
+};
+
+struct:Output = {
+    uint8[]:bytes;
+    int64:pos;
+    uint32:a;
+    uint32:b;
+    int32:pending;
+    int32:max_dist;
+};
+
+// The caller has checked capacity for the entire literal, match or stored run.
+func:emit_byte = NIL(Output->:o, uint8:value) never fails {
+    o.bytes[o.pos] = value;
+    o.pos += 1i64;
+    o.a += value => uint32;
+    o.b += o.a;
+    o.pending += 1i32;
+    // Even 5552 bytes of 255 from the largest reduced sums fit in uint32.
+    if (o.pending == 5552i32) {
+        o.a %= 65521u32;
+        o.b %= 65521u32;
+        o.pending = 0i32;
+    }
+    pass NIL;
+};
+
+func:align_byte = NIL(Input->:s) never fails {
+    s.bitbuf = 0i32;
+    s.bitcnt = 0i32;
+    pass NIL;
+};
+
+func:stored = NIL(Input->:s, Output->:o) {
+    discard(raw align_byte(s));
+    int32:lo = relay take(s, 8i32);
+    int32:hi = relay take(s, 8i32);
+    int32:len = lo + (hi << 8i32);
+    lo = relay take(s, 8i32);
+    hi = relay take(s, 8i32);
+    if (len + lo + (hi << 8i32) != 65535i32) { fail BadStoredLength; }
+    int64:left = len => int64;
+    if (left > o.bytes.len - o.pos) { fail TruncatedInput; }
+    while (left > 0i64) decreases left {
+        if (s.pos == s.filled) { discard(relay refill(s)); }
+        int64:n = s.filled - s.pos;
+        if (n > left) { n = left; }
+        for (int64:i in 0i64...n) {
+            discard(raw emit_byte(o, s.window[s.pos + i]));
+        }
+        s.pos += n;
+        left -= n;
+    }
+    pass NIL;
+};
+
+fixed int32[29]:len_base = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,
+                            35,43,51,59,67,83,99,115,131,163,195,227,258];
+fixed int32[29]:len_extra = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+fixed int32[30]:dist_base = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,
+                             385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+fixed int32[30]:dist_extra = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+
+struct:Tables = { Huff:lit; Huff:dist; };
+
+func:codes = NIL(Input->:s, Output->:o, Tables->:tables) {
+    while (true) decreases o.bytes.len - o.pos {
+        int32:sym = relay symbol(s, @tables.lit);
+        if (sym == 256i32) { pass NIL; }
+        if (sym < 256i32) {
+            if (o.pos == o.bytes.len) { fail TruncatedInput; }
+            discard(raw emit_byte(o, sym =>! uint8));
+        } else {
+            if (sym > 285i32) { fail BadCode; }
+            int32:k = sym - 257i32;
+            int32:n = len_base[k] + (relay take(s, len_extra[k]));
+            int32:d = relay symbol(s, @tables.dist);
+            if (d >= 30i32) { fail BadCode; }
+            int32:dist = dist_base[d] + (relay take(s, dist_extra[d]));
+            int64:back = dist => int64;
+            if (back > o.pos || dist > o.max_dist) { fail DistanceTooFar; }
+            if ((n => int64) > o.bytes.len - o.pos) { fail TruncatedInput; }
+            // Re-read relative to the advancing cursor, including bytes just emitted.
+            for (int32:i in 0i32...n) {
+                uint8:b = o.bytes[o.pos - back];
+                discard(raw emit_byte(o, b));
+            }
+        }
+    }
+    pass NIL;
+};
+
+func:init_fixed = NIL(Tables->:tables) never fails {
+    int16[288]:lengths = [];
+    for (int32:i in 0i32...144i32) { lengths[i] = 8i16; }
+    for (int32:i in 144i32...256i32) { lengths[i] = 9i16; }
+    for (int32:i in 256i32...280i32) { lengths[i] = 7i16; }
+    for (int32:i in 280i32...288i32) { lengths[i] = 8i16; }
+    int32:left = 0i32;
+    discard(raw huff_build(@tables.lit, lengths[0i64...288i64], @left));
+    for (int32:i in 0i32...32i32) { lengths[i] = 5i16; }
+    discard(raw huff_build(@tables.dist, lengths[0i64...32i64], @left));
+    pass NIL;
+};
+
+fixed int32[19]:order = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+
+func:data_table = bool(Huff->:h, int16[]:lengths) never fails {
+    int32:left = 0i32;
+    CodeShape:shape = raw huff_build(h, lengths, @left);
+    if (shape == CodeShape.Complete) { pass true; }
+    pass (shape == CodeShape.Incomplete && h.count[1i64] == 1i16
+          && (h.count[0i64] => int64) == lengths.len - 1i64);
+};
+
+func:dynamic = NIL(Input->:s, Output->:o) {
+    int32:nlit = 257i32 + (relay take(s, 5i32));
+    int32:ndist = 1i32 + (relay take(s, 5i32));
+    int32:ncode = 4i32 + (relay take(s, 4i32));
+    if (nlit > 286i32 || ndist > 30i32) { fail TooManyCodes; }
+
+    int16[316]:lengths = [];
+    for (int32:i in 0i32...ncode) {
+        lengths[order[i]] = (relay take(s, 3i32)) =>! int16;
+    }
+    Huff:empty = Huff{ count: [], symbol: [] };
+    Tables:tables = Tables{ lit: empty, dist: empty };
+    int32:left = 0i32;
+    CodeShape:shape = raw huff_build(@tables.lit, lengths[0i64...19i64], @left);
+    if (shape != CodeShape.Complete) { fail BadLengthCode; }
+
+    // One sequence of lengths: a repeat may cross the literal/distance split.
+    int32:at = 0i32;
+    int32:total = nlit + ndist;
+    while (at < total) decreases total - at {
+        int32:sym = relay symbol(s, @tables.lit);
+        int16:value = 0i16;
+        int32:n = 1i32;
+        if (sym < 16i32) {
+            value = sym =>! int16;
+        } else if (sym == 16i32) {
+            if (at == 0i32) { fail RepeatNoPrev; }
+            value = lengths[at - 1i32];
+            n = 3i32 + (relay take(s, 2i32));
+        } else if (sym == 17i32) {
+            n = 3i32 + (relay take(s, 3i32));
+        } else {
+            n = 11i32 + (relay take(s, 7i32));
+        }
+        if (n > total - at) { fail RepeatOverflow; }
+        for (int32:i in 0i32...n) { lengths[at + i] = value; }
+        at += n;
+    }
+    if (lengths[256i64] == 0i16) { fail MissingEndBlock; }
+    if (!(raw data_table(@tables.lit, lengths[0i64...(nlit => int64)]))) { fail BadLitLengths; }
+    if (!(raw data_table(@tables.dist, lengths[(nlit => int64)...(total => int64)]))) { fail BadDistLengths; }
+    pass (relay codes(s, o, @tables));
+};
+
+func:inflate = int64(IdatSrc->?:idat, uint8[]:data, uint8[]:out) {
+    Input:s = Input{ idat: idat, data: data, window: [], filled: 0i64, pos: 0i64,
+                     bitbuf: 0i32, bitcnt: 0i32, base: 0i64 };
+    int32:cmf = relay take(@s, 8i32);
+    int32:flg = relay take(@s, 8i32);
+    if ((cmf & 15i32) != 8i32 || (cmf >> 4i32) > 7i32 || ((cmf * 256i32 + flg) % 31i32) != 0i32
+        || (flg & 32i32) != 0i32) { fail BadZlibHeader; }
+
+    Output:o = Output{ bytes: out, pos: 0i64, a: 1u32, b: 0u32, pending: 0i32,
+                       max_dist: 1i32 << ((cmf >> 4i32) + 8i32) };
+    Huff:empty = Huff{ count: [], symbol: [] };
+    Tables:fixed_codes = Tables{ lit: empty, dist: empty };
+    discard(raw init_fixed(@fixed_codes));
+    int32:last = 0i32;
+    while (last == 0i32) unbounded {  // Only the source knows how many blocks it contains.
+        last = relay take(@s, 1i32);
+        int32:kind = relay take(@s, 2i32);
+        pick (kind) {
+            (0i32) { discard(relay stored(@s, @o)); },
+            (1i32) { discard(relay codes(@s, @o, @fixed_codes)); },
+            (2i32) { discard(relay dynamic(@s, @o)); },
+            (*) { fail BadBlockType; }
+        }
+    }
+    if (o.pos != out.len) { fail TruncatedInput; }
+    discard(raw align_byte(@s));
+    uint32:trailer = 0u32;
+    for (int32:i in 0i32...4i32) {
+        int32:b = relay take(@s, 8i32);
+        trailer = (trailer << 8u32) | (b =>! uint32);
+    }
+    if (trailer != (((o.b % 65521u32) << 16u32) | (o.a % 65521u32))) { fail AdlerMismatch; }
+    pass s.base + s.pos;
+};
 
 pub func:inflate_stream = int64(IdatSrc->:src, uint8[]:out) {
-    fail IdatTooShort;
+    pass (relay inflate(src, out[0i64...0i64], out));
 };
 
 pub func:inflate_bytes = int64(uint8[]:data, uint8[]:out) {
-    fail IdatTooShort;
+    pass (relay inflate(NIL, data, out));
 };
