@@ -20,37 +20,37 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 1 — bits (Inflate team)
 
-- `planned` — **bits part** — class: writer · writes: png/src/bits/ — png_bits to INTERFACES.md §2, from puff.c bits/decode/construct. The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **bits part** — class: writer · writes: png/src/bits/ — png_bits to INTERFACES.md §2, from puff.c bits/decode/construct. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: bits** — class: writer · not: <the bits author> · writes: png/tests/seams/bits/ — Seam tests for png_bits from INTERFACES.md §2 alone: bit order, take past end, table shapes (complete / over-subscribed / incomplete), decode of a hand-built code.
 - `planned` — **review: bits** — class: reviewer · not: <the bits author> · not family: <the bits author's family> · writes: png/reviews/bits.md — Review against §2 and puff.c; re-run the harness and the seam tests at both levels.
 
 ## Part 2 — inflate (Inflate team)
 
-- `planned` — **inflate part** — class: writer · writes: png/src/inflate/ — png_inflate to INTERFACES.md §4, from puff.c stored/codes/fixed/dynamic/puff, plus the new zlib wrapper (header checks, Adler-32). The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **inflate part** — class: writer · writes: png/src/inflate/ — png_inflate to INTERFACES.md §4, from puff.c stored/codes/fixed/dynamic/puff, plus the new zlib wrapper (header checks, Adler-32). The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: inflate** — class: writer · not: <the inflate author> · writes: png/tests/seams/inflate/ — Seam tests from INTERFACES.md §3–§4 alone: zlib streams made by Python's zlib at every level (stored, fixed, dynamic), empty input, long overlapping runs, damaged streams refused; the IDAT seam driven by a stub source, including short reads and a mid-stream CrcMismatch.
 - `planned` — **review: inflate** — class: reviewer · not: <the inflate author> · not family: <the inflate author's family> · writes: png/reviews/inflate.md — Review against §4 and puff.c, including every puff error code's mapping; re-run harness and seam tests at both levels.
 
 ## Part 3 — chunks (PNG team)
 
-- `planned` — **chunks part** — class: writer · writes: png/src/chunks/ — png_chunks to INTERFACES.md §5, from libspng's chunk machinery slimmed per PLAN.md decision 2, with CRC-32 written new. The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **chunks part** — class: writer · writes: png/src/chunks/ — png_chunks to INTERFACES.md §5, from libspng's chunk machinery slimmed per PLAN.md decision 2, with CRC-32 written new. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: chunks** — class: writer · not: <the chunks author> · writes: png/tests/seams/chunks/ — Seam tests from INTERFACES.md §3 and §5 alone: signature and IHDR validation, limits refused before allocation, CRC failure on any chunk, ordering and duplicate rules, idat_next across chunk boundaries with short reads.
 - `planned` — **review: chunks** — class: reviewer · not: <the chunks author> · not family: <the chunks author's family> · writes: png/reviews/chunks.md — Review against §5, the spec's chunk rules, and libspng's behaviour where PLAN.md keeps it; re-run harness and seam tests at both levels.
 
 ## Part 4 — filter (PNG team)
 
-- `planned` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6, from libspng's generic defilter path and unpack_scanline. The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6, from libspng's generic defilter path and unpack_scanline. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: filter** — class: writer · not: <the filter author> · writes: png/tests/seams/filter/ — Seam tests from INTERFACES.md §6 alone: all five filter types against hand-computed rows at several bytes-per-pixel, filter byte 5 refused, sub-8-bit unpacking.
 - `planned` — **review: filter** — class: reviewer · not: <the filter author> · not family: <the filter author's family> · writes: png/reviews/filter.md — Review against §6 and the generic defilter source; re-run harness and seam tests at both levels.
 
 ## Part 5 — rows (PNG team)
 
-- `planned` — **rows part** — class: writer · writes: png/src/rows/ — png_rows to INTERFACES.md §7, from libspng's subimage geometry and row assembly; the brief pins the 16-to-8 reduction and sub-8 expansion rules from spng.c before coding (PLAN.md decision 8). The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **rows part** — class: writer · writes: png/src/rows/ — png_rows to INTERFACES.md §7, from libspng's subimage geometry and row assembly; the brief pins the 16-to-8 reduction and sub-8 expansion rules from spng.c before coding (PLAN.md decision 8). The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: rows** — class: writer · not: <the rows author> · writes: png/tests/seams/rows/ — Seam tests from INTERFACES.md §7 alone: pass geometries for a table of sizes, scatter positions, palette and tRNS expansion on hand-built rows.
 - `planned` — **review: rows** — class: reviewer · not: <the rows author> · not family: <the rows author's family> · writes: png/reviews/rows.md — Review against §7 and libspng's row path; re-run harness and seam tests at both levels.
 
 ## Part 6 — driver (joins both teams)
 
-- `planned` — **driver part** — class: writer · writes: png/src/driver/ — png_driver to INTERFACES.md §8: sequencing, buffer allocation at exact sizes, first error wins. The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **driver part** — class: writer · writes: png/src/driver/ — png_driver to INTERFACES.md §8: sequencing, buffer allocation at exact sizes, first error wins. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **review: driver** — class: reviewer · not: <the driver author> · not family: <the driver's author's family> · writes: png/reviews/driver.md — Review against §8 and PLAN.md's limits table; re-run the harness at both levels. (No separate seam line: the driver's seam is the whole decoder, tested by the suite lines below.)
 
 ## Oracles and the whole
