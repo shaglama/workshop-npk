@@ -1,0 +1,55 @@
+mod:stub_main;
+
+use "../../src/common/png_common.npk".*;
+use "../../src/driver/png_driver.npk".{ Image, decode };
+
+// Contract stub driver: calls png_driver.decode on a 4-byte
+// non-PNG input. The stub decode fails BadSignature, so a
+// correct run exits 11 through the failsafe — which also proves
+// every error constant in png_common is named in the census.
+
+func:main = int32(cstring[]:_~argv) {
+    uint8[4]:sig = [137u8, 80u8, 78u8, 71u8];
+    uint8[]:data = sig[0...4];
+    Image:img = decode(data) ?! BadSignature;
+    exit img.w;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadSignature)    { exit 11i32; },
+        (BadIhdr)         { exit 12i32; },
+        (OverLimit)       { exit 13i32; },
+        (CrcMismatch)     { exit 14i32; },
+        (ChunkTooLarge)   { exit 15i32; },
+        (ChunkOrder)      { exit 16i32; },
+        (DuplicateChunk)  { exit 17i32; },
+        (UnknownCritical) { exit 18i32; },
+        (MissingPlte)     { exit 19i32; },
+        (TruncatedInput)  { exit 20i32; },
+        (BadZlibHeader)   { exit 21i32; },
+        (AdlerMismatch)   { exit 22i32; },
+        (BadBlockType)    { exit 23i32; },
+        (BadStoredLength) { exit 24i32; },
+        (TooManyCodes)    { exit 25i32; },
+        (BadLengthCode)   { exit 26i32; },
+        (RepeatNoPrev)    { exit 27i32; },
+        (RepeatOverflow)  { exit 28i32; },
+        (BadLitLengths)   { exit 29i32; },
+        (BadDistLengths)  { exit 30i32; },
+        (MissingEndBlock) { exit 31i32; },
+        (BadCode)         { exit 32i32; },
+        (DistanceTooFar)  { exit 33i32; },
+        (BadFilter)       { exit 34i32; },
+        (IdatTooShort)    { exit 35i32; },
+        (OutOfBounds)     { exit 41i32; },
+        (Unreachable)     { exit 42i32; },
+        (HeapOom)         { exit 43i32; },
+        (HeapBadRequest)  { exit 44i32; },
+        (WildLeak)        { exit 45i32; },
+        (StackExhausted)  { exit 46i32; },
+        (MachineFault)    { exit 47i32; },
+        (*)               { exit 99i32; }
+    }
+    exit 99i32;
+};

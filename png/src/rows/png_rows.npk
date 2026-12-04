@@ -1,0 +1,34 @@
+mod:png_rows;
+
+use "../common/png_common.npk".*;
+use "../chunks/png_chunks.npk".*;
+use "../filter/png_filter.npk".*;
+
+// png_rows — Adam7 geometry and output assembly. Contract:
+// INTERFACES.md §7. STUB: signatures only.
+
+pub struct:Pass = {
+    int32:x0;
+    int32:y0;
+    int32:dx;
+    int32:dy;
+    int32:w;
+    int32:h;
+};
+
+pub func:passes = Pass[7](Ihdr:ih) never fails {
+    Pass[7]:ps = [
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 },
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 },
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 },
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 },
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 },
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 },
+        Pass{ x0: 0i32, y0: 0i32, dx: 1i32, dy: 1i32, w: 0i32, h: 0i32 }
+    ];
+    pass ps;
+};
+
+pub func:assemble = NIL(PngHead->:h, uint8[]:filtered, uint8[]:out) {
+    fail BadFilter;
+};

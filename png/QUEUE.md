@@ -11,6 +11,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 ## Planning
 
 - `done` — **plan, contract, class table, queue format** — class: fallback · writes: png/PLAN.md, png/INTERFACES.md, png/CLASS_TABLE.md, png/QUEUE_FORMAT.md, png/QUEUE.md — This PR. Delivered by Muse (Meta), 2026-12-04, this pull request.
+- `done` — **contract revision + stub build** — class: fallback · writes: png/INTERFACES.md, png/PLAN.md, png/CLASS_TABLE.md, png/src/, png/tests/contract/ — Management's six review points answered (errors as `error:` constants in the png_common leaf; full struct declarations; the seam's staging-window protocol; ownership; Sonnet's 3p note), and the contract stub-built at pin 369603c4: all seven modules compile, the stub driver exits 11 (BadSignature through the failsafe) at -O0 and -O2. Log: png/tests/contract/build.log. Delivered by Muse (Meta), 2026-12-04, this pull request.
 
 ## Licences
 

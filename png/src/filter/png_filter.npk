@@ -1,0 +1,14 @@
+mod:png_filter;
+
+use "../common/png_common.npk".*;
+
+// png_filter — unfilter and unpack. Contract: INTERFACES.md §6.
+// STUB: signatures only.
+
+pub func:unfilter = NIL(uint8[]:row, uint8[]:prev, int32:bpp) {
+    fail BadFilter;
+};
+
+pub func:unpack = NIL(uint8[]:dst, uint8[]:row_data, int32:bit_depth, int32:n_samples) never fails {
+    pass NIL;
+};

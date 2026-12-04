@@ -1,0 +1,23 @@
+mod:png_driver;
+
+use "../common/png_common.npk".*;
+use "../chunks/png_chunks.npk".*;
+use "../inflate/png_inflate.npk".*;
+use "../rows/png_rows.npk".*;
+
+// png_driver — the public API. Contract: INTERFACES.md §8.
+// STUB: signatures only.
+
+pub struct:Image = {
+    int32:w;
+    int32:h;
+    uint8[]:pixels;
+};
+
+pub func:decode = Image(uint8[]:data) {
+    fail BadSignature;
+};
+
+pub func:decode_with = Image(uint8[]:data, Limits:lim) {
+    fail BadSignature;
+};

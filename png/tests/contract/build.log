@@ -1,0 +1,6 @@
+Contract stub build — pin 369603c4 (compiler main), 2026-12-04T18:19:38+01:00
+host: cloud3; LLVM 20.1.8
+pin: npkc sha256:
+d9565537e5608a34888a2ad8f7392730c9756afa502d9e6044370a2cae712f74  /home/muse/png-pin-build/pin/npkc
+stub_main -O0 exit: 11
+stub_main -O2 exit: 11

@@ -117,6 +117,7 @@ a prediction of Nitpick line counts.
 
 | # | Part (folder) | Team | Source | ~C lines |
 |---|---|---|---|---|
+| 0 | `src/common/` — `png_common`: the error constants and `Limits` | both (leaf) | new; declared in INTERFACES.md §1 | — |
 | 1 | `src/bits/` — bit reader + Huffman tables | Inflate | puff `bits`, `decode`, `construct` | 200 |
 | 2 | `src/inflate/` — Inflate core + zlib wrapper | Inflate | puff `stored`, `codes`, `fixed`, `dynamic`, `puff`; wrapper is new | 330 + wrapper |
 | 3 | `src/chunks/` — chunk reader, CRC-32, IHDR/PLTE/tRNS, the IDAT byte source | PNG | libspng chunk machinery, slimmed per decision 2; CRC-32 written new (libspng borrows zlib's) | 400–500 core + CRC |

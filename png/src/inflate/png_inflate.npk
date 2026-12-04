@@ -1,0 +1,16 @@
+mod:png_inflate;
+
+use "../common/png_common.npk".*;
+use "../bits/png_bits.npk".*;
+use "../chunks/png_chunks.npk".{ IdatSrc, idat_next };
+
+// png_inflate — Inflate core + zlib wrapper. Contract:
+// INTERFACES.md §4. STUB: signatures only.
+
+pub func:inflate_stream = int64(IdatSrc->:src, uint8[]:out) {
+    fail IdatTooShort;
+};
+
+pub func:inflate_bytes = int64(uint8[]:data, uint8[]:out) {
+    fail IdatTooShort;
+};
