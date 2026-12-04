@@ -12,10 +12,13 @@ this checkout. Its re-point is Astra's line 2. The `process_inlines` and
 - The existing buffer seam suite passed 9/9 at both levels. Its
   `build_and_test` function was run with a temporary build directory under
   `src/buffer/checks/`.
-- A temporary two-module probe imported `Options` by wildcard in the caller
-  and by name in the callee. It passed the struct by value and checked all
+- A two-module probe imported `Options` from `cm_buffer` in both modules,
+  passed the struct by value across the module boundary and checked all
   six flags. The probe exited 0 at both levels with `opt-20`, `llc-20`, and
-  `ld.lld-20 -static` linking `pin/npkrt.o`.
+  `ld.lld-20 -static` linking `pin/npkrt.o`. The probe is kept as
+  `checks/probe_lib.npk` and `checks/probe_main.npk`, the record of this
+  check: `Options` can be passed by value between modules, which the
+  shared-`Options` design relies on.
 - The existing reserved-name negative check produced the expected
   `NITPICK-RESOLVE-001` before optimization in both build attempts.
 
@@ -158,7 +161,7 @@ These are the brief's writer checks. Astra's independent seam tests in
 ## Compiler notes
 
 No possible compiler fault observed. Checked
-`/home/outside/jobs/lab/context/known-issues.md` before implementation.
+the lab’s known-issues list before implementation.
 Both optimization levels compile and run without diagnostics or divergence.
 
 The earlier `buffer_new` collision was a documented builtin-name restriction,

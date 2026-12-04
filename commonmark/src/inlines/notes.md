@@ -158,7 +158,7 @@ Full commands, tool versions, hashes, and per-case results are recorded in [chec
 
 ## Compiler notes
 
-Checked `/home/outside/jobs/lab/context/known-issues.md` before implementation. No possible compiler faults observed: no crashes, no `-O0` vs `-O2` differences, and no run-to-run variation. (This checkout has no `.git` directory, so deliverables are left in `commonmark/src/inlines/` for sync.)
+Checked the lab’s known-issues list before implementation. No possible compiler faults observed: no crashes, no `-O0` vs `-O2` differences, and no run-to-run variation. (This checkout has no `.git` directory, so deliverables are left in `commonmark/src/inlines/` for sync.)
 
 ---
 

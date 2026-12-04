@@ -17,7 +17,7 @@ python3 commonmark/src/utf8/gen_tables.py --case-fold-inc commonmark/spec/case_f
 
 Output (exit 0):
 ```
-Wrote /home/outside/jobs/workshop/commonmark/neon/repo/commonmark/src/utf8/cm_utf8_tables.npk: 334 non-ASCII P/S ranges (8580 code points), 1559 non-ASCII case-fold entries (104 multi-codepoint).
+Wrote commonmark/src/utf8/cm_utf8_tables.npk: 334 non-ASCII P/S ranges (8580 code points), 1559 non-ASCII case-fold entries (104 multi-codepoint).
 ```
 
 ## 2. Contract check harness (`src/utf8/checks/check_utf8.npk`)

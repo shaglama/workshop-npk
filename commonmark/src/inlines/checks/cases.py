@@ -525,6 +525,69 @@ para
 """,
 )
 
+# Finding 8 (cmark scan_delims, inlines.c l.434-463): a neighbour that fails
+# to decode as UTF-8 counts as a line feed for flanking, on both sides. On the
+# before side cmark walks back over every continuation byte and uses whatever
+# decodes there, even with continuation bytes left over. A genuine U+FFFD
+# (EF BF BD) decodes normally and stays punctuation.
+add_case(
+    "emph-flank-invalid-utf8-after",
+    [
+        (0, b"**.*\xad"),
+        (0, b"__<_\xea"),
+        (0, b"_>__\xc2"),
+        (0, b"**]*\xe3"),
+        (0, b"**.*\xef\xbf\xbd"),
+    ],
+    r"""
+para
+  text |'*'
+  emph
+    text |'.'
+  text |b'\xad'
+para
+  text |'_'
+  emph
+    text |'<'
+  text |b'\xea'
+para
+  emph
+    text |'>'
+  text |b'_\xc2'
+para
+  text |'*'
+  emph
+    text |']'
+  text |b'\xe3'
+para
+  text |b'**.*\xef\xbf\xbd'
+""",
+)
+
+add_case(
+    "emph-flank-invalid-utf8-before",
+    [
+        (0, b"\xad**.*"),
+        (0, b"a\xad_b_"),
+        (0, b"a\x80\x80\x80\x80_b_"),
+        (0, b"\xef\xbf\xbd_b_"),
+    ],
+    r"""
+para
+  text |b'\xad*'
+  emph
+    text |'.'
+para
+  text |b'a\xad_b_'
+para
+  text |b'a\x80\x80\x80\x80_b_'
+para
+  text |b'\xef\xbf\xbd'
+  emph
+    text |'b'
+""",
+)
+
 # ---------------------------------------------------------------------------
 # Group 4: Links and images (inline, full/collapsed/shortcut refs, budget)
 # ---------------------------------------------------------------------------

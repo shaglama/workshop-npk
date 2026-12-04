@@ -140,7 +140,7 @@ The seam source migration belongs to Sonnet's queued line.
 
 ## Compiler notes
 
-Checked `/home/outside/jobs/lab/context/known-issues.md` before implementation.
+Checked the lab’s known-issues list before implementation.
 No possible compiler fault observed: no crash, optimization divergence, or
 unstable output. Compiler diagnostics encountered during writing were ordinary
 language rules (reserved `end`, cast precedence, and main/exit/relay restrictions)

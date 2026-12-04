@@ -155,6 +155,48 @@ doc 1:1-3:5
 case("unvalidated-bytes", b"X\xff\xc3\xa9", r"doc 1:1-1:4" + "\n" + r" para 1:1-1:4 |b'X\xff\xc3\xa9\n'")
 case("validated-bytes", b"X\xff\xc3\xa9", r"doc 1:1-1:6" + "\n" + r" para 1:1-1:6 |'X�é\n'", True)
 
+# Finding 9. blocks.c add_child finalizes a list that cannot hold the new
+# block (here a block quote, or a list of another type) before the unmatched
+# item and paragraph inside it are finalized, so the definitions-only
+# paragraph still follows `a` when tightness is decided: loose. With a blank
+# line first, that paragraph is gone by then: tight. A lazy line keeps a
+# second paragraph: loose either way. The label is `a` (the finding used
+# `o`) because the harness looks up only a, b and budget.
+case("definitions-only-item-end-closed-by-quote", "1. a\n\n   [a]: x\n>", r"""
+doc 1:1-4:1
+ list 1:1-3:9 ordered 1 1 0 0 3 0
+  item 1:1-3:9 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |'a\n'
+ quote 4:1-4:1
+ref a |'x' |''
+""")
+case("definitions-only-item-end-closed-by-list", "1. a\n\n   [a]: x\n- b", r"""
+doc 1:1-4:3
+ list 1:1-3:9 ordered 1 1 0 0 3 0
+  item 1:1-3:9 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |'a\n'
+ list 4:1-4:3 bullet 0 0 45 0 2 1
+  item 4:1-4:3 bullet 0 0 45 0 2 0
+   para 4:3-4:3 |'b\n'
+ref a |'x' |''
+""")
+case("definitions-only-item-end-blank-first", "1. a\n\n   [a]: x\n\n>", r"""
+doc 1:1-5:1
+ list 1:1-4:0 ordered 1 1 0 0 3 1
+  item 1:1-4:0 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |'a\n'
+ quote 5:1-5:1
+ref a |'x' |''
+""")
+case("definitions-then-lazy-line", "1. a\n\n   [a]: x\nb", r"""
+doc 1:1-4:1
+ list 1:1-4:1 ordered 1 1 0 0 3 0
+  item 1:1-4:1 ordered 1 1 0 0 3 0
+   para 1:4-1:4 |'a\n'
+   para 3:4-4:1 |'b\n'
+ref a |'x' |''
+""")
+
 # At 10,000 bytes per hit the floor permits exactly ten. On the second
 # document the input totals 110,000 raw bytes, including the CRLFs. Counting
 # normalized bytes, even by one byte, would refuse the eleventh lookup.
