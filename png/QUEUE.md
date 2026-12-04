@@ -16,7 +16,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Licences
 
-- `planned` — **licence files** — class: writer · writes: png/LICENSES/ — Copy puff's notice (from puff.h) and libspng's LICENSE whole into png/LICENSES/, with PngSuite's licence beside them.
+- `ready` — **licence files** — class: writer · writes: png/LICENSES/ — Copy puff's notice (from puff.h) and libspng's LICENSE whole into png/LICENSES/, with PngSuite's licence beside them.
 
 ## Part 1 — bits (Inflate team)
 
