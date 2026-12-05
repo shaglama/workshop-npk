@@ -38,7 +38,6 @@ func:check_unfilter = int32() {
     uint8[64]:want = [@Z64@];
     int32[1]:st = [123456789i32];
     int32[6]:bpps = [1i32, 2i32, 3i32, 4i32, 6i32, 8i32];
-    int32:cases = 0i32;
     for (int64:bi in 0i64...6i64) {
         int32:bpp = bpps[bi];
         for (int32:f in 0i32...5i32) {
@@ -85,9 +84,8 @@ func:check_unfilter = int32() {
                         if (row[0i64] != (f =>! uint8)) { pass 1i32; }
                         if (row[len + 1i64] != 0A5hexu8) { pass 2i32; }
                         for (int64:i in 0i64...len) {
-                            if (row[i + 1i64] != want[i]) { pass 100i32 + cases; }
+                            if (row[i + 1i64] != want[i]) { pass 3i32; }
                         }
-                        cases += 1i32;
                     }
                 }
             }
