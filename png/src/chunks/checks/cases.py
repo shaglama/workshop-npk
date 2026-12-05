@@ -50,7 +50,7 @@ tile = ("16462646", "77777777", "56565656", "77777777",
         "36463646", "77777777", "56565656", "77777777")
 
 
-def expected(w, h, depth, colour, interlace, *, plte=b"", samples=None, alpha=b"", payload=b"abc"):
+def expected(w, h, depth, colour, interlace, *, plte=b"", samples=None, alpha=None, payload=b"abc"):
     bpp = depth * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
     size = 0
     for y, row in enumerate(tile):
@@ -60,8 +60,8 @@ def expected(w, h, depth, colour, interlace, *, plte=b"", samples=None, alpha=b"
             widths[int(label) if interlace else 0] += len(range(x, w, 8))
         size += rows * sum(1 + (n * bpp + 7) // 8 for n in widths if n)
     return (struct.pack(">IIBBBQH", w, h, depth, colour, interlace, size, len(plte) // 3)
-            + plte + struct.pack(">B5H", int(samples is not None or bool(alpha)),
-                                 *(samples or (0, 0, 0, 0)), len(alpha)) + alpha + payload)
+            + plte + struct.pack(">B5H", int(samples is not None or alpha is not None),
+                                 *(samples or (0, 0, 0, 0)), len(alpha or b"")) + (alpha or b"") + payload)
 
 
 depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
@@ -101,7 +101,7 @@ for depth, colour, wire, samples in [(2, 0, b"\xff\xfd", (1, 0, 0, 0)),
     fields = 1, 1, depth, colour, 0
     check("transparent sample", png(chunk("tRNS", wire), idat, ih=header(*fields)),
           want=expected(*fields, samples=samples))
-for n, na in [(2, 1), (256, 256)]:
+for n, na in [(2, 0), (2, 1), (256, 256)]:
     pl = (bytes(range(256)) * 3)[:3*n]
     alpha = bytes(range(na))
     fields = 4, 3, 8, 3, 0
@@ -115,12 +115,13 @@ for body in (b"", b"1", bytes(769), bytes(771)):
 check("PLTE depth", png(chunk("PLTE", bytes(9)), idat, ih=header(depth=1, colour=3)), 16)
 for colour in (0, 4):
     check("forbidden PLTE", png(pchunk, idat, ih=header(colour=colour)), 16)
-for colour, n in [(0, 1), (2, 7), (4, 2), (6, 6), (3, 3), (3, 0)]:
+for colour, n in [(0, 1), (2, 7), (4, 2), (6, 6), (3, 3)]:
     pre = [pchunk] if colour == 3 else []
     check("tRNS shape", png(*pre, chunk("tRNS", bytes(n)), idat, ih=header(colour=colour)), 16)
 for first in (trns, chunk("bKGD", bytes(6))):
     check("late optional PLTE", png(first, pchunk, idat), 16)
 check("early indexed tRNS", png(chunk("tRNS", b"a"), pchunk, idat, ih=header(colour=3)), 16)
+check("empty indexed tRNS before PLTE", png(chunk("tRNS"), pchunk, idat, ih=header(colour=3)), 16)
 check("invalid indexed background", png(pchunk, chunk("bKGD", b"\x02"), idat, ih=header(colour=3)), 16)
 check("hIST without PLTE", png(chunk("hIST", bytes(4)), idat), 16)
 check("hIST odd size", png(pchunk, chunk("hIST", bytes(5)), idat), 16)
@@ -163,6 +164,12 @@ suggestions = b"".join(map(splt, names))
 check("unique suggested palette names", png(suggestions, idat))
 check("repeated suggested palette name", png(suggestions, splt(names[0]), idat), 17)
 check("late sPLT", png(idat, splt(b"name")), 16)
+for depth in (8, 16):
+    empty = chunk("sPLT", b"name\0" + bytes([depth]))
+    check(f"empty sPLT depth {depth}", png(empty, idat))
+    check(f"duplicate empty sPLT depth {depth}", png(empty, splt(b"name"), idat), 17)
+check("sPLT missing depth", png(chunk("sPLT", b"name\0"), idat), 16)
+check("empty sPLT invalid depth", png(chunk("sPLT", b"name\0\x04"), idat), 16)
 
 unknown = chunk("vpAg", bytes(range(256)))
 data = bytes(range(256)) * 16
@@ -190,15 +197,17 @@ for c in (pchunk, unknown, trns):
     check("pre-IDAT crc", png(damaged(c), idat), 14)
 check("IHDR crc", png(idat, ih=damaged(rgb)), 14)
 for pre in (True, False):
-    c = chunk("VpAg")
-    check("critical", png(c, idat) if pre else png(idat, c), 18)
+    for name, c, code in [("critical", chunk("VpAg"), 18),
+                          ("reserved critical", chunk("PLtE"), 18),
+                          ("reserved ancillary", chunk("gAmA"), 0),
+                          ("reserved ancillary CRC", damaged(chunk("gAmA")), 14)]:
+        check(name, png(c, idat) if pre else png(idat, c), code)
 check("first chunk", png(idat, ih=unknown), 16)
 check("missing IDAT", png(), 16)
 check("IHDR length", png(idat, ih=chunk("IHDR", bytes(12))), 12)
 check("IEND length", sig + rgb + idat + chunk("IEND", bytes(1)), 16)
 check("trailing data", png(idat) + b"!", 16)
-for badname in ("v1Ag", "vpag"):
-    check("malformed type", png(chunk(badname), idat), 16)
+check("malformed type", png(chunk("v1Ag"), idat), 16)
 for prefix in (sig, sig + rgb, sig + rgb + idat, sig + rgb + idat + unknown):
     check("oversized chunk", prefix + bytes.fromhex("80000000") + b"IDAT", 15)
 check("maximum length is legal but absent", sig + rgb + bytes.fromhex("7fffffff") + b"IDAT", 20)

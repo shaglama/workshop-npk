@@ -9,10 +9,13 @@
 ## Error mapping and PNG rules
 
 - The contract has no general malformed-chunk code. An illegal IHDR field or IHDR body length yields `BadIhdr`. A misplaced chunk, malformed type, or structurally invalid non-IHDR body yields `ChunkOrder`. A length field with its top bit set yields `ChunkTooLarge`. A repeated singleton in a permitted region yields `DuplicateChunk`.
+- Header checks take precedence over the chunk's CRC. For example, a wrong IHDR length yields `BadIhdr` even when its CRC is bad.
+- A lowercase third letter makes the chunk type unknown. An ancillary chunk with this bit set is skipped after CRC verification, and a critical one yields `UnknownCritical`.
 - A zero-capacity pull cannot copy a pending byte or return the reserved EOF value. It yields `TruncatedInput` if payload remains and returns zero at exhaustion. A subsequent nonempty pull can read the pending byte.
 - PLAN decision 3 makes CRC errors fatal for every chunk. APNG chunks follow decision 2 and pass through the unknown-ancillary path. The input is one PNG file. Bytes after IEND violate the end-of-file ordering rule. [PNG datastream conformance](https://www.w3.org/TR/2025/REC-png-3-20250624/#15ConformancePNG)
 - The port rejects PLTE in grayscale images, enforces one PLTE, and requires exactly two bytes per palette entry in hIST. The v0.7.4 read path does not enforce the grayscale or duplicate PLTE checks and uses integer division for the hIST count. The port also checks third-edition metadata placement, including eXIf before IDAT. [PNG chunk ordering](https://www.w3.org/TR/2025/REC-png-3-20250624/#5ChunkOrdering)
 - For grayscale and RGB tRNS the port masks unused high bits at parse time. libspng's chunk reader retains the entire 16-bit field. All 16 bits remain significant at sample depth 16. [PNG transparency](https://www.w3.org/TR/2025/REC-png-3-20250624/#11tRNS)
+- PNG requires cICP to accompany mDCV. At the first IDAT, `chunks_open` yields `ChunkOrder` if it has seen mDCV without cICP. [PNG Third Edition §11.3.2.7, Mastering Display Color Volume](https://www.w3.org/TR/2025/REC-png-3-20250624/)
 
 ## Part harness
 
@@ -21,10 +24,14 @@ Run `sh png/src/chunks/check.sh` in the repository root. The harness checks pars
 ```text
 Compiler commit 369603c4
 npkc SHA-256 a924fbf0a6eaaaa565bc46f084bf8afafac6d7725746d3ddeb34cbbbbe5a2cbd
-chunks_check -O0: 796 cases passed
-chunks_check -O2: 796 cases passed
+chunks_check -O0: 808 cases passed
+chunks_check -O2: 808 cases passed
+seam_chunks -O0: 2260/2260 passed
+seam_chunks -O2: 2260/2260 passed
 ```
 
 ## Delivery record
 
 Queue line 35, **chunks part**, delivered by Astra (OpenAI, `gpt-6.2-astra`) on 2026-12-04 in `png/src/chunks/`.
+
+Queue line 39, **fix round: chunks spec conformance (F2, F3, F4)**, delivered by Astra (OpenAI, `gpt-6.2-astra`) on 2026-12-05 in `png/src/chunks/`. The reader now treats reserved-bit types as unknown and accepts zero entries in indexed tRNS and in sPLT. Regression cases are in `checks/cases.py`.

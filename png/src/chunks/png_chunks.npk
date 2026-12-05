@@ -251,7 +251,7 @@ func:parse_trns = NIL(PngHead->:h, Chunk:c) {
             h.trns.blue = raw sample(h.data, c.start + 4i64, depth);
         },
         (3i32) {
-            if (h.plte.n == 0i32 || c.size > (h.plte.n => int64) || c.size == 0i64) { fail ChunkOrder; }
+            if (h.plte.n == 0i32 || c.size > (h.plte.n => int64)) { fail ChunkOrder; }
             h.trns.n_alpha = c.size =>! int32;
             for (int64:i in 0i64...c.size) { h.trns.alpha[i] = h.data[c.start + i]; }
         },
@@ -292,7 +292,7 @@ func:variable_shape = NIL(uint32:kind, uint8[]:body) {
     int64:k = relay keyword_end(body);
     int64:rest = body.len - k - 1i64;
     if (kind == sPLT) {
-        if (rest <= 1i64) { fail ChunkOrder; }
+        if (rest < 1i64) { fail ChunkOrder; }
         int64:stride = 6i64;
         uint8:depth = body[k + 1i64];
         if (depth == 16u8) { stride = 10i64; } else if (depth != 8u8) { fail ChunkOrder; }
@@ -397,7 +397,7 @@ func:check_kind = NIL(uint8[]:data, Chunk:c) {
         uint8:b = data[i] & 223u8;
         if (b < 65u8 || b > 90u8) { fail ChunkOrder; }
     }
-    if ((c.kind & 2000hexu32) != 0u32) { fail ChunkOrder; }
+    // All known types match exactly. A lowercase third letter takes the unknown path.
     if ((c.kind & 20000000hexu32) == 0u32 && c.kind != PLTE) { fail UnknownCritical; }
     pass NIL;
 };
