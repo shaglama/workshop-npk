@@ -32,7 +32,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 3 — chunks (PNG team)
 
-- `ready` — **chunks part** — class: writer · writes: png/src/chunks/ — png_chunks to INTERFACES.md §5, from libspng's chunk machinery slimmed per PLAN.md decision 2, with CRC-32 written new. The part's own harness builds and runs at -O0 and -O2.
+- `claimed: astra 2026-12-04 22:02` — **chunks part** — class: writer · writes: png/src/chunks/ — png_chunks to INTERFACES.md §5, from libspng's chunk machinery slimmed per PLAN.md decision 2, with CRC-32 written new. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: chunks** — class: writer · not: <the chunks author> · writes: png/tests/seams/chunks/ — Seam tests from INTERFACES.md §3 and §5 alone: signature and IHDR validation, limits refused before allocation, CRC failure on any chunk, ordering and duplicate rules, idat_next across chunk boundaries with short reads.
 - `planned` — **review: chunks** — class: reviewer · not: <the chunks author> · not family: <the chunks author's family> · writes: png/reviews/chunks.md — Review against §5, the spec's chunk rules, and libspng's behaviour where PLAN.md keeps it; re-run harness and seam tests at both levels.
 
