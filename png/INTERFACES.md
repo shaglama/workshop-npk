@@ -158,7 +158,11 @@ Semantics both sides may rely on:
 
 - Inflate may call `idat_next` with any dst size, as often as it
   likes; short reads are normal and are not end-of-data. Only 0
-  is end-of-data.
+  is end-of-data. While payload remains, calls pass
+  dst.len >= 1: a zero-length dst mid-payload has no defined
+  return (0 means end-of-data), and the part refuses it with
+  TruncatedInput (manager amendment, 2026-12-04, from Duet's
+  review of png_chunks, F8).
 - If Inflate stops early (it has seen the zlib stream's end),
   un-pulled IDAT bytes are simply never pulled; the driver later
   drains the chunk sequence through `chunks_finish` (§5), which
@@ -268,11 +272,11 @@ pub struct:PngHead = {
     Trns:trns;
     IdatSrc:idat;        // positioned on the first IDAT
     uint8[]:data;        // borrowed: the whole input buffer
-    int64:after_idat;    // offset just past the IDAT sequence's
-                         // last-read chunk header state, for
-                         // chunks_finish to resume from — the
-                         // exact resume state is the part's to
-                         // define, within these fields' meaning
+    int64:after_idat;    // offset just past the first IDAT
+                         // header; the part uses it for the tail
+                         // tIME duplicate check — the exact state
+                         // is the part's to define, within these
+                         // fields' meaning
 };
 ```
 
@@ -322,7 +326,11 @@ pub func:chunks_finish = NIL(PngHead->:h);
     // sequence to IEND, verifying every CRC (including the
     // un-pulled remainder of the IDAT sequence). Fails
     // TruncatedInput if the file ends first, CrcMismatch as
-    // above. A file with no IEND is an error.
+    // above. A file with no IEND is an error. Enforcing the
+    // tail ordering rules, it may also fail ChunkOrder,
+    // DuplicateChunk, UnknownCritical or ChunkTooLarge on tail
+    // chunks (manager amendment, 2026-12-04, from Duet's
+    // review of png_chunks, F6).
 
 pub func:crc32 = uint32(uint32:crc, uint8[]:bytes);
     // The running CRC-32, in the usual form (start 0xFFFFFFFF,
