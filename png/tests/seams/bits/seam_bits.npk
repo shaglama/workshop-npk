@@ -1,0 +1,640 @@
+mod:seam_bits;
+
+// Seam tests for png_bits, written from INTERFACES.md §2 alone.
+// Every check returns 0 for pass or its own id (1..255) for failure;
+// main exits with the first failing id. Expected values are either
+// hand-computed (marked) or come from an oracle written here from
+// RFC 1951 (bit order, canonical codes), never from png_bits.
+
+use "../../../src/bits/png_bits.npk".*;
+use "../../../src/common/png_common.npk".{ BadCode, TruncatedInput };
+
+// ---- helpers -------------------------------------------------------
+
+// Bit `at` of `bytes`, LSB-first within each byte (RFC 1951 §3.1.1).
+func:bit_at = int32(uint8[]:bytes, int32:at) never fails {
+    int32:byte = bytes[(at / 8i32) =>! int64] => int32;
+    pass (byte >> (at % 8i32)) & 1i32;
+};
+
+// `need` bits from absolute position `start`, first bit lowest.
+func:bits_at = int32(uint8[]:bytes, int32:start, int32:need) never fails {
+    int32:value = 0i32;
+    for (int32:k in 0i32...need) {
+        value += raw bit_at(bytes, start + k) << k;
+    }
+    pass value;
+};
+
+func:is_val = bool(Result<int32>:r, int32:v) never fails {
+    if (r.is_error) { pass false; }
+    pass (r.value == v);
+};
+
+func:failed = bool(Result<int32>:r, Error:e) never fails {
+    if (r.is_error) { pass (r.err == e); }
+    pass false;
+};
+
+func:take_is = bool(BitReader->:r, int32:need, int32:v) never fails {
+    Result<int32>:t = br_take(r, need);
+    pass raw is_val(t, v);
+};
+
+func:take_fails = bool(BitReader->:r, int32:need, Error:e) never fails {
+    Result<int32>:t = br_take(r, need);
+    pass raw failed(t, e);
+};
+
+func:dec_is = bool(BitReader->:r, Huff->:h, int32:v) never fails {
+    Result<int32>:t = huff_decode(r, h);
+    pass raw is_val(t, v);
+};
+
+func:dec_fails = bool(BitReader->:r, Huff->:h, Error:e) never fails {
+    Result<int32>:t = huff_decode(r, h);
+    pass raw failed(t, e);
+};
+
+func:same_state = bool(BitReader:a, BitReader:b) never fails {
+    pass (a.pos == b.pos && a.bitbuf == b.bitbuf && a.bitcnt == b.bitcnt);
+};
+
+func:empty_huff = Huff() never fails {
+    pass Huff{ count: [], symbol: [] };
+};
+
+// Writes the `len`-bit Huffman code `code` into buf starting at bit
+// `start`, first (most significant) code bit first, as RFC 1951
+// §3.1.1 packs Huffman codes. Returns the next free bit position.
+func:put_code = int32(uint8[]:buf, int32:start, int32:code, int32:len) never fails {
+    for (int32:k in 0i32...len) {
+        int32:b = (code >> (len - 1i32 - k)) & 1i32;
+        int32:at = start + k;
+        int64:i = (at / 8i32) =>! int64;
+        int32:prev = buf[i] => int32;
+        buf[i] = (prev | (b << (at % 8i32))) =>! uint8;
+    }
+    pass start + len;
+};
+
+// RFC 1951 §3.2.2 step 2: the canonical code of every symbol.
+// codes[s] is meaningful only where lengths[s] != 0.
+func:canon = NIL(int16[]:lengths, int32[]:codes) never fails {
+    int32[16]:bl_count = [];
+    int32[16]:next_code = [];
+    for (int64:s in 0i64...(lengths.len)) {
+        bl_count[(lengths[s] =>! int64)] += 1i32;
+    }
+    bl_count[0i64] = 0i32;
+    int32:code = 0i32;
+    for (int64:bits in 1i64...16i64) {
+        code = (code + bl_count[bits - 1i64]) << 1i32;
+        next_code[bits] = code;
+    }
+    for (int64:s in 0i64...(lengths.len)) {
+        int64:len = lengths[s] =>! int64;
+        if (len != 0i64) {
+            codes[s] = next_code[len];
+            next_code[len] += 1i32;
+        }
+    }
+    pass;
+};
+
+// ---- A. bit order and widths (hand-computed) -----------------------
+
+func:check_hand_order = int32() never fails {
+    // 0xA5 = 10100101b, 0x3C = 00111100b; bits LSB-first:
+    // 1 0 1 0 0 1 0 1 | 0 0 1 1 1 1 0 0
+    uint8[2]:bytes = [0A5hexu8, 3Chexu8];
+    BitReader:r = raw br_new(bytes[0i64...2i64]);
+    if (!raw take_is(@r, 1i32, 1i32)) { pass 1i32; }          // bit 0
+    if (!raw take_is(@r, 3i32, 2i32)) { pass 2i32; }          // 0,1,0 -> 010b
+    if (!raw take_is(@r, 4i32, 10i32)) { pass 3i32; }         // 0,1,0,1 -> 1010b
+    if (!raw take_is(@r, 8i32, 60i32)) { pass 4i32; }         // the whole of 0x3C
+    // Across a byte boundary: 12 bits from the start = 0xCA5.
+    BitReader:q = raw br_new(bytes[0i64...2i64]);
+    if (!raw take_is(@q, 12i32, 3237i32)) { pass 5i32; }
+    if (!raw take_is(@q, 4i32, 3i32)) { pass 6i32; }
+    // Straddling take from bit 4: bits 4..15 = 0x3CA = 970.
+    BitReader:p = raw br_new(bytes[0i64...2i64]);
+    if (!raw take_is(@p, 4i32, 5i32)) { pass 7i32; }
+    if (!raw take_is(@p, 12i32, 970i32)) { pass 8i32; }
+    // 13 bits (the maximum) from a fresh reader: 0x1CA5 & 0x1FFF.
+    BitReader:m = raw br_new(bytes[0i64...2i64]);
+    if (!raw take_is(@m, 13i32, 7333i32)) { pass 9i32; }      // 0x1CA5
+    pass 0i32;
+};
+
+func:check_zero_take = int32() never fails {
+    uint8[1]:bytes = [0FFhexu8];
+    BitReader:r = raw br_new(bytes[0i64...1i64]);
+    BitReader:before = r;
+    if (!raw take_is(@r, 0i32, 0i32)) { pass 10i32; }
+    if (!raw same_state(r, before)) { pass 11i32; }
+    // Also fine, and still nothing consumed, on an empty window.
+    BitReader:e = raw br_new(bytes[0i64...0i64]);
+    if (!raw take_is(@e, 0i32, 0i32)) { pass 12i32; }
+    if (e.pos != 0i64 || e.bitcnt != 0i32) { pass 13i32; }
+    // After a 3-bit take, a zero take leaves the pending bits alone.
+    if (!raw take_is(@r, 3i32, 7i32)) { pass 14i32; }
+    BitReader:mid = r;
+    if (!raw take_is(@r, 0i32, 0i32)) { pass 15i32; }
+    if (!raw same_state(r, mid)) { pass 16i32; }
+    pass 0i32;
+};
+
+func:check_new = int32() never fails {
+    uint8[3]:bytes = [1hexu8, 2hexu8, 3hexu8];
+    BitReader:r = raw br_new(bytes[0i64...3i64]);
+    if (r.pos != 0i64 || r.bitcnt != 0i32 || r.bitbuf != 0i32) { pass 17i32; }
+    if (r.src.len != 3i64) { pass 18i32; }
+    pass 0i32;
+};
+
+// ---- B. every take against the bit oracle --------------------------
+
+// Window sizes 0..4 bytes, every start bit, every width 0..13: a take
+// succeeds exactly when enough bits remain, returns the oracle's bits,
+// leaves 0..7 pending bits, and a failing take consumes nothing.
+func:check_exhaustive = int32() never fails {
+    uint8[4]:bytes = [0B3hexu8, 5Ehexu8, 0C9hexu8, 17hexu8];
+    for (int32:size in 0i32...5i32) {
+        uint8[]:win = bytes[0i64...(size =>! int64)];
+        int32:total = size * 8i32;
+        for (int32:start in 0i32...(total + 1i32)) {
+            BitReader:base = raw br_new(win);
+            for (int32:k in 0i32...start) {
+                if (!raw take_is(@base, 1i32, raw bit_at(win, k))) { pass 20i32; }
+            }
+            for (int32:need in 0i32...14i32) {
+                BitReader:r = base;
+                Result<int32>:got = br_take(@r, need);
+                if (start + need > total) {
+                    if (!raw failed(got, TruncatedInput)) { pass 21i32; }
+                    if (!raw same_state(r, base)) { pass 22i32; }
+                } else {
+                    if (!raw is_val(got, raw bits_at(win, start, need))) { pass 23i32; }
+                    if (r.bitcnt < 0i32 || r.bitcnt > 7i32) { pass 24i32; }
+                    // pos and bitcnt together say how many bits were consumed.
+                    if (r.pos * 8i64 - (r.bitcnt =>! int64)
+                        != ((start + need) =>! int64)) { pass 25i32; }
+                }
+            }
+        }
+    }
+    pass 0i32;
+};
+
+// Mixed widths until the window runs dry; the concatenated bits must
+// equal the original stream and the dry spell must hit exactly when
+// the remaining bits are fewer than the width asked for.
+func:check_sequence = int32() never fails {
+    uint8[7]:bytes = [0D2hexu8, 04hexu8, 0FEhexu8, 81hexu8, 5Ahexu8, 33hexu8, 0A8hexu8];
+    int32[5]:widths = [13i32, 1i32, 7i32, 4i32, 11i32];
+    uint8[]:win = bytes[0i64...7i64];
+    BitReader:r = raw br_new(win);
+    int32:used = 0i32;
+    int32:i = 0i32;
+    for (int32:round in 0i32...200i32) {
+        int32:need = widths[(i % 5i32) =>! int64];
+        i += 1i32;
+        if (used + need > 56i32) {
+            // Not enough: fails, consumes nothing, and a narrower take still works.
+            BitReader:before = r;
+            if (!raw take_fails(@r, need, TruncatedInput)) { pass 30i32; }
+            if (!raw same_state(r, before)) { pass 31i32; }
+            int32:rest = 56i32 - used;
+            if (rest > 13i32) { pass 32i32; }
+            if (!raw take_is(@r, rest, raw bits_at(win, used, rest))) { pass 33i32; }
+            if (!raw take_fails(@r, 1i32, TruncatedInput)) { pass 34i32; }
+            pass 0i32;
+        }
+        if (!raw take_is(@r, need, raw bits_at(win, used, need))) { pass 35i32; }
+        used += need;
+    }
+    pass 36i32;   // the window should have run dry well before 200 rounds
+};
+
+func:check_empty = int32() never fails {
+    uint8[1]:bytes = [0hexu8];
+    BitReader:r = raw br_new(bytes[0i64...0i64]);
+    BitReader:before = r;
+    if (!raw take_fails(@r, 1i32, TruncatedInput)) { pass 40i32; }
+    if (!raw take_fails(@r, 13i32, TruncatedInput)) { pass 41i32; }
+    if (!raw same_state(r, before)) { pass 42i32; }
+    pass 0i32;
+};
+
+// A failed take is retried after the window is refilled as §4 says:
+// unread bytes moved to the front, new bytes after them, pos back to 0.
+func:check_refill = int32() never fails {
+    uint8[4]:bytes = [0ADhexu8, 52hexu8, 0E7hexu8, 19hexu8];
+    BitReader:r = raw br_new(bytes[0i64...2i64]);
+    if (!raw take_is(@r, 5i32, raw bits_at(bytes[0i64...4i64], 0i32, 5i32))) { pass 50i32; }
+    // 11 bits remain pending+unread (3 + 8)... ask for 13: must fail.
+    BitReader:before = r;
+    if (!raw take_fails(@r, 13i32, TruncatedInput)) { pass 51i32; }
+    if (!raw same_state(r, before)) { pass 52i32; }
+    // Refill: the unread byte (bytes[1]) is moved to the front, two
+    // more follow; the reader is re-aimed at the new window.
+    r.src = bytes[1i64...4i64];
+    r.pos = 0i64;
+    if (!raw take_is(@r, 13i32, raw bits_at(bytes[0i64...4i64], 5i32, 13i32))) { pass 53i32; }
+    if (!raw take_is(@r, 6i32, raw bits_at(bytes[0i64...4i64], 18i32, 6i32))) { pass 54i32; }
+    if (!raw take_is(@r, 8i32, raw bits_at(bytes[0i64...4i64], 24i32, 8i32))) { pass 55i32; }
+    if (!raw take_fails(@r, 1i32, TruncatedInput)) { pass 56i32; }
+    pass 0i32;
+};
+
+// ---- C. huff_build: shapes, counts, canonical order ----------------
+
+func:check_shape_complete = int32() never fails {
+    // RFC 1951 §3.2.2 example: A..H have lengths 3 3 3 3 3 2 4 4.
+    int16[8]:lengths = [3i16, 3i16, 3i16, 3i16, 3i16, 2i16, 4i16, 4i16];
+    Huff:h = raw empty_huff();
+    int32:left = 99i32;
+    if (raw huff_build(@h, lengths[0i64...8i64], @left) != CodeShape.Complete) { pass 60i32; }
+    if (left != 0i32) { pass 61i32; }
+    // count[len] = codes of that length; count[0] = symbols not in the code.
+    if (h.count[0i64] != 0i16 || h.count[1i64] != 0i16 || h.count[2i64] != 1i16
+        || h.count[3i64] != 5i16 || h.count[4i64] != 2i16) { pass 62i32; }
+    for (int64:l in 5i64...16i64) {
+        if (h.count[l] != 0i16) { pass 63i32; }
+    }
+    // Symbols in canonical order: by length, then by symbol value
+    // (hand-computed): F(5); A B C D E (0..4); G H (6,7).
+    int16[8]:order = [5i16, 0i16, 1i16, 2i16, 3i16, 4i16, 6i16, 7i16];
+    for (int64:i in 0i64...8i64) {
+        if (h.symbol[i] != order[i]) { pass 64i32; }
+    }
+    pass 0i32;
+};
+
+func:check_zero_lengths_counted = int32() never fails {
+    // Unused symbols (length 0) are counted in count[0] and keep out of symbol[].
+    int16[6]:lengths = [0i16, 1i16, 0i16, 2i16, 2i16, 0i16];
+    Huff:h = raw empty_huff();
+    int32:left = 99i32;
+    if (raw huff_build(@h, lengths[0i64...6i64], @left) != CodeShape.Complete) { pass 70i32; }
+    if (left != 0i32) { pass 71i32; }
+    if (h.count[0i64] != 3i16 || h.count[1i64] != 1i16 || h.count[2i64] != 2i16) { pass 72i32; }
+    if (h.symbol[0i64] != 1i16 || h.symbol[1i64] != 3i16 || h.symbol[2i64] != 4i16) { pass 73i32; }
+    pass 0i32;
+};
+
+func:check_shape_over = int32() never fails {
+    // Three codes of length 1 cannot exist: over-subscribed, negative balance.
+    int16[3]:a = [1i16, 1i16, 1i16];
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    if (raw huff_build(@h, a[0i64...3i64], @left) != CodeShape.OverSubscribed) { pass 80i32; }
+    if (left >= 0i32) { pass 81i32; }
+    // Five 2-bit codes plus a 1-bit code: also over-subscribed.
+    int16[6]:b = [1i16, 2i16, 2i16, 2i16, 2i16, 2i16];
+    left = 0i32;
+    if (raw huff_build(@h, b[0i64...6i64], @left) != CodeShape.OverSubscribed) { pass 82i32; }
+    if (left >= 0i32) { pass 83i32; }
+    // Three 15-bit codes alone are far from full: incomplete.
+    int16[3]:c = [15i16, 15i16, 15i16];
+    left = 0i32;
+    if (raw huff_build(@h, c[0i64...3i64], @left) != CodeShape.Incomplete) { pass 84i32; }
+    if (left <= 0i32) { pass 85i32; }
+    int16[17]:d = [1i16, 2i16, 3i16, 4i16, 5i16, 6i16, 7i16, 8i16, 9i16,
+                   10i16, 11i16, 12i16, 13i16, 14i16, 15i16, 15i16, 15i16];
+    left = 0i32;
+    if (raw huff_build(@h, d[0i64...17i64], @left) != CodeShape.OverSubscribed) { pass 86i32; }
+    if (left >= 0i32) { pass 87i32; }
+    pass 0i32;
+};
+
+func:check_shape_incomplete = int32() never fails {
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    // One code of length 1 leaves the other 1-bit code unused.
+    int16[1]:a = [1i16];
+    if (raw huff_build(@h, a[0i64...1i64], @left) != CodeShape.Incomplete) { pass 90i32; }
+    if (left <= 0i32) { pass 91i32; }
+    if (h.count[1i64] != 1i16 || h.count[0i64] != 0i16 || h.symbol[0i64] != 0i16) { pass 92i32; }
+    // Two codes of length 2 out of four possible.
+    int16[2]:b = [2i16, 2i16];
+    left = 0i32;
+    if (raw huff_build(@h, b[0i64...2i64], @left) != CodeShape.Incomplete) { pass 93i32; }
+    if (left <= 0i32) { pass 94i32; }
+    // A gap in the lengths: symbols 1 and 3 with lengths 2 and 3.
+    int16[4]:c = [0i16, 2i16, 0i16, 3i16];
+    left = 0i32;
+    if (raw huff_build(@h, c[0i64...4i64], @left) != CodeShape.Incomplete) { pass 95i32; }
+    if (left <= 0i32) { pass 96i32; }
+    if (h.count[0i64] != 2i16 || h.count[2i64] != 1i16 || h.count[3i64] != 1i16) { pass 97i32; }
+    if (h.symbol[0i64] != 1i16 || h.symbol[1i64] != 3i16) { pass 98i32; }
+    // One short of full: lengths 1..15, one symbol each, leaves a single
+    // unused 15-bit code. Still incomplete, leftover still positive.
+    int16[15]:d = [1i16, 2i16, 3i16, 4i16, 5i16, 6i16, 7i16, 8i16, 9i16,
+                   10i16, 11i16, 12i16, 13i16, 14i16, 15i16];
+    left = 0i32;
+    if (raw huff_build(@h, d[0i64...15i64], @left) != CodeShape.Incomplete) { pass 99i32; }
+    if (left <= 0i32) { pass 105i32; }
+    pass 0i32;
+};
+
+// A table is rebuilt cleanly over an earlier one: huff_build is a
+// function of the lengths alone, whatever the Huff held before.
+func:check_rebuild = int32() never fails {
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    int16[8]:big = [3i16, 3i16, 3i16, 3i16, 3i16, 2i16, 4i16, 4i16];
+    discard(raw huff_build(@h, big[0i64...8i64], @left));
+    int16[3]:small = [1i16, 2i16, 2i16];
+    if (raw huff_build(@h, small[0i64...3i64], @left) != CodeShape.Complete) { pass 100i32; }
+    if (left != 0i32) { pass 101i32; }
+    if (h.count[1i64] != 1i16 || h.count[2i64] != 2i16 || h.count[3i64] != 0i16
+        || h.count[4i64] != 0i16 || h.count[0i64] != 0i16) { pass 102i32; }
+    if (h.symbol[0i64] != 0i16 || h.symbol[1i64] != 1i16 || h.symbol[2i64] != 2i16) { pass 103i32; }
+    pass 0i32;
+};
+
+// The largest table the type holds: 316 symbols.
+func:check_big_table = int32() never fails {
+    Huff:h = raw empty_huff();
+    int16[316]:lengths = [];
+    for (int64:i in 0i64...316i64) { lengths[i] = 9i16; }
+    int32:left = 0i32;
+    // 316 of the 512 nine-bit codes: incomplete.
+    if (raw huff_build(@h, lengths[0i64...316i64], @left) != CodeShape.Incomplete) { pass 110i32; }
+    if (left <= 0i32) { pass 111i32; }
+    if (h.count[9i64] != 316i16 || h.count[0i64] != 0i16) { pass 112i32; }
+    for (int64:i in 0i64...316i64) {
+        if ((h.symbol[i] =>! int64) != i) { pass 113i32; }
+    }
+    pass 0i32;
+};
+
+// ---- D. huff_decode ------------------------------------------------
+
+// Builds the table for `lengths`, encodes `syms` with the oracle's
+// canonical codes, decodes them back, and checks both the symbols and
+// the exact number of bits consumed (pos*8 - bitcnt).
+func:roundtrip = int32(int16[]:lengths, int32[]:syms, int32:id) never fails {
+    int32[316]:codes = [];
+    discard(raw canon(lengths, codes[0i64...316i64]));
+    Huff:h = raw empty_huff();
+    int32:left = 99i32;
+    if (raw huff_build(@h, lengths, @left) != CodeShape.Complete) { pass id; }
+    if (left != 0i32) { pass id; }
+    uint8[600]:buf = [];
+    int32:at = 0i32;
+    for (int64:i in 0i64...(syms.len)) {
+        int64:s = syms[i] =>! int64;
+        at = raw put_code(buf[0i64...600i64], at, codes[s], lengths[s] => int32);
+    }
+    int32:nbytes = (at + 7i32) / 8i32;
+    BitReader:r = raw br_new(buf[0i64...(nbytes =>! int64)]);
+    for (int64:i in 0i64...(syms.len)) {
+        if (!raw dec_is(@r, @h, syms[i])) { pass id + 1i32; }
+    }
+    if (r.pos * 8i64 - (r.bitcnt =>! int64) != (at =>! int64)) { pass id + 2i32; }
+    if (r.bitcnt < 0i32 || r.bitcnt > 7i32) { pass id + 3i32; }
+    // Nothing left to decode but padding: one more symbol cannot be
+    // read from fewer bits than its code needs, unless padding happens
+    // to spell one, so only check failure when no bits remain at all.
+    if (r.pos == (nbytes =>! int64) && r.bitcnt == 0i32) {
+        if (!raw dec_fails(@r, @h, TruncatedInput)) { pass id + 4i32; }
+    }
+    pass 0i32;
+};
+
+func:check_decode_rfc_example = int32() never fails {
+    int16[8]:lengths = [3i16, 3i16, 3i16, 3i16, 3i16, 2i16, 4i16, 4i16];
+    // The RFC's codes (hand-written): A 010, B 011, C 100, D 101,
+    // E 110, F 00, G 1110, H 1111. Stream D A E B C F G H, packed
+    // code-bit-first into LSB-first bytes (hand-computed):
+    //   101 010 110 011 100 00 1110 1111
+    // as stream bits 1,0,1,0,1,0,1,1 | 0,0,1,1,1,0,0,0 | 0,1,1,1,0,1,1,1 | 1
+    uint8[4]:data = [0D5hexu8, 1Chexu8, 0EEhexu8, 01hexu8];
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    if (raw huff_build(@h, lengths[0i64...8i64], @left) != CodeShape.Complete) { pass 120i32; }
+    int32[8]:expected = [3i32, 0i32, 4i32, 1i32, 2i32, 5i32, 6i32, 7i32];
+    BitReader:r = raw br_new(data[0i64...4i64]);
+    for (int64:i in 0i64...8i64) {
+        if (!raw dec_is(@r, @h, expected[i])) { pass 121i32; }
+    }
+    // 3+3+3+3+3+2+4+4 = 25 bits consumed.
+    if (r.pos * 8i64 - (r.bitcnt =>! int64) != 25i64) { pass 122i32; }
+    // The same table and bytes, all eight symbols via the oracle.
+    int32[8]:all = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32];
+    int32:rt = raw roundtrip(lengths[0i64...8i64], all[0i64...8i64], 124i32);
+    if (rt != 0i32) { pass rt; }
+    pass 0i32;
+};
+
+// RFC 1951 §3.2.6 fixed literal/length code: 288 symbols, lengths
+// 8 (0..143), 9 (144..255), 7 (256..279), 8 (280..287).
+func:check_decode_fixed_litlen = int32() never fails {
+    int16[288]:lengths = [];
+    for (int64:s in 0i64...288i64) {
+        if (s < 144i64) { lengths[s] = 8i16; }
+        else if (s < 256i64) { lengths[s] = 9i16; }
+        else if (s < 280i64) { lengths[s] = 7i16; }
+        else { lengths[s] = 8i16; }
+    }
+    // Spot-check one code against the RFC's table: symbol 0 is 00110000b,
+    // symbol 256 is 0000000b, symbol 280 is 11000000b, symbol 144 is 110010000b.
+    int32[316]:codes = [];
+    discard(raw canon(lengths[0i64...288i64], codes[0i64...316i64]));
+    if (codes[0i64] != 48i32 || codes[256i64] != 0i32 || codes[280i64] != 192i32
+        || codes[144i64] != 400i32 || codes[287i64] != 199i32) { pass 130i32; }
+    int32[288]:syms = [];
+    for (int64:s in 0i64...288i64) { syms[s] = (s =>! int32); }
+    int32:rt = raw roundtrip(lengths[0i64...288i64], syms[0i64...288i64], 131i32);
+    if (rt != 0i32) { pass rt; }
+    pass 0i32;
+};
+
+func:check_decode_fixed_dist = int32() never fails {
+    int16[30]:lengths = [];
+    for (int64:s in 0i64...30i64) { lengths[s] = 5i16; }
+    // 30 of 32 five-bit codes: incomplete, as in the fixed distance table.
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    if (raw huff_build(@h, lengths[0i64...30i64], @left) != CodeShape.Incomplete) { pass 140i32; }
+    if (left <= 0i32) { pass 141i32; }
+    int32[316]:codes = [];
+    discard(raw canon(lengths[0i64...30i64], codes[0i64...316i64]));
+    uint8[40]:buf = [];
+    int32:at = 0i32;
+    for (int64:s in 0i64...30i64) {
+        at = raw put_code(buf[0i64...40i64], at, codes[s], 5i32);
+    }
+    BitReader:r = raw br_new(buf[0i64...19i64]);   // 150 bits
+    for (int64:s in 0i64...30i64) {
+        if (!raw dec_is(@r, @h, (s =>! int32))) { pass 142i32; }
+    }
+    // Codes 30 (11110) and 31 (11111) are the unused ones.
+    uint8[2]:bad = [0Fhexu8, 0hexu8];   // bits 1,1,1,1,0,0,0,0,... -> code 11110, then zeros
+    BitReader:b = raw br_new(bad[0i64...2i64]);
+    if (!raw dec_fails(@b, @h, BadCode)) { pass 143i32; }
+    pass 0i32;
+};
+
+// A code reaching the full depth of 15 bits, with symbols at every length.
+func:check_decode_deep = int32() never fails {
+    int16[16]:lengths = [1i16, 2i16, 3i16, 4i16, 5i16, 6i16, 7i16, 8i16,
+                         9i16, 10i16, 11i16, 12i16, 13i16, 14i16, 15i16, 15i16];
+    int32[40]:syms = [15i32, 0i32, 14i32, 1i32, 13i32, 2i32, 12i32, 3i32, 11i32, 4i32,
+                      10i32, 5i32, 9i32, 6i32, 8i32, 7i32, 15i32, 15i32, 14i32, 0i32,
+                      0i32, 0i32, 1i32, 15i32, 7i32, 7i32, 6i32, 5i32, 4i32, 3i32,
+                      2i32, 1i32, 0i32, 15i32, 14i32, 13i32, 12i32, 11i32, 10i32, 9i32];
+    int32:rt = raw roundtrip(lengths[0i64...16i64], syms[0i64...40i64], 150i32);
+    if (rt != 0i32) { pass rt; }
+    pass 0i32;
+};
+
+func:check_decode_mixed = int32() never fails {
+    // 2 of length 2, 4 of length 3, 4 of length 4: 2/4 + 4/8 ... =1.0+ -> adjust:
+    // lengths: len2 x1, len3 x2, len4 x4, len5 x? Kraft sum
+    // 1/4 + 2/8 + 4/16 + 8/32 = 1.0 : len5 x8. Total 15 symbols, scrambled.
+    int16[15]:lengths = [5i16, 2i16, 4i16, 5i16, 3i16, 5i16, 4i16, 5i16,
+                         3i16, 4i16, 5i16, 4i16, 5i16, 5i16, 5i16];
+    int32[30]:syms = [14i32, 1i32, 8i32, 4i32, 0i32, 2i32, 6i32, 9i32, 11i32, 13i32,
+                      3i32, 5i32, 7i32, 10i32, 12i32, 1i32, 1i32, 4i32, 8i32, 14i32,
+                      0i32, 3i32, 1i32, 2i32, 9i32, 7i32, 12i32, 5i32, 1i32, 13i32];
+    int32:rt = raw roundtrip(lengths[0i64...15i64], syms[0i64...30i64], 160i32);
+    if (rt != 0i32) { pass rt; }
+    pass 0i32;
+};
+
+func:check_decode_incomplete = int32() never fails {
+    // A single symbol with a 1-bit code: bit 0 decodes, bit 1 is no code.
+    int16[2]:lengths = [0i16, 1i16];
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    if (raw huff_build(@h, lengths[0i64...2i64], @left) != CodeShape.Incomplete) { pass 170i32; }
+    uint8[1]:zero = [0hexu8];
+    BitReader:r = raw br_new(zero[0i64...1i64]);
+    for (int32:k in 0i32...8i32) {
+        if (!raw dec_is(@r, @h, 1i32)) { pass 171i32; }
+    }
+    if (!raw dec_fails(@r, @h, TruncatedInput)) { pass 172i32; }
+    uint8[2]:one = [1hexu8, 0hexu8];         // first bit 1: unused code; 15+ bits present
+    BitReader:b = raw br_new(one[0i64...2i64]);
+    if (!raw dec_fails(@b, @h, BadCode)) { pass 173i32; }
+    // Lengths 2,2: codes 00 and 01 exist; 1x does not.
+    int16[2]:two = [2i16, 2i16];
+    discard(raw huff_build(@h, two[0i64...2i64], @left));
+    uint8[3]:data = [0Chexu8, 0hexu8, 0hexu8];   // stream bits 0,0,1,1,0,0,0,0,...
+    BitReader:c = raw br_new(data[0i64...3i64]);
+    if (!raw dec_is(@c, @h, 0i32)) { pass 174i32; }   // bits 0,0 -> code 00
+    if (!raw dec_fails(@c, @h, BadCode)) { pass 175i32; }  // bits 1,1 -> unused
+    pass 0i32;
+};
+
+func:check_decode_truncated = int32() never fails {
+    // Complete code with a 4-bit symbol; the window holds only 3 bits'
+    // worth after a take, so the symbol cannot finish: TruncatedInput.
+    int16[8]:lengths = [3i16, 3i16, 3i16, 3i16, 3i16, 2i16, 4i16, 4i16];
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    discard(raw huff_build(@h, lengths[0i64...8i64], @left));
+    uint8[1]:data = [0F7hexu8];   // stream bits 1,1,1,0,1,1,1,1
+    BitReader:r = raw br_new(data[0i64...1i64]);
+    if (!raw take_is(@r, 5i32, 23i32)) { pass 180i32; }   // 11101b read LSB-first
+    // 3 bits left (1,1,1): no code of length <= 3 matches 111; a 4th bit is missing.
+    if (!raw dec_fails(@r, @h, TruncatedInput)) { pass 181i32; }
+    // Empty window.
+    BitReader:e = raw br_new(data[0i64...0i64]);
+    if (!raw dec_fails(@e, @h, TruncatedInput)) { pass 182i32; }
+    pass 0i32;
+};
+
+// br_take and huff_decode share one reader: interleave them as the
+// dynamic block header does (a few raw bits, then coded symbols).
+func:check_interleave = int32() never fails {
+    int16[8]:lengths = [3i16, 3i16, 3i16, 3i16, 3i16, 2i16, 4i16, 4i16];
+    int32[316]:codes = [];
+    discard(raw canon(lengths[0i64...8i64], codes[0i64...316i64]));
+    Huff:h = raw empty_huff();
+    int32:left = 0i32;
+    discard(raw huff_build(@h, lengths[0i64...8i64], @left));
+    uint8[8]:buf = [];
+    int32:at = 0i32;
+    // 5 raw bits (value 19), symbol E, 3 raw bits (value 5), symbol G, symbol A.
+    int32:v = 19i32;
+    for (int32:k in 0i32...5i32) {
+        int32:b = (v >> k) & 1i32;
+        int64:i = ((at + k) / 8i32) =>! int64;
+        buf[i] = ((buf[i] => int32) | (b << ((at + k) % 8i32))) =>! uint8;
+    }
+    at += 5i32;
+    at = raw put_code(buf[0i64...8i64], at, codes[4i64], 3i32);
+    int32:w = 5i32;
+    for (int32:k in 0i32...3i32) {
+        int32:b = (w >> k) & 1i32;
+        int64:i = ((at + k) / 8i32) =>! int64;
+        buf[i] = ((buf[i] => int32) | (b << ((at + k) % 8i32))) =>! uint8;
+    }
+    at += 3i32;
+    at = raw put_code(buf[0i64...8i64], at, codes[6i64], 4i32);
+    at = raw put_code(buf[0i64...8i64], at, codes[0i64], 3i32);
+    BitReader:r = raw br_new(buf[0i64...3i64]);
+    if (!raw take_is(@r, 5i32, 19i32)) { pass 190i32; }
+    if (!raw dec_is(@r, @h, 4i32)) { pass 191i32; }
+    if (!raw take_is(@r, 3i32, 5i32)) { pass 192i32; }
+    if (!raw dec_is(@r, @h, 6i32)) { pass 193i32; }
+    if (!raw dec_is(@r, @h, 0i32)) { pass 194i32; }
+    if (r.pos * 8i64 - (r.bitcnt =>! int64) != (at =>! int64)) { pass 195i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    int32[22]:status = [];
+    status[0i64] = raw check_hand_order();
+    status[1i64] = raw check_zero_take();
+    status[2i64] = raw check_new();
+    status[3i64] = raw check_exhaustive();
+    status[4i64] = raw check_sequence();
+    status[5i64] = raw check_empty();
+    status[6i64] = raw check_refill();
+    status[7i64] = raw check_shape_complete();
+    status[8i64] = raw check_zero_lengths_counted();
+    status[9i64] = raw check_shape_over();
+    status[10i64] = raw check_shape_incomplete();
+    status[11i64] = raw check_rebuild();
+    status[12i64] = raw check_big_table();
+    status[13i64] = raw check_decode_rfc_example();
+    status[14i64] = raw check_decode_fixed_litlen();
+    status[15i64] = raw check_decode_fixed_dist();
+    status[16i64] = raw check_decode_deep();
+    status[17i64] = raw check_decode_mixed();
+    status[18i64] = raw check_decode_incomplete();
+    status[19i64] = raw check_decode_truncated();
+    status[20i64] = raw check_interleave();
+    status[21i64] = 0i32;
+    for (int64:i in 0i64...22i64) {
+        if (status[i] != 0i32) { exit status[i]; }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (TruncatedInput) { exit 200i32; },
+        (BadCode) { exit 201i32; },
+        (OutOfBounds) { exit 202i32; },
+        (IntOverflow) { exit 203i32; },
+        (ShiftRange) { exit 204i32; },
+        (DecreasesViolated) { exit 205i32; },
+        (Unreachable) { exit 206i32; },
+        (HeapOom) { exit 207i32; },
+        (HeapBadRequest) { exit 208i32; },
+        (WildLeak) { exit 209i32; },
+        (StackExhausted) { exit 210i32; },
+        (MachineFault) { exit 211i32; },
+        (DivByZero) { exit 212i32; },
+        (DivOverflow) { exit 213i32; },
+        (*) { exit 214i32; }
+    }
+    exit 214i32;
+};

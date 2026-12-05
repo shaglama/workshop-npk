@@ -1,0 +1,210 @@
+mod:seam_filter;
+
+use "../../../src/filter/png_filter.npk".{ unfilter, unpack };
+use "../../../src/common/png_common.npk".{ BadFilter };
+
+func:row_matches = bool(uint8:filter, int32:bpp, uint8[]:data,
+                        uint8[]:prev, uint8[]:expected) never fails {
+    // Each fixture has at most 16 data bytes. Keep one guard at each end
+    // of the slice containing the filter byte and the packed data.
+    uint8[19]:storage = [];
+    int64:stop_at = data.len + 2i64;
+    storage[0i64] = 165u8;
+    storage[1i64] = filter;
+    storage[stop_at] = 90u8;
+    for (int64:i in 0i64...(data.len)) {
+        storage[i + 2i64] = data[i];
+    }
+    Result<NIL>:outcome = unfilter(storage[1i64...stop_at], prev, bpp);
+    if (outcome.is_error) { pass false; }
+    if (storage[0i64] != 165u8 || storage[1i64] != filter || storage[stop_at] != 90u8) {
+        pass false;
+    }
+    for (int64:i in 0i64...(expected.len)) {
+        if (storage[i + 2i64] != expected[i]) { pass false; }
+    }
+    pass true;
+};
+
+// None uses the original data. The four literal rows in decoded are
+// Sub, Up, Average, and Paeth, in filter-byte order.
+func:check_filters = int32(int32:base, int32:bpp, uint8[]:data,
+                           uint8[]:prev, uint8[]:decoded) never fails {
+    if (!raw row_matches(0u8, bpp, data, prev, data)) { pass base; }
+    for (int64:f in 1i64...5i64) {
+        int64:start = (f - 1i64) * data.len;
+        int64:stop_at = start + data.len;
+        if (!raw row_matches(f =>! uint8, bpp, data, prev, decoded[start...stop_at])) {
+            pass base + (f =>! int32);
+        }
+    }
+    pass 0i32;
+};
+
+func:check_bpp1 = int32() never fails {
+    uint8[6]:data = [250u8, 10u8, 255u8, 4u8, 200u8, 86u8];
+    uint8[6]:prev = [19u8, 250u8, 3u8, 7u8, 150u8, 211u8];
+    // Sub uses the reconstructed 4 in 255 + 4 -> 3. Average floors
+    // (3 + 250) / 2 to 126. Paeth ends with a=94, b=211, c=150,
+    // so p=155 picks c and gives 86 + 150 = 236.
+    uint8[24]:decoded = [
+        250u8, 4u8, 3u8, 7u8, 207u8, 37u8,
+        13u8, 4u8, 2u8, 11u8, 94u8, 41u8,
+        3u8, 136u8, 68u8, 41u8, 39u8, 211u8,
+        13u8, 4u8, 2u8, 11u8, 94u8, 236u8
+    ];
+    pass raw check_filters(10i32, 1i32, data[0i64...6i64], prev[0i64...6i64], decoded[0i64...24i64]);
+};
+
+func:check_bpp3 = int32() never fails {
+    uint8[9]:data = [250u8, 10u8, 255u8, 4u8, 200u8, 86u8, 250u8, 11u8, 241u8];
+    uint8[9]:prev = [19u8, 250u8, 3u8, 7u8, 150u8, 211u8, 90u8, 40u8, 25u8];
+    // The second pixel's middle byte in Paeth uses a=4, b=150,
+    // c=250. With p=-96, it picks a and gives 200 + 4 = 204.
+    uint8[36]:decoded = [
+        250u8, 10u8, 255u8, 254u8, 210u8, 85u8, 248u8, 221u8, 70u8,
+        13u8, 4u8, 2u8, 11u8, 94u8, 41u8, 84u8, 51u8, 10u8,
+        3u8, 135u8, 0u8, 9u8, 86u8, 191u8, 43u8, 74u8, 93u8,
+        13u8, 4u8, 2u8, 11u8, 204u8, 41u8, 84u8, 51u8, 10u8
+    ];
+    pass raw check_filters(20i32, 3i32, data[0i64...9i64], prev[0i64...9i64], decoded[0i64...36i64]);
+};
+
+func:check_bpp8 = int32() never fails {
+    uint8[16]:data = [
+        250u8, 1u8, 128u8, 4u8, 10u8, 245u8, 90u8, 80u8,
+        10u8, 255u8, 128u8, 253u8, 251u8, 20u8, 205u8, 200u8
+    ];
+    uint8[16]:prev = [
+        20u8, 20u8, 20u8, 20u8, 20u8, 20u8, 20u8, 20u8,
+        20u8, 20u8, 20u8, 20u8, 20u8, 20u8, 20u8, 20u8
+    ];
+    // Average uses 10 in the first pixel, then mixes in the matching
+    // reconstructed byte, e.g. floor((255 + 20) / 2) = 137. In Paeth
+    // the second pixel has b=c, hence p=a for each byte.
+    uint8[64]:decoded = [
+        250u8, 1u8, 128u8, 4u8, 10u8, 245u8, 90u8, 80u8,
+        4u8, 0u8, 0u8, 1u8, 5u8, 9u8, 39u8, 24u8,
+        14u8, 21u8, 148u8, 24u8, 30u8, 9u8, 110u8, 100u8,
+        30u8, 19u8, 148u8, 17u8, 15u8, 40u8, 225u8, 220u8,
+        4u8, 11u8, 138u8, 14u8, 20u8, 255u8, 100u8, 90u8,
+        22u8, 14u8, 207u8, 14u8, 15u8, 157u8, 9u8, 255u8,
+        14u8, 21u8, 148u8, 24u8, 30u8, 9u8, 110u8, 100u8,
+        24u8, 20u8, 20u8, 21u8, 25u8, 29u8, 59u8, 44u8
+    ];
+    pass raw check_filters(30i32, 8i32, data[0i64...16i64], prev[0i64...16i64], decoded[0i64...64i64]);
+};
+
+func:check_first_row = int32() never fails {
+    uint8[9]:data = [250u8, 10u8, 255u8, 4u8, 200u8, 86u8, 250u8, 11u8, 241u8];
+    uint8[1]:prev = [255u8];
+    // The empty previous row contributes zero. Up acts like None and
+    // Paeth acts like Sub. Average starts with three unchanged bytes.
+    uint8[36]:decoded = [
+        250u8, 10u8, 255u8, 254u8, 210u8, 85u8, 248u8, 221u8, 70u8,
+        250u8, 10u8, 255u8, 4u8, 200u8, 86u8, 250u8, 11u8, 241u8,
+        250u8, 10u8, 255u8, 129u8, 205u8, 213u8, 58u8, 113u8, 91u8,
+        250u8, 10u8, 255u8, 254u8, 210u8, 85u8, 248u8, 221u8, 70u8
+    ];
+    pass raw check_filters(40i32, 3i32, data[0i64...9i64], prev[0i64...0i64], decoded[0i64...36i64]);
+};
+
+func:check_paeth_ties = int32() never fails {
+    // At the second byte, (a,b,c) = (10,40,30), p=20, and
+    // (|p-a|,|p-b|,|p-c|) = (10,20,10). Choose a, giving 1+10.
+    uint8[2]:left_data = [236u8, 1u8];
+    uint8[2]:left_prev = [30u8, 40u8];
+    uint8[2]:left_expected = [10u8, 11u8];
+    if (!raw row_matches(4u8, 1i32, left_data[0i64...2i64],
+                         left_prev[0i64...2i64], left_expected[0i64...2i64])) {
+        pass 50i32;
+    }
+    // Here (a,b,c) = (40,10,30), p=20, and the distances are
+    // (20,10,10). Choose b, again giving 1+10.
+    uint8[2]:above_data = [10u8, 1u8];
+    uint8[2]:above_prev = [30u8, 10u8];
+    uint8[2]:above_expected = [40u8, 11u8];
+    if (!raw row_matches(4u8, 1i32, above_data[0i64...2i64],
+                         above_prev[0i64...2i64], above_expected[0i64...2i64])) {
+        pass 51i32;
+    }
+    pass 0i32;
+};
+
+func:check_bad_filter = int32() never fails {
+    uint8[3]:row = [5u8, 250u8, 10u8];
+    uint8[2]:prev = [30u8, 80u8];
+    Result<NIL>:outcome = unfilter(row[0i64...3i64], prev[0i64...2i64], 1i32);
+    if (outcome.is_error) {
+        if (outcome.err == BadFilter) { pass 0i32; }
+    }
+    pass 60i32;
+};
+
+// expected contains all slots in the packed bytes, including padding
+// slots when n_samples is smaller. The destination has room for all slots.
+func:unpack_matches = bool(int32:depth, int32:n_samples, uint8[]:packed,
+                           uint8[]:expected) never fails {
+    uint8[18]:dst = [];
+    int64:stop_at = expected.len + 1i64;
+    for (int64:i in 0i64...(stop_at + 1i64)) { dst[i] = 255u8; }
+
+    Result<NIL>:outcome = unpack(dst[1i64...stop_at], packed, depth, n_samples);
+    if (outcome.is_error) { pass false; }
+    if (dst[0i64] != 255u8) { pass false; }
+    int64:count = n_samples =>! int64;
+    for (int64:i in 0i64...count) {
+        if (dst[i + 1i64] != expected[i]) { pass false; }
+    }
+    for (int64:i in (count + 1i64)...(stop_at + 1i64)) {
+        if (dst[i] != 255u8) { pass false; }
+    }
+    pass true;
+};
+
+func:check_unpack = int32() never fails {
+    // 10110010 | 01101101
+    uint8[2]:packed1 = [0B2hexu8, 6Dhexu8];
+    uint8[16]:samples1 = [
+        1u8, 0u8, 1u8, 1u8, 0u8, 0u8, 1u8, 0u8,
+        0u8, 1u8, 1u8, 0u8, 1u8, 1u8, 0u8, 1u8
+    ];
+    if (!raw unpack_matches(1i32, 16i32, packed1[0i64...2i64], samples1[0i64...16i64])) { pass 70i32; }
+    if (!raw unpack_matches(1i32, 13i32, packed1[0i64...2i64], samples1[0i64...16i64])) { pass 71i32; }
+    // 01 10 11 00 | 10 01 00 11
+    uint8[2]:packed2 = [6Chexu8, 93hexu8];
+    uint8[8]:samples2 = [1u8, 2u8, 3u8, 0u8, 2u8, 1u8, 0u8, 3u8];
+    if (!raw unpack_matches(2i32, 8i32, packed2[0i64...2i64], samples2[0i64...8i64])) { pass 72i32; }
+    if (!raw unpack_matches(2i32, 7i32, packed2[0i64...2i64], samples2[0i64...8i64])) { pass 73i32; }
+    // E 3 | 5 C | A 7
+    uint8[3]:packed4 = [0E3hexu8, 5Chexu8, 0A7hexu8];
+    uint8[6]:samples4 = [14u8, 3u8, 5u8, 12u8, 10u8, 7u8];
+    if (!raw unpack_matches(4i32, 6i32, packed4[0i64...3i64], samples4[0i64...6i64])) { pass 74i32; }
+    if (!raw unpack_matches(4i32, 5i32, packed4[0i64...3i64], samples4[0i64...6i64])) { pass 75i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    int32[7]:status = [
+        raw check_bpp1(), raw check_bpp3(), raw check_bpp8(), raw check_first_row(),
+        raw check_paeth_ties(), raw check_bad_filter(), raw check_unpack()
+    ];
+    for (int64:i in 0i64...7i64) {
+        if (status[i] != 0i32) { exit status[i]; }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadFilter) { exit 200i32; },
+        (OutOfBounds) { exit 201i32; },
+        (IntOverflow) { exit 202i32; },
+        (DivByZero, DivOverflow) { exit 203i32; },
+        (ShiftRange) { exit 204i32; },
+        (Unreachable) { exit 205i32; },
+        (HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault) { exit 206i32; },
+        (*) { exit 207i32; }
+    }
+    exit 207i32;
+};

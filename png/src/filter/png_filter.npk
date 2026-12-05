@@ -1,14 +1,80 @@
+// Altered Nitpick port of defilter_scanline, paeth and unpack_scanline from
+// libspng v0.7.4 (generic byte loop only). Original copyright (c) Randy
+// (libspng), BSD 2-Clause. See png/LICENSES/.
 mod:png_filter;
 
-use "../common/png_common.npk".*;
+use "../common/png_common.npk".{ BadFilter };
 
-// png_filter — unfilter and unpack. Contract: INTERFACES.md §6.
-// STUB: signatures only.
-
-pub func:unfilter = NIL(uint8[]:row, uint8[]:prev, int32:bpp) {
-    fail BadFilter;
+// libspng's paeth(): predictor over a (left), b (up), c (up-left).
+func:paeth = int32(int32:a, int32:b, int32:c) never fails {
+    int32:p = a + b - c;
+    int32:pa = p - a;
+    if (pa < 0i32) { pa = 0i32 - pa; }
+    int32:pb = p - b;
+    if (pb < 0i32) { pb = 0i32 - pb; }
+    int32:pc = p - c;
+    if (pc < 0i32) { pc = 0i32 - pc; }
+    if (pa <= pb && pa <= pc) { pass a; }
+    if (pb <= pc) { pass b; }
+    pass c;
 };
 
+// Unfilter one scanline in place. See INTERFACES.md §6.
+// Edge behaviour the contract leaves open (none of it traps):
+//  - prev shorter than the data (including empty) reads as zero bytes
+//    beyond its end, so an empty prev is the all-zero row libspng uses;
+//  - bpp < 1 is treated as 1.
+pub func:unfilter = NIL(uint8[]:row, uint8[]:prev, int32:bpp) {
+    if (row.len < 1i64) { pass NIL; }
+    int32:filter = row[0i64] => int32;
+    if (filter > 4i32) { fail BadFilter; }
+    if (filter == 0i32) { pass NIL; }
+
+    int64:step = bpp => int64;
+    if (step < 1i64) { step = 1i64; }
+    int64:n = row.len - 1i64;
+    int64:plen = prev.len;
+
+    for (int64:i in 0i64...n) {
+        int32:x = row[i + 1i64] => int32;
+        int32:a = 0i32;
+        int32:b = 0i32;
+        int32:c = 0i32;
+        if (i < plen) { b = prev[i] => int32; }
+        if (i >= step) {
+            a = row[i + 1i64 - step] => int32;
+            if (i - step < plen) { c = prev[i - step] => int32; }
+        }
+        if (filter == 1i32) {
+            x += a;
+        } else if (filter == 2i32) {
+            x += b;
+        } else if (filter == 3i32) {
+            x += (a + b) / 2i32;
+        } else {
+            x += raw paeth(a, b, c);
+        }
+        row[i + 1i64] = (x & 255i32) =>! uint8;
+    }
+    pass NIL;
+};
+
+// Expand n_samples packed samples (bit_depth 1, 2 or 4) to one byte each,
+// most significant first. Other depths, or a short dst / row_data, are
+// handled without trapping: only samples both buffers can hold are written.
 pub func:unpack = NIL(uint8[]:dst, uint8[]:row_data, int32:bit_depth, int32:n_samples) never fails {
+    if (bit_depth != 1i32 && bit_depth != 2i32 && bit_depth != 4i32) { pass NIL; }
+    int64:count = n_samples => int64;
+    if (count > dst.len) { count = dst.len; }
+    int64:depth = bit_depth => int64;
+    int64:avail = (row_data.len * 8i64) / depth;
+    if (count > avail) { count = avail; }
+    int32:mask = (1i32 << bit_depth) - 1i32;
+    for (int64:i in 0i64...count) {
+        int64:bit = i * depth;
+        int32:byte = row_data[bit / 8i64] => int32;
+        int32:shift = 8i32 - bit_depth - ((bit % 8i64) =>! int32);
+        dst[i] = ((byte >> shift) & mask) =>! uint8;
+    }
     pass NIL;
 };

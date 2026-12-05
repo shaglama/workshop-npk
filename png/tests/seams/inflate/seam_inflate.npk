@@ -1,0 +1,87 @@
+mod:seam_inflate;
+
+use "../../../src/common/png_common.npk".*;
+use "../../../src/chunks/png_chunks.npk".{ IdatSrc };
+use "../../../src/inflate/png_inflate.npk".{ inflate_bytes, inflate_stream };
+
+func:decode = int64(uint8[]:input, uint8[]:out) {
+    if (input[0i64] == 0u8) {
+        pass (relay inflate_bytes(input[1i64...input.len], out));
+    }
+    IdatSrc:src = IdatSrc{
+        data: input, pos: 1i64, chunk_left: input.len - 1i64,
+        crc: 0u32, done: false
+    };
+    pass (relay inflate_stream(@src, out));
+};
+
+// Transfer error identity to the Python runner via the process exit code.
+func:error_status = int32(Error:e) never fails {
+    pick (e) {
+        (BadZlibHeader)   { pass 10i32; },
+        (AdlerMismatch)   { pass 11i32; },
+        (BadBlockType)    { pass 12i32; },
+        (BadStoredLength) { pass 13i32; },
+        (DistanceTooFar)  { pass 14i32; },
+        (TruncatedInput)  { pass 15i32; },
+        (IdatTooShort)    { pass 16i32; },
+        (CrcMismatch)     { pass 17i32; },
+        (BadLengthCode, RepeatNoPrev, RepeatOverflow, BadLitLengths,
+         BadDistLengths, MissingEndBlock, BadCode, ChunkOrder, ChunkTooLarge) { pass 18i32; },
+        (TooManyCodes)    { pass 20i32; },
+        (*) { pass 19i32; }
+    }
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 3i64) { exit 1i32; }
+    Result<string>:fixture = read_file(argv[1i64]);
+    if (fixture.is_error) { exit 1i32; }
+    Result<string>:expected = read_file(argv[2i64]);
+    if (expected.is_error) { exit 1i32; }
+    fixed uint8[]:bytes = string_bytes(fixture.value);
+    fixed uint8[]:want = string_bytes(expected.value);
+    if (bytes.len < 5i64) { exit 1i32; }
+    if (bytes[4i64] > 3u8) { exit 1i32; }
+
+    // Little-endian uint32 consumed count, source selector, then input bytes.
+    int64:consumed = 0i64;
+    for (int64:i in 0i64...4i64) {
+        consumed += (bytes[i] => int64) << (8i64 * i);
+    }
+    int64:input_len = bytes.len - 4i64;
+    buffer:input = buffer_new(input_len);
+    for (int64:i in 0i64...input_len) {
+        input[i] = bytes[4i64 + i];
+    }
+
+    // Put a guard byte on either side of the exact-size output slice.
+    int64:after = 1i64 + want.len;
+    buffer:output = buffer_new(after + 1i64);
+    for (int64:i in 0i64...(after + 1i64)) {
+        output[i] = 0A5hexu8;
+    }
+    Result<int64>:r = decode(input[0i64...input_len], output[1i64...after]);
+    if (output[0i64] != 0A5hexu8 || output[after] != 0A5hexu8) { exit 2i32; }
+    if (r.is_error) { exit raw error_status(r.err); }
+    if (r.value != consumed) { exit 3i32; }
+    for (int64:i in 0i64...want.len) {
+        if (output[1i64 + i] != want[i]) { exit 4i32; }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    // The pin's reachability check requires reachable errors to be named.
+    pick (e) {
+        (OutOfBounds) { exit 71i32; },
+        (IntOverflow, ShiftRange, DecreasesViolated, Unreachable,
+         HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         DivByZero, DivOverflow, LimitViolated) { exit 70i32; },
+        (BadZlibHeader, AdlerMismatch, BadBlockType, BadStoredLength, DistanceTooFar,
+         TruncatedInput, IdatTooShort, CrcMismatch, TooManyCodes, BadLengthCode,
+         RepeatNoPrev, RepeatOverflow, BadLitLengths, BadDistLengths, MissingEndBlock,
+         BadCode, ChunkOrder, ChunkTooLarge) { exit 70i32; },
+        (*) { exit 70i32; }
+    }
+};

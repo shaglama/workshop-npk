@@ -1,0 +1,20 @@
+// Test double for the inflate part harness, linked only in its scratch tree.
+mod:png_chunks;
+use "../common/png_common.npk".{ CrcMismatch };
+
+pub struct:IdatSrc = {
+    uint8[]:data;
+    int64:pos;
+    int64:chunk_left;
+    uint32:crc;
+    bool:done;
+};
+
+pub func:idat_next = int32(IdatSrc->:s, uint8[]:dst) {
+    if (s.pos == s.data.len) { pass 0i32; }
+    dst[0i64] = s.data[s.pos];
+    s.pos += 1i64;
+    s.chunk_left -= 1i64;
+    if (s.chunk_left == 0i64) { fail CrcMismatch; }
+    pass 1i32;
+};

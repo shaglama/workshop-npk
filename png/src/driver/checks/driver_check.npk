@@ -1,0 +1,88 @@
+mod:driver_check;
+
+use "../../common/png_common.npk".*;
+use "../png_driver.npk".*;
+
+func:decode_case = Image(uint8[]:data, uint8:mode) {
+    if (mode == 100u8) { pass (relay decode(data)); } // d: default
+    Limits:lim = Limits{ max_dim: 2i32, max_pixels: 4i64 };
+    if (mode == 119u8) { lim.max_dim = 1i32; } // w: dimension
+    if (mode == 112u8) { lim.max_pixels = 3i64; } // p: pixel count
+    if (mode == 104u8) { // h: raised limits
+        lim.max_dim = 2147483647i32;
+        lim.max_pixels = 9223372036854775807i64;
+    }
+    pass (relay decode_with(data, lim));
+};
+
+func:status = int32(Error:e) never fails {
+    pick (e) {
+        (BadSignature) { pass 11i32; },
+        (OverLimit) { pass 13i32; },
+        (CrcMismatch) { pass 14i32; },
+        (TruncatedInput) { pass 20i32; },
+        (BadZlibHeader) { pass 21i32; },
+        (BadFilter) { pass 34i32; },
+        (IdatTooShort) { pass 35i32; },
+        (*) { pass 89i32; }
+    }
+};
+
+func:check = int32(uint8[]:data, string:want, uint8:mode) {
+    Image:img = relay decode_case(data, mode);
+    if (want.len == 0i64 || img.w != 2i32 || img.h != 2i32
+        || img.pixels.count != want.len || img.pixels.cap != want.len) { pass 80i32; }
+    // Decode the same input while the first result is still alive.
+    img.pixels[0i64] = 0u8;
+    Image:again = relay decode_case(data, mode);
+    if (img.pixels[0i64] != 0u8 || again.pixels.count != want.len) { pass 81i32; }
+    uint8[]:rgba = again.pixels[0i64...want.len];
+    for (int64:i in 0i64...want.len) {
+        if (rgba[i] != want.ptr[i]) { pass 82i32; }
+    }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 5i64) { exit 90i32; }
+    string:file = read_file(argv[1i64]) ?! TruncatedInput;
+    string:want = read_file(argv[2i64]) ?! TruncatedInput;
+    uint8:mode = argv[3i64].ptr[0i64] =>! uint8;
+    uint8:repeat = argv[4i64].ptr[0i64] =>! uint8;
+    buffer:input = buffer_new(file.len);
+    for (int64:i in 0i64...file.len) { input[i] = file.ptr[i]; }
+    int32:code = 0i32;
+    int64:n = 1i64;
+    if (repeat == 114u8) { n = 128i64; }
+    for (int64:i in 0i64...n) {
+        Result<int32>:r = check(input[0i64...file.len], want, mode);
+        int32:current = 0i32;
+        if (r.is_error) {
+            current = raw status(r.err);
+        } else {
+            current = r.value;
+        }
+        if (i > 0i64 && code != current) { exit 84i32; }
+        code = current;
+    }
+    for (int64:i in 0i64...file.len) {
+        if (input[i] != file.ptr[i]) { exit 83i32; }
+    }
+    exit code;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadSignature, BadIhdr, OverLimit, CrcMismatch, ChunkTooLarge,
+         ChunkOrder, DuplicateChunk, UnknownCritical, MissingPlte,
+         BadZlibHeader, AdlerMismatch, BadBlockType, BadStoredLength,
+         TooManyCodes, BadLengthCode, RepeatNoPrev, RepeatOverflow,
+         BadLitLengths, BadDistLengths, MissingEndBlock, BadCode,
+         DistanceTooFar, BadFilter, IdatTooShort) { exit 98i32; },
+        (TruncatedInput, OutOfBounds, IntOverflow, ShiftRange, DecreasesViolated,
+         Unreachable, HeapOom, HeapBadRequest, WildLeak, StackExhausted,
+         MachineFault, DivByZero, DivOverflow, LimitViolated) { exit 99i32; },
+        (*) { exit 98i32; }
+    }
+    exit 98i32;
+};

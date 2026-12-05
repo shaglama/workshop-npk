@@ -24,6 +24,11 @@ Conventions, as in the CommonMark contract:
   `error:`, as the pin's library declares them.)
 - No part traps on untrusted input. Any input that cannot be
   decoded is an error, raised before the invalid state is used.
+  The one exception at this pin is memory itself: a `List`
+  allocation cannot fail as an error (`list_init` is
+  `never fails`), so an allocation the process cannot supply
+  traps `HeapOom`. The limits bound what a part asks for, not
+  what the process can supply — see PLAN.md's limits section.
 
 ## 1. `png_common` — the errors and the limits (a leaf module)
 
@@ -64,7 +69,7 @@ pub error:IdatTooShort;    // IDAT data ends before the zlib stream
 
 pub struct:Limits = {
     int32:max_dim;         // PLAN.md default 2^24
-    int64:max_pixels;      // PLAN.md default 2^26
+    int64:max_pixels;      // PLAN.md default 2^24
 };
 ```
 
@@ -117,6 +122,9 @@ pub func:huff_build = CodeShape(Huff->:h, int16[]:lengths,
     // over-subscribed) to leftover. Never fails: the shape is a
     // value, as in puff's construct. The caller (png_inflate)
     // maps shapes to the §1 constants, as puff's dynamic does.
+    // An all-zero lengths list builds the empty code: shape
+    // Complete, leftover 0, as in puff's construct. A caller
+    // may rely on this — a block with no distance codes does.
 
 pub func:huff_decode = int32(BitReader->:br, Huff->:h);
     // Decodes one symbol, walking the code bit by bit (puff's
@@ -155,7 +163,11 @@ Semantics both sides may rely on:
 
 - Inflate may call `idat_next` with any dst size, as often as it
   likes; short reads are normal and are not end-of-data. Only 0
-  is end-of-data.
+  is end-of-data. While payload remains, calls pass
+  dst.len >= 1: a zero-length dst mid-payload has no defined
+  return (0 means end-of-data), and the part refuses it with
+  TruncatedInput (manager amendment, 2026-12-04, from Duet's
+  review of png_chunks, F8).
 - If Inflate stops early (it has seen the zlib stream's end),
   un-pulled IDAT bytes are simply never pulled; the driver later
   drains the chunk sequence through `chunks_finish` (§5), which
@@ -197,9 +209,15 @@ pub func:inflate_stream = int64(IdatSrc->:src, uint8[]:out);
     // pulled from src into out. out's length is the exact
     // expected decompressed size (the driver computed it, §5);
     // producing more than out.len bytes is impossible by
-    // construction of the checks in codes(), and producing
-    // fewer before the stream's final block fails IdatTooShort
-    // or TruncatedInput. Returns the number of compressed bytes
+    // construction of the checks in codes() (the attempt fails
+    // TruncatedInput), and a stream that completes — final
+    // block and trailer read — having produced fewer than
+    // out.len bytes fails IdatTooShort on this entry (the IDAT
+    // data was too short for the image, as libspng's
+    // SPNG_EIDAT_TOO_SHORT names it) and TruncatedInput from
+    // inflate_bytes. Running out of input mid-stream is
+    // IdatTooShort here (the source returned 0) and
+    // TruncatedInput from inflate_bytes. Returns the number of compressed bytes
     // consumed, header and Adler-32 trailer included.
     // Validates the zlib header (BadZlibHeader) before the first
     // block and the Adler-32 (AdlerMismatch) after the last.
@@ -259,11 +277,11 @@ pub struct:PngHead = {
     Trns:trns;
     IdatSrc:idat;        // positioned on the first IDAT
     uint8[]:data;        // borrowed: the whole input buffer
-    int64:after_idat;    // offset just past the IDAT sequence's
-                         // last-read chunk header state, for
-                         // chunks_finish to resume from — the
-                         // exact resume state is the part's to
-                         // define, within these fields' meaning
+    int64:after_idat;    // offset just past the first IDAT
+                         // header; the part uses it for the tail
+                         // tIME duplicate check — the exact state
+                         // is the part's to define, within these
+                         // fields' meaning
 };
 ```
 
@@ -313,7 +331,11 @@ pub func:chunks_finish = NIL(PngHead->:h);
     // sequence to IEND, verifying every CRC (including the
     // un-pulled remainder of the IDAT sequence). Fails
     // TruncatedInput if the file ends first, CrcMismatch as
-    // above. A file with no IEND is an error.
+    // above. A file with no IEND is an error. Enforcing the
+    // tail ordering rules, it may also fail ChunkOrder,
+    // DuplicateChunk, UnknownCritical or ChunkTooLarge on tail
+    // chunks (manager amendment, 2026-12-04, from Duet's
+    // review of png_chunks, F6).
 
 pub func:crc32 = uint32(uint32:crc, uint8[]:bytes);
     // The running CRC-32, in the usual form (start 0xFFFFFFFF,
@@ -393,26 +415,38 @@ pub struct:Image = { int32:w; int32:h; List<uint8>:pixels; };
 
 pub func:decode = Image(uint8[]:data);
 pub func:decode_with = Image(uint8[]:data, Limits:lim);
-    // decode_with: chunks_open (limits enforced) -> allocate
-    // the filtered buffer (a List<uint8> of filtered_size) and
-    // the output List<uint8> at w*h*4 -> inflate_stream into a
-    // slice cut from the filtered list -> chunks_finish ->
-    // rows.assemble into a slice cut from the output list ->
-    // drop the PngHead and the filtered list. First error wins;
-    // on any failure nothing is returned and every buffer is
-    // freed. decode uses PLAN.md's default limits. May fail:
-    // any §1 constant.
+    // decode_with: chunks_open (limits enforced) -> make the
+    // filtered buffer (a List<uint8> brought to filtered_size,
+    // per the sizing rule below) and the output List<uint8>
+    // brought to w*h*4 -> inflate_stream into a slice cut from
+    // the filtered list -> chunks_finish -> rows.assemble into
+    // a slice cut from the output list -> drop the PngHead and
+    // the filtered list. First error wins; on any failure
+    // nothing is returned and every buffer is freed. decode
+    // uses PLAN.md's default limits. May fail: any §1 constant.
 ```
 
 **Ownership of `Image`:** `decode` returns it by value and the
 **caller owns it**. `pixels` is a `List<uint8>` (management's
 second-read point A: a slice is a view and owns nothing, so it
 cannot stand behind "the caller frees it") — a fresh list of
-exactly w*h*4 elements, made with `raw list_init::<uint8>(n)`
-as the pin's docs show, and freed by the caller by dropping the
+exactly w*h*4 elements, freed by the caller by dropping the
 Image, as the pin's owned values are freed. A caller that wants
 bytes cuts a slice from the list (`pixels[0...n]`). The input
 `data` is borrowed for the duration of the call only.
+
+**The List sizing rule** (management's question on the merged
+PR, answered by a probe at the pin, 2026-12-04):
+`raw list_init::<uint8>(n)` gives a list with **capacity n and
+count 0** — an indexed write, or a slice cut, past the count
+traps `OutOfBounds`. A List's count grows only by `list_push`.
+So every list this part sizes — the filtered buffer and the
+output — is made with `list_init` for capacity and then
+**brought to its exact count by pushing zero bytes**, before
+any slice is cut from it or any indexed write lands. The fill
+is one O(n) pass; the parts see only slices, so the buffer
+kind can change behind the driver later without touching a
+part's interface.
 
 ## Import graph
 

@@ -1,0 +1,139 @@
+mod:chunks_check;
+use "../png_chunks.npk".*;
+use "../../common/png_common.npk".*;
+
+// The fixture builder serializes the expected header values, palette,
+// transparency and payload. A refusal fixture carries an empty expectation.
+func:field = int64(string:s, int64:p, int64:n) never fails {
+    int64:v = 0i64;
+    for (int64:i in 0i64...n) { v = v * 256i64 + (s.ptr[p + i] => int64); }
+    pass v;
+};
+
+func:metadata = int64(PngHead->:h, string:s) never fails {
+    Ihdr:ih = raw head_ihdr(h);
+    if ((ih.width => int64) != (raw field(s,0i64,4i64)) || (ih.height => int64) != (raw field(s,4i64,4i64))
+        || ih.bit_depth != (s.ptr[8i64] => int32) || ih.colour_type != (s.ptr[9i64] => int32)
+        || ih.interlace != (s.ptr[10i64] => int32) || (raw filtered_size(ih)) != (raw field(s,11i64,8i64))) {
+        pass -1i64;
+    }
+    Plte:pl = raw head_plte(h);
+    if ((pl.n => int64) != (raw field(s,19i64,2i64))) { pass -1i64; }
+    int64:n = (pl.n => int64) * 3i64;
+    for (int64:i in 0i64...n) { if (pl.rgb[i] != s.ptr[21i64 + i]) { pass -1i64; } }
+    int64:p = 21i64 + n;
+    Trns:tr = raw head_trns(h);
+    if (tr.present != (s.ptr[p] == 1u8) || (tr.gray => int64) != (raw field(s,p + 1i64,2i64))
+        || (tr.red => int64) != (raw field(s,p + 3i64,2i64)) || (tr.green => int64) != (raw field(s,p + 5i64,2i64))
+        || (tr.blue => int64) != (raw field(s,p + 7i64,2i64)) || (tr.n_alpha => int64) != (raw field(s,p + 9i64,2i64))) {
+        pass -1i64;
+    }
+    p += 11i64;
+    for (int64:i in 0i64...(tr.n_alpha => int64)) {
+        if (tr.alpha[i] != s.ptr[p + i]) { pass -1i64; }
+    }
+    pass p + (tr.n_alpha => int64);
+};
+
+func:run = int32(uint8[]:data, string:want, uint8:mode) {
+    Limits:lim = Limits{ max_dim: 16777216i32, max_pixels: 67108864i64 };
+    if (mode == 72u8) { lim.max_dim = 2147483647i32; lim.max_pixels = 9223372036854775807i64; }
+    if (mode == 83u8) { lim.max_dim = 5i32; lim.max_pixels = 15i64; }
+    PngHead:h = relay chunks_open(data, lim);
+    int64:p = 0i64;
+    if (want.len != 0i64) {
+        p = raw metadata(@h, want);
+        if (p < 0i64) { pass 80i32; }
+    }
+    uint8[37]:buf = [];
+    if (mode == 90u8) {
+        discard(relay idat_next(@h.idat, buf[0i64...0i64]));
+    }
+    if (mode != 68u8) {
+        while (true) unbounded {
+            int64:n = (relay idat_next(@h.idat, buf[0i64...37i64])) => int64;
+            if (n == 0i64) {
+                if (want.len != 0i64 && p != want.len) { pass 81i32; }
+                if ((relay idat_next(@h.idat, buf[0i64...37i64])) != 0i32) { pass 82i32; }
+                break;
+            }
+            if (want.len != 0i64) {
+                if (n > want.len - p) { pass 83i32; }
+                for (int64:i in 0i64...n) { if (buf[i] != want.ptr[p + i]) { pass 84i32; } }
+                p += n;
+            }
+            if (mode == 80u8) { break; }
+            if (mode == 82u8) { pass 0i32; }
+        }
+    }
+    discard(relay chunks_finish(@h));
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    uint8[9]:digits = [49,50,51,52,53,54,55,56,57];
+    uint32:crc = raw crc32(0FFFFFFFFhexu32, digits[0i64...4i64]);
+    crc = raw crc32(crc, digits[4i64...9i64]);
+    if (crc != 340BC6D9hexu32) { exit 85i32; }
+
+    string:file = read_file(argv[1i64]) ?! TruncatedInput;
+    string:want = read_file(argv[2i64]) ?! TruncatedInput;
+    buffer:input = buffer_new(file.len);
+    for (int64:i in 0i64...file.len) { input[i] = file.ptr[i]; }
+    Result<int32>:r = run(input[0i64...file.len], want, argv[3i64].ptr[0i64]);
+    if (r.is_error) {
+        pick (r.err) {
+            (BadSignature) { exit 11i32; }, (BadIhdr) { exit 12i32; },
+            (OverLimit) { exit 13i32; }, (CrcMismatch) { exit 14i32; },
+            (ChunkTooLarge) { exit 15i32; }, (ChunkOrder) { exit 16i32; },
+            (DuplicateChunk) { exit 17i32; }, (UnknownCritical) { exit 18i32; },
+            (MissingPlte) { exit 19i32; }, (TruncatedInput) { exit 20i32; },
+            (*) { exit 89i32; }
+        }
+    } else { exit r.value; }
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadSignature) { exit 89i32; },
+        (BadIhdr) { exit 89i32; },
+        (OverLimit) { exit 89i32; },
+        (CrcMismatch) { exit 89i32; },
+        (ChunkTooLarge) { exit 89i32; },
+        (ChunkOrder) { exit 89i32; },
+        (DuplicateChunk) { exit 89i32; },
+        (UnknownCritical) { exit 89i32; },
+        (MissingPlte) { exit 89i32; },
+        (TruncatedInput) { exit 89i32; },
+        (BadZlibHeader) { exit 89i32; },
+        (AdlerMismatch) { exit 89i32; },
+        (BadBlockType) { exit 89i32; },
+        (BadStoredLength) { exit 89i32; },
+        (TooManyCodes) { exit 89i32; },
+        (BadLengthCode) { exit 89i32; },
+        (RepeatNoPrev) { exit 89i32; },
+        (RepeatOverflow) { exit 89i32; },
+        (BadLitLengths) { exit 89i32; },
+        (BadDistLengths) { exit 89i32; },
+        (MissingEndBlock) { exit 89i32; },
+        (BadCode) { exit 89i32; },
+        (DistanceTooFar) { exit 89i32; },
+        (BadFilter) { exit 89i32; },
+        (IdatTooShort) { exit 89i32; },
+        (OutOfBounds) { exit 92i32; },
+        (IntOverflow) { exit 93i32; },
+        (ShiftRange) { exit 94i32; },
+        (DecreasesViolated) { exit 95i32; },
+        (Unreachable) { exit 96i32; },
+        (HeapOom) { exit 97i32; },
+        (LimitViolated) { exit 105i32; },
+        (HeapBadRequest) { exit 98i32; },
+        (WildLeak) { exit 99i32; },
+        (StackExhausted) { exit 100i32; },
+        (MachineFault) { exit 101i32; },
+        (DivByZero) { exit 102i32; },
+        (DivOverflow) { exit 103i32; },
+        (*) { exit 104i32; }
+    }
+    exit 104i32;
+};
