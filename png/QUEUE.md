@@ -44,9 +44,9 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 5 — rows (PNG team)
 
-- `claimed: astra 2026-12-04 22:23` — **rows part** — class: writer · writes: png/src/rows/ — png_rows to INTERFACES.md §7, from libspng's subimage geometry and row assembly; the brief pins the 16-to-8 reduction and sub-8 expansion rules from spng.c before coding (PLAN.md decision 8). The part's own harness builds and runs at -O0 and -O2.
-- `planned` — **seam tests: rows** — class: writer · not: <the rows author> · writes: png/tests/seams/rows/ — Seam tests from INTERFACES.md §7 alone: pass geometries for a table of sizes, scatter positions, palette and tRNS expansion on hand-built rows.
-- `planned` — **review: rows** — class: reviewer · not: <the rows author> · not family: <the rows author's family> · writes: png/reviews/rows.md — Review against §7 and libspng's row path; re-run harness and seam tests at both levels.
+- `done` — **rows part** — class: writer · writes: png/src/rows/ — png_rows to INTERFACES.md §7. Delivered by Astra (OpenAI), 2026-12-04; manager review SOUND: read against §7 and the conversion rules her NOTES pin from spng.c with line numbers (16-bit channels reduce to the high byte, alpha included; sub-8 grayscale replicates by 255/85/17; tRNS compared on the full source sample before reduction; palette alpha defaults to 255 past the tRNS entries; an out-of-range palette index gives opaque black per the spec's recovery rule). Adam7 extents are computed overflow-safely at the int32 edge. Cloud3 re-run at 369603c4 (manager-built libspng reference): 155/155 cases at -O0 and -O2 — every colour/depth combination, Adam7 1x1 to 9x9, the 256-sample scratch boundary, tRNS hits and off-by-one misses, BadFilter on first and last rows. Her NOTES carry a BORROW-015 note on dynamic slice pairs with a reproducer, worked around by lending a private RowPair struct's fields. With this, all six parts are delivered and reviewed SOUND.
+- `ready` — **seam tests: rows** — class: writer · not: <the rows author> · writes: png/tests/seams/rows/ — Seam tests from INTERFACES.md §7 alone: pass geometries for a table of sizes, scatter positions, palette and tRNS expansion on hand-built rows.
+- `planned` — **review: rows** — class: reviewer · not: <the rows author> · not family: OpenAI · writes: png/reviews/rows.md — Review against §7 and libspng's row path; re-run harness and seam tests at both levels.
 
 ## Part 6 — driver (joins both teams)
 
