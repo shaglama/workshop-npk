@@ -2,7 +2,7 @@
 
 A static PNG decoder with its own Inflate, written in Nitpick.
 The decoding path is a port of libspng v0.7.4's (libspng is by
-Randy — GitHub randy408 — as its licence names him), and the
+Randy — GitHub randy408 — as its licence names them), and the
 Inflate is a port of Mark Adler's puff 2.3 (raw RFC 1951; the
 RFC 1950 wrapper is new code). The format reference is the W3C
 PNG Third Edition (24 June 2025); where libspng and the
