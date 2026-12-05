@@ -5,8 +5,8 @@ use "../chunks/png_chunks.npk".*;
 use "../inflate/png_inflate.npk".*;
 use "../rows/png_rows.npk".*;
 
-// png_driver — the public API. Contract: INTERFACES.md §8.
-// STUB: signatures only.
+// Whole-image decode sequencing, adapted from libspng v0.7.4's
+// spng_decode_image. See ../../LICENSES/libspng.LICENSE.
 
 pub struct:Image = {
     int32:w;
@@ -14,10 +14,37 @@ pub struct:Image = {
     List<uint8>:pixels;
 };
 
-pub func:decode = Image(uint8[]:data) {
-    fail BadSignature;
+func:byte_list = List<uint8>(int64:n) never fails {
+    // list_init reserves capacity. Each push makes one byte part of the slice.
+    List<uint8>:bytes = raw list_init::<uint8>(n);
+    for (int64:i in 0i64...n) {
+        drop list_push(@bytes, 0u8);
+    }
+    pass bytes;
 };
 
 pub func:decode_with = Image(uint8[]:data, Limits:lim) {
-    fail BadSignature;
+    PngHead:head = relay chunks_open(data, lim);
+    Ihdr:ih = raw head_ihdr(@head);
+    int64:filtered_n = raw filtered_size(ih);
+    int64:pixel_n = (ih.width => int64) * (ih.height => int64) * 4i64;
+
+    // chunks_open checks the sizes fit in int64. Raised caller limits also
+    // need to fit the runtime's per-allocation ceiling (D-308).
+    int64:max_bytes = 140737488355328i64;
+    if (filtered_n > max_bytes || pixel_n > max_bytes) { fail OverLimit; }
+
+    List<uint8>:filtered = raw byte_list(filtered_n);
+    List<uint8>:pixels = raw byte_list(pixel_n);
+    discard(relay inflate_stream(@head.idat, filtered[0i64...filtered_n]));
+    discard(relay chunks_finish(@head));
+    discard(relay assemble(@head, filtered[0i64...filtered_n], pixels[0i64...pixel_n]));
+
+    // Managed locals unwind on relay. Only the pixel list is transferred.
+    pass Image{ w: ih.width, h: ih.height, pixels: move(pixels) };
+};
+
+pub func:decode = Image(uint8[]:data) {
+    Limits:lim = Limits{ max_dim: 16777216i32, max_pixels: 67108864i64 };
+    pass (relay decode_with(data, lim));
 };
