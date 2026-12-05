@@ -73,10 +73,6 @@ VALID_COMBOS = [(0, 1), (0, 2), (0, 4), (0, 8), (0, 16), (2, 8), (2, 16),
                 (3, 1), (3, 2), (3, 4), (3, 8), (4, 8), (4, 16), (6, 8), (6, 16)]
 
 
-def needs_plte(ct):
-    return ct == 3
-
-
 def simple(w=1, h=1, bd=8, ct=0, il=0, payload=b"\x00\x01\x02\x03", extra_before=(), extra_after=()):
     cs = [ihdr(w, h, bd, ct, il)]
     if ct == 3:
@@ -148,21 +144,37 @@ def parse(text):
     return r
 
 
-def OK(ihdr=None, plte=None, trns=None, total=None, drained=True):
+def OK(ihdr=None, plte=None, trns=None):
     def chk(r, payload, job):
         if r.errs:
             return "refused with %s, expected success" % (r.errs[0],)
         if r.flags:
             return "idat flags %s" % r.flags
+        if not r.open_ok:
+            return "open did not report ok"
         if ihdr is not None and r.ihdr != tuple(ihdr):
             return "ihdr %s != %s" % (r.ihdr, tuple(ihdr))
         if plte is not None and r.plte != plte:
             return "plte %s != %s" % (r.plte, plte)
-        if trns is not None and r.trns != trns:
-            return "trns %s != %s" % (r.trns, trns)
-        if job["stop"] < 0 and job["sizes"] and r.idat is not None:
-            if r.idat[0] != len(payload):
-                return "idat total %d != %d" % (r.idat[0], len(payload))
+        if trns is not None:
+            present, samples, alpha = r.trns
+            colour = r.ihdr[3]
+            if not present:
+                actual = ()
+            elif colour == 0:
+                actual = samples[:1]
+            elif colour == 2:
+                actual = samples[1:4]
+            else:
+                actual = (samples[4], alpha)
+            if actual != trns:
+                return "trns %s != %s" % (actual, trns)
+        if job["stop"] != 0 and job["sizes"]:
+            want = len(payload) if job["stop"] < 0 else min(len(payload), job["stop"])
+            if r.idat is None:
+                return "idat did not report any reads"
+            if r.idat[0] != want:
+                return "idat total %d != %d" % (r.idat[0], want)
             if r.idat[1] != -1:
                 return "idat payload differs at byte %d" % r.idat[1]
         if job["finish"] and not r.finish_ok:
@@ -171,7 +183,7 @@ def OK(ihdr=None, plte=None, trns=None, total=None, drained=True):
     return chk
 
 
-def ERR(names, stage=None, max_before=None):
+def ERR(names, stage=None, before=None, check_payload=True):
     names = {names} if isinstance(names, str) else set(names)
 
     def chk(r, payload, job):
@@ -184,10 +196,10 @@ def ERR(names, stage=None, max_before=None):
             return "refused with %s at %s, expected %s" % (nm, st, sorted(names))
         if stage is not None and st not in ((stage,) if isinstance(stage, str) else stage):
             return "refused at stage %s, expected %s" % (st, stage)
-        if r.idat is not None and r.idat[1] is not None and r.idat[1] != -1 and st == "idat":
+        if check_payload and st == "idat" and r.idat[1] != -1:
             return "payload delivered before the error differs at byte %d" % r.idat[1]
-        if max_before is not None and st == "idat" and r.idat[0] > max_before:
-            return "delivered %d bytes before the error, at most %d allowed" % (r.idat[0], max_before)
+        if before is not None and st == "idat" and not before[0] <= r.idat[0] <= before[1]:
+            return "delivered %d bytes before the error, expected %d to %d" % (r.idat[0], *before)
         return None
     return chk
 
@@ -263,7 +275,7 @@ def dims(w, h, bd=8, ct=0, il=0):
 for w, h, ok in ((1 << 24, 1, True), ((1 << 24) + 1, 1, False), (1, 1 << 24, True), (1, (1 << 24) + 1, False),
                  (8192, 8192, True), (8193, 8192, False), (8192, 8193, False), (1 << 24, 4, True),
                  (1 << 24, 5, False), (1 << 24, 1 << 24, False), ((1 << 31) - 1, 1, False),
-                 (1, (1 << 31) - 1, False), ((1 << 31) - 1, (1 << 31) - 1, False), (1 << 13, 1 << 13, True),
+                 (1, (1 << 31) - 1, False), ((1 << 31) - 1, (1 << 31) - 1, False),
                  (67108864, 1, False), (1, 67108864, False), (16384, 4096, True), (16385, 4096, False),
                  (4096, 16384, True), (4096, 16385, False)):
     name = "default limits %dx%d" % (w, h)
@@ -278,8 +290,8 @@ for w, h, ok, md, mp in ((100, 1, True, 100, 1 << 40), (101, 1, False, 100, 1 <<
                          (50, 1, True, 1000, 50), (51, 1, False, 1000, 50), (1, 1, True, 1, 1), (2, 1, False, 1, 1),
                          (1, 2, False, 1, 1), (1000, 1000, True, 1000, 1000000), (1000, 1001, False, 1000, 1000000),
                          (1 << 24, 1 << 24, True, 1 << 24, 1 << 48), ((1 << 31) - 1, 1, True, (1 << 31) - 1, 1 << 40),
-                         ((1 << 31) - 1, (1 << 31) - 1, True, (1 << 31) - 1, 1 << 62),
-                         ((1 << 31) - 1, (1 << 31) - 1, False, (1 << 31) - 1, (1 << 62) - 1),
+                         (65536, 65537, True, 65537, 65536 * 65537),
+                         (65536, 65537, False, 65537, 65536 * 65537 - 1),
                          (1 << 25, 1, True, 1 << 26, 1 << 26), ((1 << 25) + 1, 1, False, 1 << 25, 1 << 40)):
     name = "limits max_dim=%d max_pixels=%d, %dx%d" % (md, mp, w, h)
     add("contract", name + (" accepted" if ok else " refused"), dims(w, h),
@@ -295,8 +307,7 @@ add("spec", "over-limit palette image, PLTE follows", png(ihdr(1 << 20, 1 << 20,
 def with_bad(which, how):
     """A 4x4 palette image with many chunks; chunk `which` gets a damaged CRC
     (how == 'crc') or a flipped data bit (how == 'data')."""
-    names = ["IHDR", "PLTE", "tRNS", "gAMA", "tEXt", "zzZz", "IDAT1", "IDAT2", "IDAT3e", "tIME", "tEXt2", "IEND"]
-    pl = [rnd(40, 1), rnd(25, 2), b"", rnd(7, 3)]
+    names = ["IHDR", "gAMA", "PLTE", "tRNS", "tEXt", "zzZz", "IDAT1", "IDAT2", "IDAT3e", "IDAT4", "tIME", "tEXt2", "IEND"]
     items = {
         "IHDR": (b"IHDR", ihdr_data(4, 4, 8, 3)),
         "PLTE": (b"PLTE", plte_bytes(4)),
@@ -304,14 +315,16 @@ def with_bad(which, how):
         "gAMA": (b"gAMA", struct.pack(">I", 45455)),
         "tEXt": (b"tEXt", b"Title\0hello"),
         "zzZz": (b"zzZz", b"private ancillary"),
-        "IDAT1": (b"IDAT", pl[0]),
-        "IDAT2": (b"IDAT", pl[1]),
-        "IDAT3e": (b"IDAT", pl[2]),
+        "IDAT1": (b"IDAT", rnd(40, 1)),
+        "IDAT2": (b"IDAT", rnd(25, 2)),
+        "IDAT3e": (b"IDAT", b""),
+        "IDAT4": (b"IDAT", rnd(7, 3)),
         "tIME": (b"tIME", struct.pack(">HBBBBB", 2026, 12, 4, 22, 55, 1)),
         "tEXt2": (b"tEXt", b"Comment\0after the image"),
         "IEND": (b"IEND", b""),
     }
     out = []
+    payload = bytearray()
     for nm in names:
         typ, d = items[nm]
         if nm == which:
@@ -327,22 +340,24 @@ def with_bad(which, how):
                 dd = bytearray(d)
                 if dd:
                     dd[len(dd) // 2] ^= 0x10
-                    out.append(chunk(typ, bytes(dd), crc=zlib.crc32(typ + d) & 0xFFFFFFFF))
+                    crc = zlib.crc32(typ + d)
+                    d = bytes(dd)
+                    out.append(chunk(typ, d, crc=crc))
                 else:
                     out.append(chunk(typ, d, crc_xor=0x10))
         else:
             out.append(chunk(typ, d))
-    return png(*out), pl[0] + pl[1] + pl[2]
+        if typ == b"IDAT":
+            payload.extend(d)
+    return png(*out), bytes(payload)
 
 
 GOOD_FULL, GOOD_PAYLOAD = with_bad("none", "crc")
 add("contract", "many-chunk baseline accepted", GOOD_FULL, OK(ihdr=(4, 4, 8, 3, 0)), GOOD_PAYLOAD)
 for which, stage in (("IHDR", "open"), ("PLTE", "open"), ("tRNS", "open"), ("gAMA", "open"), ("tEXt", "open"),
-                     ("zzZz", "open"), ("IDAT1", ("idat", "finish")), ("IDAT2", ("idat", "finish")),
-                     ("IDAT3e", ("idat", "finish")), ("tIME", "finish"), ("tEXt2", "finish"), ("IEND", "finish")):
+                     ("zzZz", "open"), ("IDAT1", "idat"), ("IDAT2", "idat"), ("IDAT3e", "idat"),
+                     ("tIME", "finish"), ("tEXt2", "finish"), ("IEND", "finish")):
     for how in ("crc", "crcLow", "crcHigh", "dataonly", "data"):
-        if which in ("IEND", "IDAT3e") and how == "data":
-            how_name = "crc (empty body)"
         data, pay = with_bad(which, how)
         add("contract", "bad CRC in %s (%s), full drain" % (which, how), data, ERR("CrcMismatch", stage=stage), pay)
 for which in ("IDAT1", "IDAT2", "IDAT3e", "tIME", "tEXt2", "IEND"):
@@ -350,16 +365,16 @@ for which in ("IDAT1", "IDAT2", "IDAT3e", "tIME", "tEXt2", "IEND"):
     add("contract", "bad CRC in %s, IDAT never pulled, finish only" % which, data,
         ERR("CrcMismatch", stage="finish"), pay, job=job_of(stop=0))
     add("contract", "bad CRC in %s, IDAT pulled 1 byte then finish" % which, data,
-        ERR("CrcMismatch"), pay, job=job_of(stop=1))
+        ERR("CrcMismatch", stage="finish"), pay, job=job_of(stop=1))
 data, pay = with_bad("IDAT2", "crc")
-add("contract", "bad CRC in IDAT2: first chunk's 40 bytes delivered, none of chunk 2 before the error", data,
-    ERR("CrcMismatch", stage="idat", max_before=40 + 25), pay, job=job_of(sizes=(1,)))
+add("contract", "bad CRC in IDAT2 surfaces on read before any later chunk", data,
+    ERR("CrcMismatch", stage="idat", before=(40, 65)), pay, job=job_of(sizes=(1,)))
 data, pay = with_bad("IDAT1", "crc")
 add("contract", "bad CRC in IDAT1: not more than IDAT1's bytes before the error", data,
-    ERR("CrcMismatch", stage="idat", max_before=40), pay, job=job_of(sizes=(1,)))
+    ERR("CrcMismatch", stage="idat", before=(0, 40)), pay, job=job_of(sizes=(1,)))
 data, pay = with_bad("IDAT1", "data")
 add("contract", "flipped data bit in IDAT1: not more than IDAT1's bytes before the error", data,
-    ERR("CrcMismatch", stage="idat", max_before=40), pay, job=job_of(sizes=(1000,)))
+    ERR("CrcMismatch", stage="idat", before=(0, 40)), pay, job=job_of(sizes=(1000,)))
 
 # ---- E. ordering, duplicates, critical chunks -------------------------------------
 P4 = plte(4)
@@ -378,7 +393,8 @@ add("contract", "colour type 3 without PLTE", png(ihdr(2, 2, 8, 3), idat(b"abc")
 add("contract", "colour type 3 with tRNS but no PLTE", png(ihdr(2, 2, 8, 3), TRN3, idat(b"abc"), IEND), ERR({"MissingPlte", "ChunkOrder"}, stage="open"))
 add("contract", "colour type 3, PLTE only after the IDAT", png(ihdr(2, 2, 8, 3), idat(b"abc"), P4, IEND), ERR("MissingPlte", stage="open"))
 add("contract", "colour type 3, PLTE present", pal(P4), OK(ihdr=(2, 2, 8, 3, 0), plte=(4, tuple(plte_bytes(4)))), b"abc")
-for t, nm in ((b"ABCD", "ABCD"), (b"Abcd", "Abcd"), (b"QRsT", "QRsT"), (b"ZZZZ", "ZZZZ")):
+for t in (b"ABCD", b"AbCd", b"QRSt", b"ZZZZ"):
+    nm = t.decode()
     add("contract", "unknown critical chunk %s before IDAT" % nm, png(ihdr(), chunk(t, b"data"), idat(b"abc"), IEND),
         ERR("UnknownCritical", stage="open"))
     add("contract", "unknown critical chunk %s between IDATs" % nm,
@@ -397,7 +413,7 @@ add("contract", "several unknown ancillary chunks of the same type",
 add("contract", "three tEXt, one zTXt, one iTXt",
     png(ihdr(), chunk(b"tEXt", b"a\0b"), chunk(b"tEXt", b"c\0d"), chunk(b"zTXt", b"k\0\0xx"), chunk(b"iTXt", b"k\0\0\0\0\0t"),
         chunk(b"tEXt", b"e\0f"), idat(b"abc"), IEND), OK(), b"abc")
-add("contract", "APNG-shaped file decodes as its first frame (PLAN decision 2)",
+add("contract", "APNG chunks skipped around first-frame IDAT (PLAN decision 2)",
     png(ihdr(2, 2), chunk(b"acTL", struct.pack(">II", 2, 0)), chunk(b"fcTL", bytes(26)), idat(b"frame0"),
         chunk(b"fcTL", bytes(26)), chunk(b"fdAT", b"\0\0\0\1frame1"), IEND),
     OK(ihdr=(2, 2, 8, 0, 0)), b"frame0")
@@ -429,6 +445,8 @@ add("loose", "no IDAT at all", png(ihdr(), IEND), ANY)
 add("loose", "palette image: PLTE then IEND", png(ihdr(1, 1, 8, 3), P4, IEND), ANY)
 add("loose", "IDAT chunks interrupted by PLTE", png(ihdr(1, 1, 8, 2), idat(b"abc"), P4, idat(b"def"), IEND), ANY)
 add("contract", "no IEND", png(ihdr(), idat(b"abc")), ERR("TruncatedInput"), b"abc")
+add("contract", "no IEND after an early stop", png(ihdr(), idat(b"abc")),
+    ERR("TruncatedInput", stage="finish"), b"abc", job=job_of(stop=1))
 add("contract", "no IEND, trailing unknown ancillary", png(ihdr(), idat(b"abc"), chunk(b"zzZz", b"x")), ERR("TruncatedInput"), b"abc")
 
 # ---- F. chunk length field -------------------------------------------------------
@@ -443,9 +461,10 @@ for ln in (1 << 31, (1 << 31) + 1, 0xFFFFFFFE, 0xFFFFFFFF):
     add("contract", "second IDAT of length %s" % h, png(ihdr(), idat(b"abc"), chunk(b"IDAT", b"def", length=ln), IEND),
         ERR("ChunkTooLarge", stage="idat"), b"abc", mem=64)
     add("contract", "first IDAT of length %s" % h, png(ihdr(), chunk(b"IDAT", b"def", length=ln), IEND),
-        ERR("ChunkTooLarge", stage="idat"), mem=64)
+        ERR("ChunkTooLarge", stage=("open", "idat")), mem=64)
     add("contract", "chunk of length %s after the IDATs" % h,
-        png(ihdr(), idat(b"abc"), chunk(b"zzZz", b"def", length=ln), IEND), ERR("ChunkTooLarge", stage="finish"), b"abc", mem=64)
+        png(ihdr(), idat(b"abc"), chunk(b"zzZz", b"def", length=ln), IEND),
+        ERR("ChunkTooLarge", stage=("idat", "finish")), b"abc", mem=64)
     add("contract", "IEND of length %s" % h, png(ihdr(), idat(b"abc"), chunk(b"IEND", b"", length=ln)),
         ERR({"ChunkTooLarge", "TruncatedInput"}), b"abc", mem=64)
     add("loose", "IHDR of length %s" % h, png(chunk(b"IHDR", ihdr_data(1, 1, 8, 0), length=ln), idat(b"abc"), IEND),
@@ -457,7 +476,8 @@ for ln in ((1 << 31) - 1, (1 << 31) - 2, 1 << 30, 1 << 24, 70000):
     add("contract", "IDAT claims %s bytes, file is short" % h, png(ihdr(), chunk(b"IDAT", b"abcdef", length=ln)),
         ERR("TruncatedInput", stage="idat"), b"abcdef", mem=64)
     add("contract", "chunk after IDAT claims %s bytes, file is short" % h,
-        png(ihdr(), idat(b"abc"), chunk(b"zzZz", b"abc", length=ln), IEND), ERR("TruncatedInput", stage="finish"), b"abc", mem=64)
+        png(ihdr(), idat(b"abc"), chunk(b"zzZz", b"abc", length=ln), IEND),
+        ERR("TruncatedInput", stage=("idat", "finish")), b"abc", mem=64)
     add("contract", "PLTE claims %s bytes, file is short" % h, png(ihdr(1, 1, 8, 2), chunk(b"PLTE", plte_bytes(4), length=ln), idat(b"abc"), IEND),
         ERR({"TruncatedInput", "BadIhdr"}, stage="open"), mem=64)
 
@@ -484,7 +504,7 @@ for ct, bd, n, na in [(3, 8, 4, 1), (3, 8, 4, 2), (3, 8, 4, 4), (3, 8, 256, 256)
     al = bytes((7 * i + 3) & 0xFF for i in range(na))
     add("contract", "tRNS palette, %d alpha entries of %d palette entries" % (na, n),
         png(ihdr(3, 3, bd, 3), chunk(b"PLTE", plte_bytes(n)), chunk(b"tRNS", al), idat(b"abc"), IEND),
-        OK(trns=(1, (0, 0, 0, 0, na), tuple(al))), b"abc")
+        OK(trns=(na, tuple(al))), b"abc")
 for n, na in ((4, 5), (4, 256), (2, 3), (1, 2), (200, 201)):
     add("spec", "tRNS palette, %d alpha entries for %d palette entries" % (na, n),
         png(ihdr(3, 3, 8, 3), chunk(b"PLTE", plte_bytes(n)), chunk(b"tRNS", bytes(na)), idat(b"abc"), IEND), ANY)
@@ -492,12 +512,12 @@ add("spec", "tRNS palette, 257 alpha entries", png(ihdr(3, 3, 8, 3), chunk(b"PLT
 for bd, v in ((1, 1), (2, 3), (4, 9), (8, 77), (8, 255), (16, 0x1234), (16, 0xFFFF), (16, 0), (8, 0)):
     add("contract", "tRNS gray bd%d value %d" % (bd, v),
         png(ihdr(3, 3, bd, 0), chunk(b"tRNS", struct.pack(">H", v)), idat(b"abc"), IEND),
-        OK(trns=(1, (v, 0, 0, 0, 0), ())), b"abc")
+        OK(trns=(v,)), b"abc")
 for bd, rgb in ((8, (1, 2, 3)), (8, (255, 0, 128)), (16, (0x1234, 0xABCD, 0xFFFF)), (16, (0, 0, 0)), (16, (1, 256, 257))):
     add("contract", "tRNS RGB bd%d %s" % (bd, rgb),
         png(ihdr(3, 3, bd, 2), chunk(b"tRNS", struct.pack(">HHH", *rgb)), idat(b"abc"), IEND),
-        OK(trns=(1, (0,) + rgb + (0,), ())), b"abc")
-add("contract", "no tRNS reports not present", png(ihdr(), idat(b"abc"), IEND), OK(trns=(0, (0, 0, 0, 0, 0), ())), b"abc")
+        OK(trns=rgb), b"abc")
+add("contract", "no tRNS reports not present", png(ihdr(), idat(b"abc"), IEND), OK(trns=()), b"abc")
 for ln in (0, 1, 3, 4, 6):
     add("spec", "tRNS of %d bytes for gray" % ln, png(ihdr(3, 3, 8, 0), chunk(b"tRNS", bytes(ln)), idat(b"abc"), IEND), ANY)
 for ln in (0, 1, 2, 4, 5, 7, 8):
@@ -508,7 +528,7 @@ for ct in (4, 6):
             png(ihdr(3, 3, 8, ct), chunk(b"tRNS", bytes(ln)), idat(b"abc"), IEND), ANY)
 
 # ---- H. idat_next across chunk boundaries with short reads ---------------------------
-def idats(parts, **kw):
+def idats(parts):
     return png(ihdr(2, 2), *[idat(p) for p in parts], IEND), b"".join(parts)
 
 
@@ -518,7 +538,7 @@ PARTS = [rnd(100, 11), b"", rnd(1, 12), rnd(250, 13), b"", b"", rnd(3, 14), rnd(
 d, p = idats(PARTS)
 for sz in SIZESETS:
     add("contract", "IDAT chunks 100,0,1,250,0,0,3,1000, reads of %s" % (sz,), d, OK(), p, job=job_of(sizes=sz))
-    add("contract", "same, IDAT pulled partly (%d bytes) then finish" % min(sz[0], 50), d, OK(), p,
+    add("contract", "same read sizes %s, stop after 50 bytes then finish" % (sz,), d, OK(), p,
         job=job_of(sizes=sz, stop=50))
 single = [rnd(300, 21)]
 d, p = idats(single)
@@ -544,7 +564,7 @@ d, p = idats([rnd(5, 51)] * 400)
 add("contract", "400 IDAT chunks of 5 bytes, reads of 1", d, OK(), p, job=job_of(sizes=(1,)))
 add("contract", "400 IDAT chunks of 5 bytes, reads of 7", d, OK(), p, job=job_of(sizes=(7,)))
 add("contract", "400 IDAT chunks of 5 bytes, reads of 4096", d, OK(), p, job=job_of(sizes=(4096,)))
-add("contract", "400 IDAT chunks of 5 bytes, reads of 1000 stopped after 3 bytes", d, OK(), p, job=job_of(sizes=(1,), stop=3))
+add("contract", "400 IDAT chunks of 5 bytes, reads of 1 stopped after 3 bytes", d, OK(), p, job=job_of(sizes=(1,), stop=3))
 d, p = idats([rnd(20, 61), rnd(20, 62), rnd(20, 63)])
 for stop in (0, 1, 19, 20, 21, 39, 40, 41, 59, 60):
     add("contract", "three IDATs of 20, stopped after %d bytes, finish" % stop, d, OK(), p, job=job_of(sizes=(1,), stop=stop))
@@ -556,7 +576,7 @@ add("contract", "no finish call needed for the drain itself", idats([rnd(30, 71)
 
 # ---- I. truncation and single-bit damage of a small file --------------------------------
 SMALL_PAY = rnd(30, 81) + rnd(9, 82)
-SMALL = png(ihdr(4, 4, 8, 3), chunk(b"PLTE", plte_bytes(4)), chunk(b"tRNS", bytes([255, 3])), chunk(b"gAMA", struct.pack(">I", 45455)),
+SMALL = png(ihdr(4, 4, 8, 3), GAMA, chunk(b"PLTE", plte_bytes(4)), chunk(b"tRNS", bytes([255, 3])),
             chunk(b"tEXt", b"k\0v"), idat(SMALL_PAY[:30]), idat(SMALL_PAY[30:]), chunk(b"tIME", bytes(7)), IEND)
 add("contract", "small file baseline", SMALL, OK(ihdr=(4, 4, 8, 3, 0)), SMALL_PAY, job=job_of(sizes=(5,)))
 for cut in range(len(SMALL)):
@@ -570,11 +590,14 @@ for cut in range(len(SMALL)):
         exp = ERR("TruncatedInput")
         cat = "contract"
     add(cat, "small file cut to %d of %d bytes" % (cut, len(SMALL)), SMALL[:cut], exp, SMALL_PAY, job=job_of(sizes=(5,)))
+# A flipped length or type can change which wire bytes the reader reaches
+# before it detects the corruption. Only the refusal is fixed for this sweep.
+mutation_refusal = ERR(CHUNK_ERRS, check_payload=False)
 for pos in range(len(SMALL)):
     for bit in (0, 3, 7):
         b = bytearray(SMALL)
         b[pos] ^= 1 << bit
-        add("contract", "small file, byte %d bit %d flipped" % (pos, bit), bytes(b), ANY, SMALL_PAY, job=job_of(sizes=(5,)))
+        add("contract", "small file, byte %d bit %d flipped" % (pos, bit), bytes(b), mutation_refusal, job=job_of(sizes=(5,)))
 
 # ---- J. filtered_size and crc32 -------------------------------------------------------
 FSIZE = []
@@ -637,7 +660,7 @@ def main():
     # pure-function cases first
     tallies = {}
     failures = []
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(binary))) as tmp:
         def record(cat, name, problem):
             t = tallies.setdefault(cat, [0, 0])
             t[1] += 1
@@ -676,13 +699,16 @@ def main():
                 elif chained != whole:
                     problem = "chained call %08x != one call %08x" % (chained, whole)
                 record("contract", name, problem)
-            rep, err = run_one(binary, tmp, data, dict(raw="1 %d %d" % (0x12345678, len(data) // 2), sizes=[]), b"", 256)
+            seed = 0x12345678
+            rep, err = run_one(binary, tmp, data, dict(raw="1 %d %d" % (seed, len(data) // 2), sizes=[]), b"", 256)
             name = "crc32 %s chaining from an arbitrary running value" % nm
             if err:
                 record("contract", name, err)
             else:
                 whole, chained = int(rep.split()[1]), int(rep.split()[2])
-                record("contract", name, None if whole == chained else "chained %08x != one call %08x" % (chained, whole))
+                want = zlib.crc32(data, seed ^ 0xFFFFFFFF) ^ 0xFFFFFFFF
+                record("contract", name, None if whole == chained == want else
+                       "one call %08x, chained %08x, zlib running value %08x" % (whole, chained, want))
         # chunk CRCs on the wire are what crc32 gives: IEND's famous constant
         rep, err = run_one(binary, tmp, b"IEND", dict(raw="1 %d 0" % 0xFFFFFFFF, sizes=[]), b"", 256)
         record("contract", "crc32 of IEND is the wire constant AE426082",

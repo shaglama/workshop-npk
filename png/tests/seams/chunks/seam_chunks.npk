@@ -128,16 +128,22 @@ func:seq = int32(uint8[]:data, int64[]:job, fixed uint8[]:want, cstring:rpath) n
     // Drain the IDAT source with the job's read sizes, cycling.
     int64:total = 0i64;
     int64:bad_at = -1i64;
-    int64:calls = 0i64;
     bool:drain_err = false;
     if (stop_after != 0i64 && n_sizes > 0i64) {
-        buffer:dst = buffer_new(70000i64);
-        for (int64:i in 0i64...5000000i64) {
+        buffer:dst = buffer_new(65538i64);
+        bool:stopped = false;
+        // Every nonterminal read makes progress through at least one input byte.
+        for (int64:i in 0i64...(data.len + 1i64)) {
             int64:size = job[6i64 + (i % n_sizes)];
-            dst[size] = 0A5hexu8;
-            Result<int32>:r = idat_next(@h.idat, dst[0i64...size]);
-            if (dst[size] != 0A5hexu8) { rep = string_concat(rep, "idat overrun\n"); break; }
-            calls += 1i64;
+            if (stop_after > 0i64 && size > stop_after - total) { size = stop_after - total; }
+            int64:dst_end = 1i64 + size;
+            dst[0i64] = 0A5hexu8;
+            dst[dst_end] = 0A5hexu8;
+            Result<int32>:r = idat_next(@h.idat, dst[1i64...dst_end]);
+            if (dst[0i64] != 0A5hexu8 || dst[dst_end] != 0A5hexu8) {
+                rep = string_concat(rep, "idat guard-changed\n");
+                break;
+            }
             if (r.is_error) {
                 rep = string_concat(rep, raw nl("idat err", raw error_name(r.err)));
                 rep = string_concat(rep, raw nl("", raw num(total)));
@@ -146,11 +152,14 @@ func:seq = int32(uint8[]:data, int64[]:job, fixed uint8[]:want, cstring:rpath) n
                 break;
             }
             int64:got = (r.value => int64);
-            if (got < 0i64 || got > size) { bad_at = total; got = 0i64; rep = string_concat(rep, "idat badcount\n"); break; }
+            if (got < 0i64 || got > size) { rep = string_concat(rep, "idat badcount\n"); break; }
             if (got == 0i64) {
                 // Exhausted stays exhausted: two more reads both give 0.
-                Result<int32>:r2 = idat_next(@h.idat, dst[0i64...size]);
-                Result<int32>:r3 = idat_next(@h.idat, dst[0i64...size]);
+                Result<int32>:r2 = idat_next(@h.idat, dst[1i64...dst_end]);
+                Result<int32>:r3 = idat_next(@h.idat, dst[1i64...dst_end]);
+                if (dst[0i64] != 0A5hexu8 || dst[dst_end] != 0A5hexu8) {
+                    rep = string_concat(rep, "idat guard-changed\n");
+                }
                 if (r2.is_error) { rep = string_concat(rep, "idat again-err\n"); }
                 else {
                     if (r3.is_error) { rep = string_concat(rep, "idat again-err\n"); }
@@ -158,19 +167,21 @@ func:seq = int32(uint8[]:data, int64[]:job, fixed uint8[]:want, cstring:rpath) n
                         if (r2.value != 0i32 || r3.value != 0i32) { rep = string_concat(rep, "idat again-nonzero\n"); }
                     }
                 }
+                stopped = true;
                 break;
             }
             for (int64:k in 0i64...got) {
                 if (total + k >= want.len) {
                     if (bad_at < 0i64) { bad_at = total + k; }
                 } else {
-                    if (dst[k] != want[total + k] && bad_at < 0i64) { bad_at = total + k; }
+                    if (dst[1i64 + k] != want[total + k] && bad_at < 0i64) { bad_at = total + k; }
                 }
             }
             total += got;
-            if (stop_after > 0i64 && total >= stop_after) { break; }
+            if (stop_after > 0i64 && total >= stop_after) { stopped = true; break; }
         }
         if (!drain_err) {
+            if (!stopped) { rep = string_concat(rep, "idat did-not-stop\n"); }
             rep = string_concat(rep, raw nl("idat ok", raw num(total)));
             rep = string_concat(rep, raw nl("", raw num(bad_at)));
             rep = string_concat(rep, "\n");
@@ -180,7 +191,7 @@ func:seq = int32(uint8[]:data, int64[]:job, fixed uint8[]:want, cstring:rpath) n
             rep = string_concat(rep, "\n");
         }
     }
-    if (do_finish != 0i64) {
+    if (do_finish != 0i64 && !drain_err) {
         Result<NIL>:f = chunks_finish(@h);
         if (f.is_error) {
             rep = string_concat(rep, raw nl("finish err", raw error_name(f.err)));
