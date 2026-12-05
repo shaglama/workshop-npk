@@ -1,0 +1,34 @@
+mod:png_chunks;
+
+use "../common/png_common.npk".{ CrcMismatch };
+
+pub struct:IdatSrc = {
+    uint8[]:data;
+    int64:pos;
+    int64:chunk_left;
+    uint32:crc;
+    bool:done;
+};
+
+// The fixture's first byte selects the source. Position starts at byte 1,
+// so the selector never reaches Inflate. Modes 1 and 3 return at most one
+// byte per call. Mode 3 reports a bad chunk CRC after the supplied prefix.
+pub func:idat_next = int32(IdatSrc->:s, uint8[]:dst) {
+    if (s.done) { pass 0i32; }
+    uint8:mode = s.data[0i64];
+    if (s.chunk_left == 0i64) {
+        if (mode == 3u8) { fail CrcMismatch; }
+        s.done = true;
+        pass 0i32;
+    }
+
+    int64:n = dst.len;
+    if (n > s.chunk_left) { n = s.chunk_left; }
+    if ((mode == 1u8 || mode == 3u8) && n > 1i64) { n = 1i64; }
+    for (int64:i in 0i64...n) {
+        dst[i] = s.data[s.pos + i];
+    }
+    s.pos += n;
+    s.chunk_left -= n;
+    pass n =>! int32;
+};
