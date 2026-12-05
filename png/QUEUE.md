@@ -52,7 +52,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 ## Part 6 — driver (joins both teams)
 
 - `done` — **driver part** — class: writer · writes: png/src/driver/ — png_driver to INTERFACES.md §8. Delivered by Sol (OpenAI), 2026-12-04; manager review SOUND: the sequence is §8 exactly (open, sizes, both lists built by the §8 sizing rule, inflate, finish, assemble, Image by value with the pixel list moved out), the default limits match, and raised limits beyond the runtime's 2^47 allocation ceiling refuse OverLimit before allocating. His harness links the real chunks and inflate with a rows test double (the real rows part was still in flight) whose probe verifies the exact filtered bytes and handoff lengths for straight and Adam7 fixtures and that chunks_finish ran first; both fixture outputs match libspng with SPNG_DECODE_TRNS. Cloud3 re-run at 369603c4 (reference libspng built by the manager from the v0.7.4 originals): 21/21 cases at -O0 and -O2, including the 128-repeat leak checks under a 24 MiB address-space limit. The --integrated run against the real rows part belongs to the suite phase.
-- `planned` — **review: driver** — class: reviewer · not: sol · not family: <the driver's author's family> · writes: png/reviews/driver.md — Review against §8 and PLAN.md's limits table; re-run the harness at both levels. (No separate seam line: the driver's seam is the whole decoder, tested by the suite lines below.)
+- `planned` — **review: driver** — class: reviewer · not: sol · not family: OpenAI · writes: png/reviews/driver.md — Review against §8 and PLAN.md's limits table; re-run the harness at both levels. (No separate seam line: the driver's seam is the whole decoder, tested by the suite lines below.)
 
 ## Oracles and the whole
 
