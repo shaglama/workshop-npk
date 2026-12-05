@@ -1,0 +1,109 @@
+mod:port;
+
+use "../../../pin/lib/nio.npk".{nio_stdout_fd, nio_stderr_fd, nio_write_all};
+use "../../src/common/png_common.npk".*;
+use "../../src/driver/png_driver.npk".{Image, decode};
+use "../../src/inflate/png_inflate.npk".{inflate_bytes};
+
+error:HarnessIo;
+
+func:refusal_name = string(Error:e) never fails {
+    pick (e) {
+        (BadSignature)    { pass "BadSignature"; },
+        (BadIhdr)         { pass "BadIhdr"; },
+        (OverLimit)       { pass "OverLimit"; },
+        (CrcMismatch)     { pass "CrcMismatch"; },
+        (ChunkTooLarge)   { pass "ChunkTooLarge"; },
+        (ChunkOrder)      { pass "ChunkOrder"; },
+        (DuplicateChunk)  { pass "DuplicateChunk"; },
+        (UnknownCritical) { pass "UnknownCritical"; },
+        (MissingPlte)     { pass "MissingPlte"; },
+        (TruncatedInput)  { pass "TruncatedInput"; },
+        (BadZlibHeader)   { pass "BadZlibHeader"; },
+        (AdlerMismatch)   { pass "AdlerMismatch"; },
+        (BadBlockType)    { pass "BadBlockType"; },
+        (BadStoredLength) { pass "BadStoredLength"; },
+        (TooManyCodes)    { pass "TooManyCodes"; },
+        (BadLengthCode)   { pass "BadLengthCode"; },
+        (RepeatNoPrev)    { pass "RepeatNoPrev"; },
+        (RepeatOverflow)  { pass "RepeatOverflow"; },
+        (BadLitLengths)   { pass "BadLitLengths"; },
+        (BadDistLengths)  { pass "BadDistLengths"; },
+        (MissingEndBlock) { pass "MissingEndBlock"; },
+        (BadCode)         { pass "BadCode"; },
+        (DistanceTooFar)  { pass "DistanceTooFar"; },
+        (BadFilter)       { pass "BadFilter"; },
+        (IdatTooShort)    { pass "IdatTooShort"; },
+        (*)              { pass ""; }
+    }
+};
+
+func:report_refusal = int32(Error:e) {
+    string:name = raw refusal_name(e);
+    if (name.len == 0i64) { pass 3i32; }
+    discard(nio_write_all(raw nio_stderr_fd(), name.ptr =>! wild int8->, name.len) ?! HarnessIo);
+    pass 1i32;
+};
+
+func:emit = NIL(uint8[]:bytes) {
+    if (bytes.len != 0i64) {
+        discard(nio_write_all(raw nio_stdout_fd(), bytes.ptr =>! wild int8->, bytes.len) ?! HarnessIo);
+    }
+    pass NIL;
+};
+
+func:be32 = uint32(uint8[]:data, int64:offset) never fails {
+    uint32:value = 0u32;
+    for (int64:i in offset...(offset + 4i64)) {
+        value = (value << 8u32) | (data[i] => uint32);
+    }
+    pass value;
+};
+
+func:png = int32(uint8[]:data) {
+    Result<Image>:r = decode(data);
+    if (r.is_error) { pass (relay report_refusal(r.err)); }
+    Image:img = move(r.value);
+    if (data.len < 24i64) { pass 4i32; }
+    if ((img.w =>! uint32) != (raw be32(data, 16i64))
+        || (img.h =>! uint32) != (raw be32(data, 20i64))) { pass 4i32; }
+    discard(relay emit(img.pixels[0i64...img.pixels.count]));
+    pass 0i32;
+};
+
+func:inflate = int32(uint8[]:data, int64:size, bool:has_suffix) {
+    buffer:out = buffer_new(size);
+    Result<int64>:r = inflate_bytes(data, out[0i64...size]);
+    if (r.is_error) { pass (relay report_refusal(r.err)); }
+    int64:expected = data.len;
+    if (has_suffix) { expected -= 3i64; }
+    if (r.value != expected) { pass 5i32; }
+    discard(relay emit(out[0i64...size]));
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    // PNG: input. Inflate: stream, size-file, optional argument for a 3-byte suffix.
+    if (argv.len < 2i64 || argv.len > 4i64) { exit 2i32; }
+    string:file = read_file(argv[1i64]) ?! HarnessIo;
+    buffer:input = buffer_new(file.len);
+    for (int64:i in 0i64...file.len) { input[i] = file.ptr[i]; }
+    if (argv.len == 2i64) { exit (png(input[0i64...file.len]) ?! HarnessIo); }
+    string:shape = read_file(argv[2i64]) ?! HarnessIo;
+    exit (inflate(input[0i64...file.len], shape.len, argv.len == 4i64) ?! HarnessIo);
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (HarnessIo) { exit 2i32; },
+        (OutOfBounds, IntOverflow, ShiftRange, DecreasesViolated, Unreachable,
+         HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         DivByZero, DivOverflow, LimitViolated) { exit 3i32; },
+        (BadSignature, BadIhdr, OverLimit, CrcMismatch, ChunkTooLarge,
+         ChunkOrder, DuplicateChunk, UnknownCritical, MissingPlte, TruncatedInput,
+         BadZlibHeader, AdlerMismatch, BadBlockType, BadStoredLength, TooManyCodes,
+         BadLengthCode, RepeatNoPrev, RepeatOverflow, BadLitLengths, BadDistLengths,
+         MissingEndBlock, BadCode, DistanceTooFar, BadFilter, IdatTooShort) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+};
