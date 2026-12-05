@@ -93,6 +93,7 @@ func:failsafe = int32(Error:e) {
         (MachineFault) { exit 101i32; },
         (DivByZero) { exit 102i32; },
         (DivOverflow) { exit 103i32; },
+        (LimitViolated) { exit 105i32; },
         (*) { exit 104i32; }
     }
     exit 104i32;

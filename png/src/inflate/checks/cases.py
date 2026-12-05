@@ -82,7 +82,7 @@ def cases(stream_mode):
     yield "Adler-32", empty[:-1] + b'\xff', b"", 12
     for level in [0, 6]:
         yield "output too small", compressed(data, level), data[:-1], 10
-        yield "output too large", compressed(data, level), data + b'!', 10
+        yield "output too large", compressed(data, level), data + b'!', 24 if stream_mode else 10
 
     yield "reserved block", wrapped(b'\x07', b''), b'', 13
     yield "stored complement", wrapped(b'\x01\x00\x00\xff\xfe', b''), b'', 14

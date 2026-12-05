@@ -259,7 +259,6 @@ func:inflate = int64(IdatSrc->?:idat, uint8[]:data, uint8[]:out) {
             (*) { fail BadBlockType; }
         }
     }
-    if (o.pos != out.len) { fail TruncatedInput; }
     discard(raw align_byte(@s));
     uint32:trailer = 0u32;
     for (int32:i in 0i32...4i32) {
@@ -267,6 +266,10 @@ func:inflate = int64(IdatSrc->?:idat, uint8[]:data, uint8[]:out) {
         trailer = (trailer << 8u32) | (b =>! uint32);
     }
     if (trailer != (((o.b % 65521u32) << 16u32) | (o.a % 65521u32))) { fail AdlerMismatch; }
+    if (o.pos < out.len) {
+        if (idat != NIL) { fail IdatTooShort; }
+        fail TruncatedInput;
+    }
     pass s.base + s.pos;
 };
 
