@@ -38,7 +38,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 4 — filter (PNG team)
 
-- `ready` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6, from libspng's generic defilter path and unpack_scanline. The part's own harness builds and runs at -O0 and -O2.
+- `claimed: sonnet 2026-12-04 22:13` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6, from libspng's generic defilter path and unpack_scanline. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **seam tests: filter** — class: writer · not: <the filter author> · writes: png/tests/seams/filter/ — Seam tests from INTERFACES.md §6 alone: all five filter types against hand-computed rows at several bytes-per-pixel, filter byte 5 refused, sub-8-bit unpacking.
 - `planned` — **review: filter** — class: reviewer · not: <the filter author> · not family: <the filter author's family> · writes: png/reviews/filter.md — Review against §6 and the generic defilter source; re-run harness and seam tests at both levels.
 
