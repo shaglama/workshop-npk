@@ -38,9 +38,9 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 4 — filter (PNG team)
 
-- `claimed: sonnet 2026-12-04 22:13` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6, from libspng's generic defilter path and unpack_scanline. The part's own harness builds and runs at -O0 and -O2.
-- `planned` — **seam tests: filter** — class: writer · not: <the filter author> · writes: png/tests/seams/filter/ — Seam tests from INTERFACES.md §6 alone: all five filter types against hand-computed rows at several bytes-per-pixel, filter byte 5 refused, sub-8-bit unpacking.
-- `planned` — **review: filter** — class: reviewer · not: <the filter author> · not family: <the filter author's family> · writes: png/reviews/filter.md — Review against §6 and the generic defilter source; re-run harness and seam tests at both levels.
+- `done` — **filter part** — class: writer · writes: png/src/filter/ — png_filter to INTERFACES.md §6. Delivered by Sonnet 5.5 (Anthropic), 2026-12-04; manager review SOUND: read against §6 and libspng's defilter (filter byte checked before any byte is touched; Sub reads the reconstructed byte; Average floors; Paeth tie order a, b, c; unpack MSB-first with the count clamped to both buffers). The contract-silent edges (short prev reads as zeros, bpp below 1 treated as 1) are documented in the part NOTES and cannot arise from the driver. Cloud3 re-run at 369603c4: filter_check exit 0 at -O0 and -O2 (720 modelled rows, unpack bit-by-bit, filter bytes 5-255 refused, Paeth tie-break mutant caught). Compiler note in her NOTES for the compiler team: llc -O0 takes over 100 s on a function holding a ~80 KB array literal at this pin (not minimised; worked around by generating test data).
+- `ready` — **seam tests: filter** — class: writer · not: <the filter author> · writes: png/tests/seams/filter/ — Seam tests from INTERFACES.md §6 alone: all five filter types against hand-computed rows at several bytes-per-pixel, filter byte 5 refused, sub-8-bit unpacking.
+- `planned` — **review: filter** — class: reviewer · not: <the filter author> · not family: Anthropic · writes: png/reviews/filter.md — Review against §6 and the generic defilter source; re-run harness and seam tests at both levels.
 
 ## Part 5 — rows (PNG team)
 
