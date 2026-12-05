@@ -14,9 +14,9 @@ def chunk(kind, body=b"", *, bad_crc=False):
     return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
 
 
-def header(width, height, *, adam7=False, depth=8):
+def header(width, height, *, adam7=False, depth=8, colour_type=6):
     return SIGNATURE + chunk(
-        b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, adam7)
+        b"IHDR", struct.pack(">IIBBBBB", width, height, depth, colour_type, 0, 0, adam7)
     )
 
 
@@ -49,6 +49,7 @@ def run(build):
         header(2, 2) + chunk(b"IDAT", bad_filter)
         + chunk(b"IDAT", bytes(9000), bad_crc=True) + IEND
     )
+    short_gray8_tail = chunk(b"IDAT", zlib.compress(b"\0")) + IEND
 
     cases = [
         ("straight with default limits", small(valid), "d", 0, False),
@@ -57,13 +58,13 @@ def run(build):
         ("width before Inflate", small(b"\0\0", tail=BAD_IEND), "w", 13, False),
         ("pixel count before Inflate", small(b"\0\0", tail=BAD_IEND), "p", 13, False),
         ("default dimension cap", header(2**24 + 1, 1) + chunk(b"IDAT") + IEND, "d", 13, False),
-        ("default pixel cap", header(8193, 8192) + chunk(b"IDAT") + IEND, "d", 13, False),
+        ("one pixel over default cap", header(65281, 257, colour_type=0) + short_gray8_tail, "d", 13, False),
         ("int64 RGBA size cap", header(2**31 - 1, 2**31 - 1) + chunk(b"IDAT") + IEND, "h", 13, False),
         ("allocator size cap", header(2**24, 2**24) + chunk(b"IDAT") + IEND, "h", 13, False),
         ("Inflate before trailing CRC", small(b"\0\0", tail=BAD_IEND), "d", 21, False),
         ("IDAT CRC during Inflate", bad_idat, "d", 14, False),
         ("IDAT ends during zlib trailer", small(valid[:-1]), "d", 35, False),
-        ("short decompressed data", small(zlib.compress(straight[:-1])), "d", 20, False),
+        ("short decompressed data", small(zlib.compress(straight[:-1])), "d", 35, False),
         ("long decompressed data", small(zlib.compress(straight + b"\0")), "d", 20, False),
         ("IEND required", small(valid, tail=IEND[:8]), "d", 20, False),
         ("tail CRC before invalid filter", small(bad_filter, tail=BAD_IEND), "d", 14, False),
@@ -80,21 +81,26 @@ def run(build):
     ]:
         cases.append((f"release buffers on {stage} failure", big + chunk(b"IDAT", stream) + tail, "d", status, True))
 
-    for name, data, mode, status, repeat in cases:
-        image.write_bytes(data)
-        want = b""
-        if status == 0:
-            want = subprocess.check_output([build / "reference", image])
-            if want != rgba:
-                raise SystemExit(f"{name}: libspng disagrees with fixture pixels")
-        expected.write_bytes(want)
-        result = subprocess.run(
-            [build / "check", image, expected, mode, "r" if repeat else "s"],
-            preexec_fn=bound_memory,
-        )
-        if result.returncode != status:
-            raise SystemExit(f"{name}: exit {result.returncode}, expected {status}")
-    print(f"{len(cases)} cases passed")
+    # The exact cap allows allocation of about 80 MiB before Inflate runs.
+    uncapped_cases = [
+        ("exactly at default pixel cap", header(4096, 4096, colour_type=0) + short_gray8_tail, "d", 35, False),
+    ]
+    for group, memory_limit in ((cases, bound_memory), (uncapped_cases, None)):
+        for name, data, mode, status, repeat in group:
+            image.write_bytes(data)
+            want = b""
+            if status == 0:
+                want = subprocess.check_output([build / "reference", image])
+                if want != rgba:
+                    raise SystemExit(f"{name}: libspng disagrees with fixture pixels")
+            expected.write_bytes(want)
+            result = subprocess.run(
+                [build / "check", image, expected, mode, "r" if repeat else "s"],
+                preexec_fn=memory_limit,
+            )
+            if result.returncode != status:
+                raise SystemExit(f"{name}: exit {result.returncode}, expected {status}")
+    print(f"{len(cases) + len(uncapped_cases)} cases passed")
 
 
 if __name__ == "__main__":

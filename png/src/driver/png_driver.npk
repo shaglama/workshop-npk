@@ -45,6 +45,6 @@ pub func:decode_with = Image(uint8[]:data, Limits:lim) {
 };
 
 pub func:decode = Image(uint8[]:data) {
-    Limits:lim = Limits{ max_dim: 16777216i32, max_pixels: 67108864i64 };
+    Limits:lim = Limits{ max_dim: 16777216i32, max_pixels: 16777216i64 };
     pass (relay decode_with(data, lim));
 };
