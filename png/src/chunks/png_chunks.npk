@@ -1,10 +1,11 @@
+// Altered Nitpick port of libspng v0.7.4, copyright (c) 2018-2023 Randy.
+// See png/LICENSES/libspng.LICENSE. The table-driven CRC is new.
 mod:png_chunks;
 
 use "../common/png_common.npk".*;
 
 // png_chunks — chunk reader, CRC-32, header parse, and the
 // IDAT byte source (the seam). Contract: INTERFACES.md §§3, 5.
-// STUB: signatures only.
 
 pub struct:Ihdr = {
     int32:width;
@@ -46,34 +47,515 @@ pub struct:PngHead = {
     int64:after_idat;
 };
 
-pub func:idat_next = int32(IdatSrc->:s, uint8[]:dst) {
-    fail TruncatedInput;
+// Four-byte types in network byte order.
+fixed uint32:IHDR = 49484452hexu32;
+fixed uint32:PLTE = 504C5445hexu32;
+fixed uint32:IDAT = 49444154hexu32;
+fixed uint32:IEND = 49454E44hexu32;
+fixed uint32:tRNS = 74524E53hexu32;
+fixed uint32:cHRM = 6348524Dhexu32;
+fixed uint32:gAMA = 67414D41hexu32;
+fixed uint32:iCCP = 69434350hexu32;
+fixed uint32:sBIT = 73424954hexu32;
+fixed uint32:sRGB = 73524742hexu32;
+fixed uint32:cICP = 63494350hexu32;
+fixed uint32:mDCV = 6D444356hexu32;
+fixed uint32:cLLI = 634C4C49hexu32;
+fixed uint32:bKGD = 624B4744hexu32;
+fixed uint32:hIST = 68495354hexu32;
+fixed uint32:pHYs = 70485973hexu32;
+fixed uint32:sPLT = 73504C54hexu32;
+fixed uint32:eXIf = 65584966hexu32;
+fixed uint32:tIME = 74494D45hexu32;
+fixed uint32:oFFs = 6F464673hexu32;
+fixed uint32:tEXt = 74455874hexu32;
+fixed uint32:zTXt = 7A545874hexu32;
+fixed uint32:iTXt = 69545874hexu32;
+
+// Each entry is its index advanced by eight reflected polynomial steps.
+fixed uint32[256]:crc_table = [
+    00000000hexu32, 77073096hexu32, 0EE0E612Chexu32, 990951BAhexu32, 076DC419hexu32, 706AF48Fhexu32,
+    0E963A535hexu32, 9E6495A3hexu32, 0EDB8832hexu32, 79DCB8A4hexu32, 0E0D5E91Ehexu32, 97D2D988hexu32,
+    09B64C2Bhexu32, 7EB17CBDhexu32, 0E7B82D07hexu32, 90BF1D91hexu32, 1DB71064hexu32, 6AB020F2hexu32,
+    0F3B97148hexu32, 84BE41DEhexu32, 1ADAD47Dhexu32, 6DDDE4EBhexu32, 0F4D4B551hexu32, 83D385C7hexu32,
+    136C9856hexu32, 646BA8C0hexu32, 0FD62F97Ahexu32, 8A65C9EChexu32, 14015C4Fhexu32, 63066CD9hexu32,
+    0FA0F3D63hexu32, 8D080DF5hexu32, 3B6E20C8hexu32, 4C69105Ehexu32, 0D56041E4hexu32, 0A2677172hexu32,
+    3C03E4D1hexu32, 4B04D447hexu32, 0D20D85FDhexu32, 0A50AB56Bhexu32, 35B5A8FAhexu32, 42B2986Chexu32,
+    0DBBBC9D6hexu32, 0ACBCF940hexu32, 32D86CE3hexu32, 45DF5C75hexu32, 0DCD60DCFhexu32, 0ABD13D59hexu32,
+    26D930AChexu32, 51DE003Ahexu32, 0C8D75180hexu32, 0BFD06116hexu32, 21B4F4B5hexu32, 56B3C423hexu32,
+    0CFBA9599hexu32, 0B8BDA50Fhexu32, 2802B89Ehexu32, 5F058808hexu32, 0C60CD9B2hexu32, 0B10BE924hexu32,
+    2F6F7C87hexu32, 58684C11hexu32, 0C1611DABhexu32, 0B6662D3Dhexu32, 76DC4190hexu32, 01DB7106hexu32,
+    98D220BChexu32, 0EFD5102Ahexu32, 71B18589hexu32, 06B6B51Fhexu32, 9FBFE4A5hexu32, 0E8B8D433hexu32,
+    7807C9A2hexu32, 0F00F934hexu32, 9609A88Ehexu32, 0E10E9818hexu32, 7F6A0DBBhexu32, 086D3D2Dhexu32,
+    91646C97hexu32, 0E6635C01hexu32, 6B6B51F4hexu32, 1C6C6162hexu32, 856530D8hexu32, 0F262004Ehexu32,
+    6C0695EDhexu32, 1B01A57Bhexu32, 8208F4C1hexu32, 0F50FC457hexu32, 65B0D9C6hexu32, 12B7E950hexu32,
+    8BBEB8EAhexu32, 0FCB9887Chexu32, 62DD1DDFhexu32, 15DA2D49hexu32, 8CD37CF3hexu32, 0FBD44C65hexu32,
+    4DB26158hexu32, 3AB551CEhexu32, 0A3BC0074hexu32, 0D4BB30E2hexu32, 4ADFA541hexu32, 3DD895D7hexu32,
+    0A4D1C46Dhexu32, 0D3D6F4FBhexu32, 4369E96Ahexu32, 346ED9FChexu32, 0AD678846hexu32, 0DA60B8D0hexu32,
+    44042D73hexu32, 33031DE5hexu32, 0AA0A4C5Fhexu32, 0DD0D7CC9hexu32, 5005713Chexu32, 270241AAhexu32,
+    0BE0B1010hexu32, 0C90C2086hexu32, 5768B525hexu32, 206F85B3hexu32, 0B966D409hexu32, 0CE61E49Fhexu32,
+    5EDEF90Ehexu32, 29D9C998hexu32, 0B0D09822hexu32, 0C7D7A8B4hexu32, 59B33D17hexu32, 2EB40D81hexu32,
+    0B7BD5C3Bhexu32, 0C0BA6CADhexu32, 0EDB88320hexu32, 9ABFB3B6hexu32, 03B6E20Chexu32, 74B1D29Ahexu32,
+    0EAD54739hexu32, 9DD277AFhexu32, 04DB2615hexu32, 73DC1683hexu32, 0E3630B12hexu32, 94643B84hexu32,
+    0D6D6A3Ehexu32, 7A6A5AA8hexu32, 0E40ECF0Bhexu32, 9309FF9Dhexu32, 0A00AE27hexu32, 7D079EB1hexu32,
+    0F00F9344hexu32, 8708A3D2hexu32, 1E01F268hexu32, 6906C2FEhexu32, 0F762575Dhexu32, 806567CBhexu32,
+    196C3671hexu32, 6E6B06E7hexu32, 0FED41B76hexu32, 89D32BE0hexu32, 10DA7A5Ahexu32, 67DD4ACChexu32,
+    0F9B9DF6Fhexu32, 8EBEEFF9hexu32, 17B7BE43hexu32, 60B08ED5hexu32, 0D6D6A3E8hexu32, 0A1D1937Ehexu32,
+    38D8C2C4hexu32, 4FDFF252hexu32, 0D1BB67F1hexu32, 0A6BC5767hexu32, 3FB506DDhexu32, 48B2364Bhexu32,
+    0D80D2BDAhexu32, 0AF0A1B4Chexu32, 36034AF6hexu32, 41047A60hexu32, 0DF60EFC3hexu32, 0A867DF55hexu32,
+    316E8EEFhexu32, 4669BE79hexu32, 0CB61B38Chexu32, 0BC66831Ahexu32, 256FD2A0hexu32, 5268E236hexu32,
+    0CC0C7795hexu32, 0BB0B4703hexu32, 220216B9hexu32, 5505262Fhexu32, 0C5BA3BBEhexu32, 0B2BD0B28hexu32,
+    2BB45A92hexu32, 5CB36A04hexu32, 0C2D7FFA7hexu32, 0B5D0CF31hexu32, 2CD99E8Bhexu32, 5BDEAE1Dhexu32,
+    9B64C2B0hexu32, 0EC63F226hexu32, 756AA39Chexu32, 026D930Ahexu32, 9C0906A9hexu32, 0EB0E363Fhexu32,
+    72076785hexu32, 05005713hexu32, 95BF4A82hexu32, 0E2B87A14hexu32, 7BB12BAEhexu32, 0CB61B38hexu32,
+    92D28E9Bhexu32, 0E5D5BE0Dhexu32, 7CDCEFB7hexu32, 0BDBDF21hexu32, 86D3D2D4hexu32, 0F1D4E242hexu32,
+    68DDB3F8hexu32, 1FDA836Ehexu32, 81BE16CDhexu32, 0F6B9265Bhexu32, 6FB077E1hexu32, 18B74777hexu32,
+    88085AE6hexu32, 0FF0F6A70hexu32, 66063BCAhexu32, 11010B5Chexu32, 8F659EFFhexu32, 0F862AE69hexu32,
+    616BFFD3hexu32, 166CCF45hexu32, 0A00AE278hexu32, 0D70DD2EEhexu32, 4E048354hexu32, 3903B3C2hexu32,
+    0A7672661hexu32, 0D06016F7hexu32, 4969474Dhexu32, 3E6E77DBhexu32, 0AED16A4Ahexu32, 0D9D65ADChexu32,
+    40DF0B66hexu32, 37D83BF0hexu32, 0A9BCAE53hexu32, 0DEBB9EC5hexu32, 47B2CF7Fhexu32, 30B5FFE9hexu32,
+    0BDBDF21Chexu32, 0CABAC28Ahexu32, 53B39330hexu32, 24B4A3A6hexu32, 0BAD03605hexu32, 0CDD70693hexu32,
+    54DE5729hexu32, 23D967BFhexu32, 0B3667A2Ehexu32, 0C4614AB8hexu32, 5D681B02hexu32, 2A6F2B94hexu32,
+    0B40BBE37hexu32, 0C30C8EA1hexu32, 5A05DF1Bhexu32, 2D02EF8Dhexu32
+];
+
+pub func:crc32 = uint32(uint32:crc, uint8[]:bytes) never fails {
+    uint32:v = crc;
+    for (uint8:b in bytes) {
+        v = crc_table[(v ^ (b => uint32)) & 255u32] ^ (v >> 8u32);
+    }
+    pass v;
+};
+
+func:be32 = uint32(uint8[]:data, int64:p) never fails {
+    pass (((data[p] => uint32) << 24u32) | ((data[p + 1i64] => uint32) << 16u32)
+        | ((data[p + 2i64] => uint32) << 8u32) | (data[p + 3i64] => uint32));
+};
+
+struct:Chunk = { uint32:kind; int64:start; int64:size; };
+
+func:header = Chunk(uint8[]:data, int64:p) {
+    if (data.len - p < 8i64) { fail TruncatedInput; }
+    uint32:size = raw be32(data, p);
+    if (size > 7FFFFFFFhexu32) { fail ChunkTooLarge; }
+    pass Chunk{ kind: raw be32(data, p + 4i64), start: p + 8i64, size: size => int64 };
+};
+
+func:check_crc = NIL(uint8[]:data, int64:p, uint32:crc) {
+    if (data.len - p < 4i64) { fail TruncatedInput; }
+    if ((raw be32(data, p)) != (crc ^ 0FFFFFFFFhexu32)) { fail CrcMismatch; }
+    pass NIL;
+};
+
+func:checked_end = int64(uint8[]:data, Chunk:c) {
+    if (c.size > data.len - c.start) { fail TruncatedInput; }
+    int64:stop = c.start + c.size;
+    uint32:crc = raw crc32(0FFFFFFFFhexu32, data[c.start - 4i64...stop]);
+    discard(relay check_crc(data, stop, crc));
+    pass stop + 4i64;
+};
+
+fixed uint8[8]:signature = [137,80,78,71,13,10,26,10];
+
+func:parse_ihdr = Ihdr(uint8[]:data, Chunk:c, Limits:lim) {
+    if (c.kind != IHDR) { fail ChunkOrder; }
+    if (c.size != 13i64) { fail BadIhdr; }
+    discard(relay checked_end(data, c));
+    int64:p = c.start;
+    uint32:w = raw be32(data, p);
+    uint32:h = raw be32(data, p + 4i64);
+    if (w == 0u32 || h == 0u32 || w > 7FFFFFFFhexu32 || h > 7FFFFFFFhexu32) { fail BadIhdr; }
+    int32:depth = data[p + 8i64] => int32;
+    int32:colour = data[p + 9i64] => int32;
+    if (depth != 1i32 && depth != 2i32 && depth != 4i32 && depth != 8i32 && depth != 16i32) { fail BadIhdr; }
+    if (colour == 3i32) {
+        if (depth == 16i32) { fail BadIhdr; }
+    } else if (colour != 0i32) {
+        if (colour != 2i32 && colour != 4i32 && colour != 6i32) { fail BadIhdr; }
+        if (depth < 8i32) { fail BadIhdr; }
+    }
+    if (data[p + 10i64] != 0u8 || data[p + 11i64] != 0u8 || data[p + 12i64] > 1u8) { fail BadIhdr; }
+    int64:pixels = (w => int64) * (h => int64);
+    if ((w => int64) > (lim.max_dim => int64) || (h => int64) > (lim.max_dim => int64)
+        || pixels > lim.max_pixels) { fail OverLimit; }
+    pass Ihdr{ width: w =>! int32, height: h =>! int32, bit_depth: depth, colour_type: colour,
+               interlace: data[p + 12i64] => int32 };
+};
+
+func:channels = int32(int32:colour) never fails {
+    pick (colour) {
+        (2i32) { pass 3i32; },
+        (4i32) { pass 2i32; },
+        (6i32) { pass 4i32; },
+        (*) { pass 1i32; }
+    }
+};
+
+// First entry is the single noninterlaced pass, followed by Adam7 in stream order.
+fixed int32[8]:x0 = [0,0,4,0,2,0,1,0];
+fixed int32[8]:y0 = [0,0,0,4,0,2,0,1];
+fixed int32[8]:dx = [1,8,8,4,4,2,2,1];
+fixed int32[8]:dy = [1,8,8,8,4,4,2,2];
+
+// Return -1 if custom limits admit an image too large for an int64 size.
+func:measure = int64(Ihdr:ih) never fails {
+    int64:bpp = (raw channels(ih.colour_type) * ih.bit_depth) => int64;
+    int32:first = 0i32;
+    int32:last = 1i32;
+    if (ih.interlace == 1i32) { first = 1i32; last = 8i32; }
+    int64:total = 0i64;
+    for (int32:i in first...last) {
+        if (ih.width > x0[i] && ih.height > y0[i]) {
+            int64:w = ((ih.width - x0[i] - 1i32) / dx[i] + 1i32) => int64;
+            int64:h = ((ih.height - y0[i] - 1i32) / dy[i] + 1i32) => int64;
+            int64:stride = 1i64 + (w * bpp + 7i64) / 8i64;
+            if (h > (9223372036854775807i64 - total) / stride) { pass -1i64; }
+            total += stride * h;
+        }
+    }
+    pass total;
+};
+
+pub func:filtered_size = int64(Ihdr:ih) never fails { pass (raw measure(ih)); };
+
+pub func:head_ihdr = Ihdr(PngHead->:h) never fails { pass h.ihdr; };
+pub func:head_plte = Plte(PngHead->:h) never fails { pass h.plte; };
+pub func:head_trns = Trns(PngHead->:h) never fails { pass h.trns; };
+
+func:parse_plte = NIL(PngHead->:h, Chunk:c) {
+    if (h.ihdr.colour_type == 0i32 || h.ihdr.colour_type == 4i32) { fail ChunkOrder; }
+    if (c.size == 0i64 || c.size > 768i64 || c.size % 3i64 != 0i64) { fail ChunkOrder; }
+    int32:n = (c.size / 3i64) =>! int32;
+    if (h.ihdr.colour_type == 3i32 && n > (1i32 << h.ihdr.bit_depth)) { fail ChunkOrder; }
+    h.plte.n = n;
+    for (int64:i in 0i64...c.size) { h.plte.rgb[i] = h.data[c.start + i]; }
+    pass NIL;
+};
+
+func:sample = uint16(uint8[]:data, int64:p, int32:depth) never fails {
+    int32:v = ((data[p] => int32) << 8i32) | (data[p + 1i64] => int32);
+    pass ((v & ((1i32 << depth) - 1i32)) =>! uint16);
+};
+
+func:parse_trns = NIL(PngHead->:h, Chunk:c) {
+    int32:depth = h.ihdr.bit_depth;
+    pick (h.ihdr.colour_type) {
+        (0i32) {
+            if (c.size != 2i64) { fail ChunkOrder; }
+            h.trns.gray = raw sample(h.data, c.start, depth);
+        },
+        (2i32) {
+            if (c.size != 6i64) { fail ChunkOrder; }
+            h.trns.red = raw sample(h.data, c.start, depth);
+            h.trns.green = raw sample(h.data, c.start + 2i64, depth);
+            h.trns.blue = raw sample(h.data, c.start + 4i64, depth);
+        },
+        (3i32) {
+            if (h.plte.n == 0i32 || c.size > (h.plte.n => int64) || c.size == 0i64) { fail ChunkOrder; }
+            h.trns.n_alpha = c.size =>! int32;
+            for (int64:i in 0i64...c.size) { h.trns.alpha[i] = h.data[c.start + i]; }
+        },
+        (*) { fail ChunkOrder; }
+    }
+    h.trns.present = true;
+    pass NIL;
+};
+
+// The rules table is ordered by placement. The first eight kinds precede
+// even an optional PLTE. tIME is the only singleton allowed on either side of IDAT.
+fixed uint32[16]:singletons = [cHRM,gAMA,iCCP,sBIT,sRGB,cICP,mDCV,cLLI,
+                               PLTE,tRNS,bKGD,hIST,pHYs,eXIf,oFFs,tIME];
+func:slot = int32(uint32:kind) never fails {
+    for (int32:i in 0i32...16i32) {
+        if (singletons[i] == kind) { pass i; }
+    }
+    pass -1i32;
+};
+
+func:nul_at = int64(uint8[]:body, int64:start) {
+    for (int64:i in start...body.len) {
+        if (body[i] == 0u8) { pass i; }
+    }
+    fail ChunkOrder;
+};
+
+// Inspect only the fields needed to establish the skipped chunk's structure.
+func:keyword_end = int64(uint8[]:body) {
+    int64:n = body.len;
+    if (n > 80i64) { n = 80i64; }
+    int64:i = relay nul_at(body[0i64...n], 0i64);
+    if (i == 0i64) { fail ChunkOrder; }
+    pass i;
+};
+
+func:variable_shape = NIL(uint32:kind, uint8[]:body) {
+    int64:k = relay keyword_end(body);
+    int64:rest = body.len - k - 1i64;
+    if (kind == sPLT) {
+        if (rest <= 1i64) { fail ChunkOrder; }
+        int64:stride = 6i64;
+        uint8:depth = body[k + 1i64];
+        if (depth == 16u8) { stride = 10i64; } else if (depth != 8u8) { fail ChunkOrder; }
+        if ((rest - 1i64) % stride != 0i64) { fail ChunkOrder; }
+    } else if (kind == iTXt) {
+        if (rest < 4i64) { fail ChunkOrder; }
+        int64:lang = relay nul_at(body, k + 3i64);
+        int64:translated = relay nul_at(body, lang + 1i64);
+        if (body[k + 1i64] == 1u8 && translated == body.len - 1i64) { fail ChunkOrder; }
+    } else if (kind != tEXt && rest < 2i64) { fail ChunkOrder; }
+    pass NIL;
+};
+
+func:skipped_shape = NIL(PngHead->:h, Chunk:c) {
+    int32:colour = h.ihdr.colour_type;
+    int64:size = pick (c.kind) {
+        (cHRM) { give 32i64; }, (gAMA) { give 4i64; }, (sRGB) { give 1i64; },
+        (cICP) { give 4i64; }, (mDCV) { give 24i64; }, (cLLI) { give 8i64; },
+        (pHYs) { give 9i64; }, (oFFs) { give 9i64; }, (tIME) { give 7i64; },
+        (sBIT) {
+            if (colour == 3i32) { give 3i64; }
+            give ((raw channels(colour)) => int64);
+        },
+        (bKGD) {
+            if (colour == 3i32) {
+                if (h.plte.n == 0i32) { fail ChunkOrder; }
+                give 1i64;
+            }
+            if (colour == 0i32 || colour == 4i32) { give 2i64; }
+            give 6i64;
+        },
+        (hIST) {
+            if (h.plte.n == 0i32) { fail ChunkOrder; }
+            give (h.plte.n => int64) * 2i64;
+        },
+        (*) { give -1i64; }
+    };
+    if (size >= 0i64 && size != c.size) { fail ChunkOrder; }
+    if (c.kind == bKGD && colour == 3i32 && (h.data[c.start] => int32) >= h.plte.n) { fail ChunkOrder; }
+    if (c.kind == eXIf && c.size < 4i64) { fail ChunkOrder; }
+    if (c.kind == sPLT || c.kind == iCCP || c.kind == tEXt || c.kind == zTXt || c.kind == iTXt) {
+        discard(relay variable_shape(c.kind, h.data[c.start...c.start + c.size]));
+    }
+    pass NIL;
+};
+
+// A compact binary trie of sPLT names. Leaves borrow input offsets (bitwise
+// complemented); each internal node names the first differing bit in a pair.
+// At most 80 bytes distinguish any two NUL-terminated names.
+struct:Fork = { int64:bit; int64[2]:child; };
+func:name_bit = int32(uint8[]:name, int64:bit) never fails {
+    int64:i = bit / 8i64;
+    if (i >= name.len) { pass 0i32; }
+    pass (((name[i] => int32) >> (7i32 - ((bit % 8i64) =>! int32))) & 1i32);
+};
+
+func:add_name = NIL(List<Fork>->:nodes, int64->:root, uint8[]:data, Chunk:c) {
+    int64:stop = relay keyword_end(data[c.start...c.start + c.size]);
+    uint8[]:name = data[c.start...c.start + stop];
+    int64:leaf = <-root;
+    if (leaf == -1i64) { <-root = ~c.start; pass NIL; }
+    int64:remaining = 640i64;
+    while (leaf >= 0i64) decreases remaining {
+        Fork:f = (<-nodes)[leaf];
+        leaf = f.child[raw name_bit(name, f.bit)];
+        remaining = 639i64 - f.bit;
+    }
+    int64:other = ~leaf;
+    int64:k = 0i64;
+    while (k <= stop && data[other + k] == data[c.start + k]) decreases stop + 1i64 - k {
+        if (k == stop) { fail DuplicateChunk; }
+        k += 1i64;
+    }
+    uint8:diff = data[other + k] ^ data[c.start + k];
+    int64:bit = k * 8i64;
+    while ((diff & 128u8) == 0u8) decreases 8i64 - bit % 8i64 {
+        diff = diff << 1u8;
+        bit += 1i64;
+    }
+    int64:node = <-root;
+    int64:parent = -1i64;
+    int32:side = 0i32;
+    remaining = 640i64;
+    while (node >= 0i64) decreases remaining {
+        Fork:f = (<-nodes)[node];
+        if (f.bit >= bit) { break; }
+        parent = node;
+        side = raw name_bit(name, f.bit);
+        node = f.child[side];
+        remaining = 639i64 - f.bit;
+    }
+    Fork:fork = Fork{ bit: bit, child: [node,node] };
+    fork.child[raw name_bit(name, bit)] = ~c.start;
+    int64:index = nodes.count;
+    drop list_push(nodes, fork);
+    if (parent < 0i64) { <-root = index; } else { (<-nodes)[parent].child[side] = index; }
+    pass NIL;
+};
+
+func:check_kind = NIL(uint8[]:data, Chunk:c) {
+    for (int64:i in c.start - 4i64...c.start) {
+        uint8:b = data[i] & 223u8;
+        if (b < 65u8 || b > 90u8) { fail ChunkOrder; }
+    }
+    if ((c.kind & 2000hexu32) != 0u32) { fail ChunkOrder; }
+    if ((c.kind & 20000000hexu32) == 0u32 && c.kind != PLTE) { fail UnknownCritical; }
+    pass NIL;
 };
 
 pub func:chunks_open = PngHead(uint8[]:data, Limits:lim) {
-    fail BadSignature;
-};
-
-pub func:head_ihdr = Ihdr(PngHead->:h) never fails {
-    pass h.ihdr;
-};
-
-pub func:head_plte = Plte(PngHead->:h) never fails {
-    pass h.plte;
-};
-
-pub func:head_trns = Trns(PngHead->:h) never fails {
-    pass h.trns;
-};
-
-pub func:filtered_size = int64(Ihdr:ih) never fails {
-    pass 0i64;
-};
-
-pub func:chunks_finish = NIL(PngHead->:h) {
+    if (data.len < 8i64) { fail BadSignature; }
+    for (int64:i in 0i64...8i64) {
+        if (data[i] != signature[i]) { fail BadSignature; }
+    }
+    Chunk:first = relay header(data, 8i64);
+    Ihdr:ih = relay parse_ihdr(data, first, lim);
+    if ((ih.width => int64) * (ih.height => int64) > 9223372036854775807i64 / 4i64
+        || (raw measure(ih)) < 0i64) { fail OverLimit; }
+    PngHead:h = PngHead{ ihdr: ih, plte: Plte{ n: 0i32, rgb: [] },
+        trns: Trns{ present: false, gray: 0u16, red: 0u16, green: 0u16, blue: 0u16, n_alpha: 0i32, alpha: [] },
+        idat: IdatSrc{ data: data, pos: 0i64, chunk_left: 0i64, crc: 0u32, done: false },
+        data: data, after_idat: 0i64 };
+    bool[16]:seen = [];
+    int64:root = -1i64;
+    List<Fork>:names = raw list_init::<Fork>(0i64);
+    int64:p = 33i64;
+    while (p < data.len) decreases data.len - p {
+        Chunk:c = relay header(data, p);
+        if (c.kind == IDAT) {
+            if (ih.colour_type == 3i32 && h.plte.n == 0i32) { fail MissingPlte; }
+            if (seen[raw slot(mDCV)] && !seen[raw slot(cICP)]) { fail ChunkOrder; }
+            h.idat.pos = c.start;
+            h.idat.chunk_left = c.size;
+            h.idat.crc = raw crc32(0FFFFFFFFhexu32, data[p + 4i64...c.start]);
+            h.after_idat = c.start;
+            pass h;
+        }
+        if (c.kind == IHDR) { fail DuplicateChunk; }
+        if (c.kind == IEND) { fail ChunkOrder; }
+        discard(relay check_kind(data, c));
+        int32:i = raw slot(c.kind);
+        if (i >= 0i32) {
+            if (seen[i]) { fail DuplicateChunk; }
+            seen[i] = true;
+            if (i < 8i32 && h.plte.n != 0i32) { fail ChunkOrder; }
+        }
+        p = relay checked_end(data, c);
+        if (c.kind == PLTE) {
+            if (h.trns.present || seen[raw slot(bKGD)]) { fail ChunkOrder; }
+            discard(relay parse_plte(@h, c));
+        } else if (c.kind == tRNS) {
+            discard(relay parse_trns(@h, c));
+        } else {
+            discard(relay skipped_shape(@h, c));
+            if (c.kind == sPLT) { discard(relay add_name(@names, @root, data, c)); }
+        }
+    }
     fail TruncatedInput;
 };
 
-pub func:crc32 = uint32(uint32:crc, uint8[]:bytes) never fails {
-    pass crc;
+// A pull must distinguish EOF from an IDAT resumed after ancillary chunks.
+// Look ahead by header lengths only. Finish owns tail validation. If we find
+// a resumed IDAT, check the intervening CRCs before reporting the order error.
+func:check_gap = NIL(uint8[]:data, int64:first, Chunk:c) {
+    int64:p = first;
+    Chunk:next = c;
+    while (next.kind != IEND) decreases data.len - p {
+        if (next.kind == IDAT) {
+            int64:q = first;
+            while (q < p) decreases p - q {
+                Chunk:gap = relay header(data, q);
+                q = relay checked_end(data, gap);
+            }
+            fail ChunkOrder;
+        }
+        if (data.len - next.start < next.size + 4i64) { fail TruncatedInput; }
+        p = next.start + next.size + 4i64;
+        next = relay header(data, p);
+    }
+    pass NIL;
+};
+
+// Complete this IDAT, then peek at the next header. A non-IDAT header is
+// left unread at s.pos for chunks_finish to apply the tail ordering rules.
+func:end_idat = NIL(IdatSrc->:s, bool:pulling) {
+    discard(relay check_crc(s.data, s.pos, s.crc));
+    int64:p = s.pos + 4i64;
+    Chunk:c = relay header(s.data, p);
+    if (c.kind != IDAT) {
+        if (pulling) { discard(relay check_gap(s.data, p, c)); }
+        s.pos = p;
+        s.done = true;
+    } else {
+        s.pos = c.start;
+        s.chunk_left = c.size;
+        s.crc = raw crc32(0FFFFFFFFhexu32, s.data[p + 4i64...c.start]);
+    }
+    pass NIL;
+};
+
+pub func:idat_next = int32(IdatSrc->:s, uint8[]:dst) {
+    while (!s.done) decreases s.data.len - s.pos {
+        if (s.chunk_left != 0i64) {
+            if (dst.len == 0i64) { fail TruncatedInput; }
+            int64:n = s.chunk_left;
+            if (n > dst.len) { n = dst.len; }
+            if (n > s.data.len - s.pos) { fail TruncatedInput; }
+            for (int64:i in 0i64...n) { dst[i] = s.data[s.pos + i]; }
+            s.crc = raw crc32(s.crc, dst[0i64...n]);
+            s.pos += n;
+            s.chunk_left -= n;
+            if (s.chunk_left == 0i64) { discard(relay end_idat(s, true)); }
+            pass (n =>! int32);
+        }
+        discard(relay end_idat(s, true));
+    }
+    pass 0i32;
+};
+
+// Only a tail tIME needs information from before IDAT. Revisit checked
+// headers once in that case. No payload or CRC has to be read again.
+func:early_time = bool(PngHead->:h) never fails {
+    int64:p = 33i64;
+    int64:stop = h.after_idat - 8i64;
+    while (p < stop) decreases stop - p {
+        if ((raw be32(h.data, p + 4i64)) == tIME) { pass true; }
+        p += 12i64 + ((raw be32(h.data, p)) => int64);
+    }
+    pass false;
+};
+
+pub func:chunks_finish = NIL(PngHead->:h) {
+    while (!h.idat.done) decreases h.data.len - h.idat.pos {
+        int64:p = h.idat.pos;
+        if (h.idat.chunk_left > h.data.len - p) { fail TruncatedInput; }
+        int64:stop = p + h.idat.chunk_left;
+        h.idat.crc = raw crc32(h.idat.crc, h.data[p...stop]);
+        h.idat.pos = stop;
+        h.idat.chunk_left = 0i64;
+        discard(relay end_idat(@h.idat, false));
+    }
+    int64:p = h.idat.pos;
+    bool:time_seen = false;
+    while (p < h.data.len) decreases h.data.len - p {
+        Chunk:c = relay header(h.data, p);
+        if (c.kind == IEND) {
+            if (c.size != 0i64) { fail ChunkOrder; }
+            p = relay checked_end(h.data, c);
+            if (p != h.data.len) {
+                if (h.data.len - p >= 8i64 && (raw be32(h.data, p + 4i64)) == IEND) { fail DuplicateChunk; }
+                fail ChunkOrder;
+            }
+            pass NIL;
+        }
+        if (c.kind == IHDR) { fail DuplicateChunk; }
+        if (c.kind == IDAT) { fail ChunkOrder; }
+        discard(relay check_kind(h.data, c));
+        if (c.kind == tIME) {
+            if (time_seen || (raw early_time(h))) { fail DuplicateChunk; }
+            time_seen = true;
+        } else if ((raw slot(c.kind)) >= 0i32 || c.kind == sPLT) { fail ChunkOrder; }
+        p = relay checked_end(h.data, c);
+        discard(relay skipped_shape(h, c));
+    }
+    fail TruncatedInput;
 };
