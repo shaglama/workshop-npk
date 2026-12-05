@@ -50,7 +50,7 @@ to `ready`. Seam-test and review lines get their `not:` (and
 
 ## Part 6 — driver (joins both teams)
 
-- `ready` — **driver part** — class: writer · writes: png/src/driver/ — png_driver to INTERFACES.md §8: sequencing, buffer allocation at exact sizes, first error wins. The part's own harness builds and runs at -O0 and -O2.
+- `claimed: sol 2026-12-04 22:23` — **driver part** — class: writer · writes: png/src/driver/ — png_driver to INTERFACES.md §8: sequencing, buffer allocation at exact sizes, first error wins. The part's own harness builds and runs at -O0 and -O2.
 - `planned` — **review: driver** — class: reviewer · not: <the driver author> · not family: <the driver's author's family> · writes: png/reviews/driver.md — Review against §8 and PLAN.md's limits table; re-run the harness at both levels. (No separate seam line: the driver's seam is the whole decoder, tested by the suite lines below.)
 
 ## Oracles and the whole
