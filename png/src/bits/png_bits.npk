@@ -1,10 +1,8 @@
+// Altered Nitpick port of bits, decode, and construct from puff 2.3.
+// Original copyright (C) 2002-2013 Mark Adler. See png/LICENSES/.
 mod:png_bits;
 
-use "../common/png_common.npk".*;
-
-// png_bits — bit reader and Huffman tables. Contract:
-// INTERFACES.md §2. STUB: signatures only; bodies fail or
-// return defaults until the part is written.
+use "../common/png_common.npk".{ BadCode, TruncatedInput };
 
 pub struct:BitReader = {
     uint8[]:src;
@@ -17,6 +15,24 @@ pub func:br_new = BitReader(uint8[]:src) never fails {
     pass BitReader{ src: src, pos: 0i64, bitbuf: 0i32, bitcnt: 0i32 };
 };
 
+pub func:br_take = int32(BitReader->:br, int32:need) {
+    int64:pos = br.pos;
+    int32:bits = br.bitbuf;
+    int32:count = br.bitcnt;
+    while (count < need) decreases need + 7i32 - count {
+        if (pos >= br.src.len) { fail TruncatedInput; }
+        bits |= (br.src[pos] => int32) << count;
+        pos += 1i64;
+        count += 8i32;
+    }
+
+    // Publish the new state only once the whole take is available.
+    br.pos = pos;
+    br.bitbuf = bits >> need;
+    br.bitcnt = count - need;
+    pass (bits & ((1i32 << need) - 1i32));
+};
+
 pub struct:Huff = {
     int16[16]:count;
     int16[316]:symbol;
@@ -24,11 +40,71 @@ pub struct:Huff = {
 
 pub enum:CodeShape = { Complete; OverSubscribed; Incomplete; };
 
+// The caller supplies at most 316 lengths, each in 0..15.
 pub func:huff_build = CodeShape(Huff->:h, int16[]:lengths, int32->:leftover) never fails {
-    <-leftover = 0i32;
+    for (int64:len in 0i64...16i64) {
+        h.count[len] = 0i16;
+    }
+    for (int16:len in lengths) {
+        h.count[len] += 1i16;
+    }
+
+    // puff treats an all-zero alphabet as an empty, complete table.
+    if ((h.count[0i64] => int64) == lengths.len) {
+        <-leftover = 0i32;
+        pass CodeShape.Complete;
+    }
+
+    int32:left = 1i32;
+    for (int64:len in 1i64...16i64) {
+        left = (left << 1i32) - (h.count[len] => int32);
+        // An oversubscribed table is unusable. Report the first deficit.
+        if (left < 0i32) {
+            <-leftover = left;
+            pass CodeShape.OverSubscribed;
+        }
+    }
+
+    // Each length has its own run in symbol[], filled in symbol order.
+    int16[16]:offsets = h.count;
+    int16:offset = 0i16;
+    for (int64:len in 1i64...16i64) {
+        offsets[len] = offset;
+        offset += h.count[len];
+    }
+    for (int64:symbol in 0i64...lengths.len) {
+        int16:len = lengths[symbol];
+        if (len != 0i16) {
+            h.symbol[offsets[len]] = symbol =>! int16;
+            offsets[len] += 1i16;
+        }
+    }
+
+    <-leftover = left;
+    if (left > 0i32) { pass CodeShape.Incomplete; }
     pass CodeShape.Complete;
 };
 
 pub func:huff_decode = int32(BitReader->:br, Huff->:h) {
+    // Keep the original reader at the symbol boundary until a code matches.
+    BitReader:reader = <-br;
+    int32:code = 0i32;
+    int32:first = 0i32;
+    int32:index = 0i32;
+    for (int64:len in 1i64...16i64) {
+        int32:bit = relay br_take(@reader, 1i32);
+        code = (code << 1i32) | bit;
+        int32:count = h.count[len] => int32;
+        int32:offset = code - first;
+        if (offset >= 0i32 && offset < count) {
+            int32:symbol = h.symbol[index + offset] => int32;
+            br.pos = reader.pos;
+            br.bitbuf = reader.bitbuf;
+            br.bitcnt = reader.bitcnt;
+            pass symbol;
+        }
+        index += count;
+        first = (first + count) << 1i32;
+    }
     fail BadCode;
 };

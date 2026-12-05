@@ -1,0 +1,106 @@
+mod:rows_check;
+
+use "../png_rows.npk".{ Pass, passes, assemble };
+use "../../chunks/png_chunks.npk".{ Ihdr, PngHead, chunks_open, filtered_size };
+use "../../common/png_common.npk".*;
+
+// Check geometry at the field limits, including extents of independently empty axes.
+func:geometry_ok = bool() never fails {
+    Ihdr:ih = Ihdr{ width: 2147483647, height: 2147483647, colour_type: 0, bit_depth: 1, interlace: 1 };
+    Pass[7]:ps = raw passes(ih);
+    int32[7]:widths = [268435456,268435456,536870912,536870912,1073741824,1073741823,2147483647];
+    int32[7]:heights = [268435456,268435456,268435456,536870912,536870912,1073741824,1073741823];
+    for (int32:i in 0i32...7i32) {
+        if (ps[i].w != widths[i] || ps[i].h != heights[i]) { pass false; }
+    }
+    ih.width = 1i32;
+    ih.height = 1i32;
+    ps = raw passes(ih);
+    int32[7]:tiny_w = [1,0,1,0,1,0,1];
+    int32[7]:tiny_h = [1,1,0,1,0,1,0];
+    for (int32:i in 0i32...7i32) {
+        if (ps[i].w != tiny_w[i] || ps[i].h != tiny_h[i]) { pass false; }
+    }
+    ih.width = 19i32;
+    ih.interlace = 0i32;
+    ps = raw passes(ih);
+    if (ps[0].x0 != 0 || ps[0].y0 != 0 || ps[0].dx != 1 || ps[0].dy != 1
+        || ps[0].w != 19 || ps[0].h != 1) { pass false; }
+    for (int32:i in 1i32...7i32) { if (ps[i].w != 0 && ps[i].h != 0) { pass false; } }
+    pass true;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (!(raw geometry_ok())) { exit 1i32; }
+    string:png = read_file(argv[1i64]) ?! TruncatedInput;
+    string:scan = read_file(argv[2i64]) ?! TruncatedInput;
+    string:want = read_file(argv[3i64]) ?! TruncatedInput;
+    Result<int32>:r = check_rows(png, scan, want);
+    if (r.is_error) {
+        if (r.err == BadFilter) { exit 34i32; }
+        exit 5i32;
+    } else { exit r.value; }
+};
+
+func:check_rows = int32(string:png, string:scan, string:want) {
+    buffer:file = buffer_new(png.len);
+    for (int64:i in 0i64...png.len) { file[i] = png.ptr[i]; }
+    Limits:lim = Limits{ max_dim: 16777216, max_pixels: 67108864 };
+    PngHead:h = relay chunks_open(file[0i64...png.len], lim);
+    if ((raw filtered_size(h.ihdr)) != scan.len) { pass 2i32; }
+    buffer:filtered = buffer_new(scan.len);
+    for (int64:i in 0i64...scan.len) { filtered[i] = scan.ptr[i]; }
+    int64:n = (h.ihdr.width => int64) * (h.ihdr.height => int64) * 4i64;
+    if (want.len != n) { pass 3i32; }
+    buffer:out = buffer_new(n);
+    // A missed scatter must differ even when the expected pixel is zero.
+    for (int64:i in 0i64...n) { out[i] = want.ptr[i] ^ 255u8; }
+    discard(relay assemble(@h, filtered[0i64...scan.len], out[0i64...n]));
+    for (int64:i in 0i64...n) { if (out[i] != want.ptr[i]) { pass 4i32; } }
+    pass 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadSignature) { exit 89i32; },
+        (BadIhdr) { exit 89i32; },
+        (OverLimit) { exit 89i32; },
+        (CrcMismatch) { exit 89i32; },
+        (ChunkTooLarge) { exit 89i32; },
+        (ChunkOrder) { exit 89i32; },
+        (DuplicateChunk) { exit 89i32; },
+        (UnknownCritical) { exit 89i32; },
+        (MissingPlte) { exit 89i32; },
+        (TruncatedInput) { exit 89i32; },
+        (BadZlibHeader) { exit 89i32; },
+        (AdlerMismatch) { exit 89i32; },
+        (BadBlockType) { exit 89i32; },
+        (BadStoredLength) { exit 89i32; },
+        (TooManyCodes) { exit 89i32; },
+        (BadLengthCode) { exit 89i32; },
+        (RepeatNoPrev) { exit 89i32; },
+        (RepeatOverflow) { exit 89i32; },
+        (BadLitLengths) { exit 89i32; },
+        (BadDistLengths) { exit 89i32; },
+        (MissingEndBlock) { exit 89i32; },
+        (BadCode) { exit 89i32; },
+        (DistanceTooFar) { exit 89i32; },
+        (BadFilter) { exit 89i32; },
+        (IdatTooShort) { exit 89i32; },
+        (OutOfBounds) { exit 92i32; },
+        (IntOverflow) { exit 93i32; },
+        (ShiftRange) { exit 94i32; },
+        (DecreasesViolated) { exit 95i32; },
+        (Unreachable) { exit 96i32; },
+        (HeapOom) { exit 97i32; },
+        (LimitViolated) { exit 105i32; },
+        (HeapBadRequest) { exit 98i32; },
+        (WildLeak) { exit 99i32; },
+        (StackExhausted) { exit 100i32; },
+        (MachineFault) { exit 101i32; },
+        (DivByZero) { exit 102i32; },
+        (DivOverflow) { exit 103i32; },
+        (*) { exit 104i32; }
+    }
+    exit 104i32;
+};

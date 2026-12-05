@@ -1,0 +1,100 @@
+mod:inflate_check;
+
+use "../png_inflate.npk".{ inflate_bytes, inflate_stream };
+use "../../chunks/png_chunks.npk".{ IdatSrc };
+use "../../common/png_common.npk".*;
+
+// The stream build links the one-byte source in short_reads.npk. It can
+// inject a CRC error when its first test chunk ends after seven bytes.
+func:decode_fixture = int64(uint8[]:data, uint8[]:out, bool:stream, bool:bad_crc) {
+    if (!stream) { pass (relay inflate_bytes(data, out)); }
+    int64:left = data.len + 1i64;
+    if (bad_crc) { left = 7i64; }
+    IdatSrc:src = IdatSrc{ data: data, pos: 0i64, chunk_left: left, crc: 0u32, done: false };
+    pass (relay inflate_stream(@src, out));
+};
+
+// argv[1] is a zlib stream, argv[2] its expected decompressed bytes.
+// Return the precise refusal, or check the output and the consumed length.
+func:main = int32(cstring[]:argv) {
+    string:packed = read_file(argv[1i64]) ?! TruncatedInput;
+    string:plain = read_file(argv[2i64]) ?! TruncatedInput;
+    buffer:out = buffer_new(plain.len);
+    buffer:input = buffer_new(packed.len);
+    for (int64:i in 0i64...packed.len) { input[i] = packed.ptr[i]; }
+    Result<int64>:r = decode_fixture(input[0i64...packed.len], out[0i64...plain.len],
+                                    argv.len > 3i64, argv.len > 4i64);
+    if (r.is_error) {
+        pick (r.err) {
+            (TruncatedInput) { exit 10i32; },
+            (BadZlibHeader) { exit 11i32; },
+            (AdlerMismatch) { exit 12i32; },
+            (BadBlockType) { exit 13i32; },
+            (BadStoredLength) { exit 14i32; },
+            (TooManyCodes) { exit 15i32; },
+            (BadLengthCode) { exit 16i32; },
+            (RepeatNoPrev) { exit 17i32; },
+            (RepeatOverflow) { exit 18i32; },
+            (BadLitLengths) { exit 19i32; },
+            (BadDistLengths) { exit 20i32; },
+            (MissingEndBlock) { exit 21i32; },
+            (BadCode) { exit 22i32; },
+            (DistanceTooFar) { exit 23i32; },
+            (IdatTooShort) { exit 24i32; },
+            (CrcMismatch) { exit 25i32; },
+            (*) { exit 90i32; }
+        }
+    } else {
+        // Every success fixture ends with three extra bytes after the trailer.
+        if (r.value != packed.len - 3i64) { exit 91i32; }
+    }
+    for (int64:i in 0i64...plain.len) {
+        if (out[i] != plain.ptr[i]) { exit 92i32; }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadSignature) { exit 89i32; },
+        (BadIhdr) { exit 89i32; },
+        (OverLimit) { exit 89i32; },
+        (CrcMismatch) { exit 89i32; },
+        (ChunkTooLarge) { exit 89i32; },
+        (ChunkOrder) { exit 89i32; },
+        (DuplicateChunk) { exit 89i32; },
+        (UnknownCritical) { exit 89i32; },
+        (MissingPlte) { exit 89i32; },
+        (TruncatedInput) { exit 89i32; },
+        (BadZlibHeader) { exit 89i32; },
+        (AdlerMismatch) { exit 89i32; },
+        (BadBlockType) { exit 89i32; },
+        (BadStoredLength) { exit 89i32; },
+        (TooManyCodes) { exit 89i32; },
+        (BadLengthCode) { exit 89i32; },
+        (RepeatNoPrev) { exit 89i32; },
+        (RepeatOverflow) { exit 89i32; },
+        (BadLitLengths) { exit 89i32; },
+        (BadDistLengths) { exit 89i32; },
+        (MissingEndBlock) { exit 89i32; },
+        (BadCode) { exit 89i32; },
+        (DistanceTooFar) { exit 89i32; },
+        (BadFilter) { exit 89i32; },
+        (IdatTooShort) { exit 89i32; },
+        (OutOfBounds) { exit 92i32; },
+        (IntOverflow) { exit 93i32; },
+        (ShiftRange) { exit 94i32; },
+        (DecreasesViolated) { exit 95i32; },
+        (Unreachable) { exit 96i32; },
+        (HeapOom) { exit 97i32; },
+        (HeapBadRequest) { exit 98i32; },
+        (WildLeak) { exit 99i32; },
+        (StackExhausted) { exit 100i32; },
+        (MachineFault) { exit 101i32; },
+        (DivByZero) { exit 102i32; },
+        (DivOverflow) { exit 103i32; },
+        (LimitViolated) { exit 105i32; },
+        (*) { exit 104i32; }
+    }
+    exit 104i32;
+};

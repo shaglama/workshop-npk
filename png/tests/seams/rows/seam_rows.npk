@@ -1,0 +1,758 @@
+// seam_rows.npk: the seam test suite for png_rows (INTERFACES.md §7), written
+// by Claude Duet (Anthropic) from INTERFACES.md §§1, 6 and 7 and the PNG
+// specification alone, without the part's source. Every expected value below
+// was derived by hand from the contract's conversion rules and the PNG spec;
+// NOTES.md shows each derivation. None comes from the port's output.
+//
+// The suite prints one PASS or FAIL line per case and a total, and exits 0
+// when every case passes, 1 when any nfail. A FAIL line names the first
+// mismatching bytes (pixel x,y and channel) with the value got and wanted.
+// Run it at -O0 and -O2 with run.sh.
+mod:seam_rows;
+use "../../../src/common/png_common.npk".*;
+use "../../../src/chunks/png_chunks.npk".{Ihdr, Plte, Trns, IdatSrc, PngHead};
+use "../../../src/rows/png_rows.npk".{Pass, passes, assemble};
+use "../../../../pin/lib/nio.npk".*;
+
+error:E9;
+
+// ---------------------------------------------------------------- helpers
+
+// Unused palette entries and tRNS alphas hold junk (0x77, 0x33), so a part
+// that reads past n or n_alpha shows up instead of finding zeros.
+func:junk768 = uint8[768]() never fails {
+    pass [77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8,
+          77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8, 77hexu8];
+};
+
+func:junk256 = uint8[256]() never fails {
+    pass [33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8,
+          33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8, 33hexu8];
+};
+
+func:ihdr = Ihdr(int32:w, int32:h, int32:bit_depth, int32:colour_type, int32:interlace) never fails {
+    pass Ihdr{ width: w, height: h, bit_depth: bit_depth, colour_type: colour_type, interlace: interlace };
+};
+
+func:no_plte = Plte() never fails {
+    pass Plte{ n: 0i32, rgb: raw junk768() };
+};
+
+func:no_trns = Trns() never fails {
+    pass Trns{ present: false, gray: 0u16, red: 0u16, green: 0u16, blue: 0u16,
+               n_alpha: 0i32, alpha: raw junk256() };
+};
+
+func:trns_gray = Trns(uint16:g) never fails {
+    Trns:t = raw no_trns();
+    t.present = true;
+    t.gray = g;
+    pass t;
+};
+
+func:trns_rgb = Trns(uint16:r, uint16:g, uint16:b) never fails {
+    Trns:t = raw no_trns();
+    t.present = true;
+    t.red = r; t.green = g; t.blue = b;
+    pass t;
+};
+
+// A palette of n <= 4 entries, given as r,g,b triples; only the first n
+// entries are copied, the rest of the table keeps its junk.
+func:plte4 = Plte(int32:n, uint8[12]:rgb) never fails {
+    Plte:p = raw no_plte();
+    p.n = n;
+    int64:m = (n => int64) * 3i64;
+    int64:i = 0i64;
+    while (i < m) decreases m - i {
+        p.rgb[i] = rgb[i];
+        i += 1i64;
+    }
+    pass p;
+};
+
+func:filled = List<uint8>(int64:n, uint8:v) never fails {
+    List<uint8>:l = raw list_init::<uint8>(n + 1i64);
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        drop list_push(@l, v);
+        i += 1i64;
+    }
+    pass l;
+};
+
+func:copied = List<uint8>(uint8[]:src) never fails {
+    List<uint8>:l = raw list_init::<uint8>(src.len + 1i64);
+    for (uint8:b in src) { drop list_push(@l, b); }
+    pass l;
+};
+
+// Runs assemble on a copy of filt into an output prefilled with 0xEE, so a
+// byte assemble never writes shows up as a mismatch. Returns 1 on FAIL.
+func:run = int32(NioW->:o, string:name, Ihdr:ih, Plte:pl, Trns:tr,
+                 uint8[]:filt, uint8[]:want) {
+    int64:n = (ih.width => int64) * (ih.height => int64) * 4i64;
+    if (want.len != n) {
+        nio_line(o, `FAIL &{name}: the suite's want has &{want.len} bytes, not &{n}`) ?! E9;
+        pass 1i32;
+    }
+    List<uint8>:dummy = raw filled(1i64, 0u8);
+    PngHead:h = PngHead{
+        ihdr: ih, plte: pl, trns: tr,
+        idat: IdatSrc{ data: dummy[0i64...1i64], pos: 0i64, chunk_left: 0i64, crc: 0u32, done: true },
+        data: dummy[0i64...1i64], after_idat: 0i64 };
+    List<uint8>:f = raw copied(filt);
+    List<uint8>:out = raw filled(n, 0EEhexu8);
+    Result<NIL>:r = assemble(@h, f[0i64...f.count], out[0i64...out.count]);
+    if (r.is_error) {
+        nio_line(o, `FAIL &{name}: assemble failed where it should succeed`) ?! E9;
+        pass 1i32;
+    }
+    int32:bad = 0i32;
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        if (out[i] != want[i]) {
+            if (bad < 6i32) {
+                int64:px = i / 4i64;
+                int64:x = px % (ih.width => int64);
+                int64:y = px / (ih.width => int64);
+                nio_line(o, `FAIL &{name}: pixel (&{x},&{y}) channel &{i % 4i64}: got &{out[i]}, want &{want[i]}`) ?! E9;
+            }
+            bad += 1i32;
+        }
+        i += 1i64;
+    }
+    if (bad > 0i32) {
+        nio_line(o, `FAIL &{name}: &{bad} of &{n} output bytes differ`) ?! E9;
+        pass 1i32;
+    }
+    nio_line(o, `PASS &{name}`) ?! E9;
+    pass 0i32;
+};
+
+// Runs assemble and expects it to fail with BadFilter. Returns 1 on FAIL.
+func:run_bad = int32(NioW->:o, string:name, Ihdr:ih, uint8[]:filt) {
+    int64:n = (ih.width => int64) * (ih.height => int64) * 4i64;
+    List<uint8>:dummy = raw filled(1i64, 0u8);
+    PngHead:h = PngHead{
+        ihdr: ih, plte: raw no_plte(), trns: raw no_trns(),
+        idat: IdatSrc{ data: dummy[0i64...1i64], pos: 0i64, chunk_left: 0i64, crc: 0u32, done: true },
+        data: dummy[0i64...1i64], after_idat: 0i64 };
+    List<uint8>:f = raw copied(filt);
+    List<uint8>:out = raw filled(n, 0EEhexu8);
+    Result<NIL>:r = assemble(@h, f[0i64...f.count], out[0i64...out.count]);
+    if (r.is_error) {
+        bool:right = false;
+        pick (r.err) {
+            (BadFilter) { right = true; },
+            (*)         { right = false; }
+        }
+        if (right) {
+            nio_line(o, `PASS &{name}`) ?! E9;
+            pass 0i32;
+        }
+        nio_line(o, `FAIL &{name}: assemble failed, but not with BadFilter`) ?! E9;
+        pass 1i32;
+    }
+    nio_line(o, `FAIL &{name}: assemble succeeded; BadFilter expected`) ?! E9;
+    pass 1i32;
+};
+
+// Gray-to-RGBA want for a gray image: each gray byte g becomes g,g,g,255.
+func:gray_want = List<uint8>(uint8[]:grays) never fails {
+    List<uint8>:l = raw list_init::<uint8>(grays.len * 4i64 + 1i64);
+    for (uint8:g in grays) {
+        drop list_push(@l, g); drop list_push(@l, g); drop list_push(@l, g);
+        drop list_push(@l, 255u8);
+    }
+    pass l;
+};
+
+func:run_gray = int32(NioW->:o, string:name, Ihdr:ih, Trns:tr, uint8[]:filt, uint8[]:grays) {
+    List<uint8>:w = raw gray_want(grays);
+    int32:r = relay run(o, name, ih, raw no_plte(), tr, filt, w[0i64...w.count]);
+    pass r;
+};
+
+// ------------------------------------------------- passes(): Adam7 geometry
+
+// Checks one pass. A pass whose expected w or h is 0 must carry no rows
+// (w == 0 or h == 0); its other fields are left open by the contract.
+func:check_pass = int32(NioW->:o, string:name, Pass:p, int32:x0, int32:y0, int32:dx, int32:dy,
+                        int32:w, int32:h) {
+    if (w == 0i32 || h == 0i32) {
+        if (p.w == 0i32 || p.h == 0i32) { pass 0i32; }
+        nio_line(o, `FAIL &{name}: pass should be empty, got w &{p.w} h &{p.h}`) ?! E9;
+        pass 1i32;
+    }
+    if (p.x0 == x0 && p.y0 == y0 && p.dx == dx && p.dy == dy && p.w == w && p.h == h) { pass 0i32; }
+    nio_line(o, `FAIL &{name}: got (x0 &{p.x0}, y0 &{p.y0}, dx &{p.dx}, dy &{p.dy}, w &{p.w}, h &{p.h}), want (&{x0}, &{y0}, &{dx}, &{dy}, &{w}, &{h})`) ?! E9;
+    pass 1i32;
+};
+
+// Adam7's seven passes (PNG spec, Adam7 table): x0, y0, dx, dy.
+func:a7 = int32[28]() never fails {
+    pass [0i32, 0i32, 8i32, 8i32,   4i32, 0i32, 8i32, 8i32,   0i32, 4i32, 4i32, 8i32,
+          2i32, 0i32, 4i32, 4i32,   0i32, 2i32, 2i32, 4i32,   1i32, 0i32, 2i32, 2i32,
+          0i32, 1i32, 1i32, 2i32];
+};
+
+// Hand-counted pass widths for image widths 1..9, pass by pass (one row of 9
+// per pass): the columns x0, x0+dx, ... below the width. Heights likewise,
+// counting rows y0, y0+dy, ... below the height.
+func:wtab = int32[63]() never fails {
+    pass [1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 2i32,   // pass 1: x0 0, dx 8
+          0i32, 0i32, 0i32, 0i32, 1i32, 1i32, 1i32, 1i32, 1i32,   // pass 2: x0 4, dx 8
+          1i32, 1i32, 1i32, 1i32, 2i32, 2i32, 2i32, 2i32, 3i32,   // pass 3: x0 0, dx 4
+          0i32, 0i32, 1i32, 1i32, 1i32, 1i32, 2i32, 2i32, 2i32,   // pass 4: x0 2, dx 4
+          1i32, 1i32, 2i32, 2i32, 3i32, 3i32, 4i32, 4i32, 5i32,   // pass 5: x0 0, dx 2
+          0i32, 1i32, 1i32, 2i32, 2i32, 3i32, 3i32, 4i32, 4i32,   // pass 6: x0 1, dx 2
+          1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32];  // pass 7: x0 0, dx 1
+};
+
+func:htab = int32[63]() never fails {
+    pass [1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 2i32,   // pass 1: y0 0, dy 8
+          1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 2i32,   // pass 2: y0 0, dy 8
+          0i32, 0i32, 0i32, 0i32, 1i32, 1i32, 1i32, 1i32, 1i32,   // pass 3: y0 4, dy 8
+          1i32, 1i32, 1i32, 1i32, 2i32, 2i32, 2i32, 2i32, 3i32,   // pass 4: y0 0, dy 4
+          0i32, 0i32, 1i32, 1i32, 1i32, 1i32, 2i32, 2i32, 2i32,   // pass 5: y0 2, dy 4
+          1i32, 1i32, 2i32, 2i32, 3i32, 3i32, 4i32, 4i32, 5i32,   // pass 6: y0 0, dy 2
+          0i32, 1i32, 1i32, 2i32, 2i32, 3i32, 3i32, 4i32, 4i32];  // pass 7: y0 1, dy 2
+};
+
+// Every size 1x1 .. 9x9, interlaced: each pass against the tables, and the
+// non-empty passes' w*h adding up to width*height (every pixel exactly once).
+func:test_passes_small = int32(NioW->:o) {
+    int32[28]:g = raw a7();
+    int32[63]:wt = raw wtab();
+    int32[63]:ht = raw htab();
+    int32:nfail = 0i32;
+    int32:bad_sizes = 0i32;
+    int32:W = 1i32;
+    while (W <= 9i32) decreases 10i32 - W {
+        int32:H = 1i32;
+        while (H <= 9i32) decreases 10i32 - H {
+            Pass[7]:ps = raw passes(raw ihdr(W, H, 8i32, 0i32, 1i32));
+            int32:here = 0i32;
+            int64:covered = 0i64;
+            int64:k = 0i64;
+            while (k < 7i64) decreases 7i64 - k {
+                int32:w = wt[k * 9i64 + ((W - 1i32) => int64)];
+                int32:h = ht[k * 9i64 + ((H - 1i32) => int64)];
+                Pass:p = ps[k];
+                here += relay check_pass(o, `passes &{W}x&{H} interlaced, pass &{k + 1i64}`, p,
+                                         g[k * 4i64], g[k * 4i64 + 1i64], g[k * 4i64 + 2i64], g[k * 4i64 + 3i64], w, h);
+                if (p.w > 0i32 && p.h > 0i32) { covered += (p.w => int64) * (p.h => int64); }
+                k += 1i64;
+            }
+            if (covered != (W => int64) * (H => int64)) {
+                nio_line(o, `FAIL passes &{W}x&{H} interlaced: the passes cover &{covered} pixels, not &{W * H}`) ?! E9;
+                here += 1i32;
+            }
+            if (here > 0i32) { bad_sizes += 1i32; }
+            nfail += here;
+            H += 1i32;
+        }
+        W += 1i32;
+    }
+    if (bad_sizes > 0i32) {
+        nio_line(o, `FAIL passes 1x1..9x9 interlaced: &{bad_sizes} of 81 sizes wrong`) ?! E9;
+        pass 1i32;
+    }
+    nio_line(o, "PASS passes 1x1..9x9 interlaced (81 sizes, 7 passes each)") ?! E9;
+    pass 0i32;
+};
+
+// Non-interlaced: pass 1 is the whole image with dx = dy = 1; 2..7 are empty.
+func:test_passes_plain = int32(NioW->:o, int32:W, int32:H) {
+    Pass[7]:ps = raw passes(raw ihdr(W, H, 8i32, 0i32, 0i32));
+    string:name = `passes &{W}x&{H} non-interlaced`;
+    int32:f = relay check_pass(o, name, ps[0i64], 0i32, 0i32, 1i32, 1i32, W, H);
+    int64:k = 1i64;
+    while (k < 7i64) decreases 7i64 - k {
+        f += relay check_pass(o, name, ps[k], 0i32, 0i32, 1i32, 1i32, 0i32, 0i32);
+        k += 1i64;
+    }
+    if (f > 0i32) { pass 1i32; }
+    nio_line(o, `PASS &{name}`) ?! E9;
+    pass 0i32;
+};
+
+// Interlaced at the int32 edge: width and/or height 2^31 - 1 = 2147483647.
+// The counts are ceil((size - start) / step), worked by hand in NOTES.md;
+// a computation of size + step - 1 in int32 would overflow here.
+func:test_passes_edge = int32(NioW->:o, int32:W, int32:H, int32[7]:ws, int32[7]:hs) {
+    int32[28]:g = raw a7();
+    Pass[7]:ps = raw passes(raw ihdr(W, H, 8i32, 0i32, 1i32));
+    string:name = `passes &{W}x&{H} interlaced`;
+    int32:f = 0i32;
+    int64:k = 0i64;
+    while (k < 7i64) decreases 7i64 - k {
+        f += relay check_pass(o, `&{name}, pass &{k + 1i64}`, ps[k],
+                              g[k * 4i64], g[k * 4i64 + 1i64], g[k * 4i64 + 2i64], g[k * 4i64 + 3i64], ws[k], hs[k]);
+        k += 1i64;
+    }
+    if (f > 0i32) { pass 1i32; }
+    nio_line(o, `PASS &{name}`) ?! E9;
+    pass 0i32;
+};
+
+// ------------------------------- assemble(): every colour type and bit depth
+// Non-interlaced, one row, filter byte 0 (None), so the filtered bytes are
+// the raw scanline. Padding bits at the end of a packed row are set to 1s
+// (junk the decoder must ignore) unless noted.
+
+func:test_formats = int32(NioW->:o) {
+    int32:f = 0i32;
+    Trns:nt = raw no_trns();
+
+    // gray 1-bit, width 10: samples 1,0,1,1,0,0,1,0 | 1,1 + 6 junk bits
+    uint8[3]:g1 = [0u8, 0B2hexu8, 0FFhexu8];
+    uint8[10]:g1w = [255u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 255u8];
+    f += relay run_gray(o, "gray 1-bit (x255)", raw ihdr(10i32, 1i32, 1i32, 0i32, 0i32), nt, g1[0i64...3i64], g1w[0i64...10i64]);
+
+    // gray 2-bit, width 5: samples 0,1,2,3 | 2 + 6 junk bits
+    uint8[3]:g2 = [0u8, 1Bhexu8, 0BFhexu8];
+    uint8[5]:g2w = [0u8, 85u8, 170u8, 255u8, 170u8];
+    f += relay run_gray(o, "gray 2-bit (x85)", raw ihdr(5i32, 1i32, 2i32, 0i32, 0i32), nt, g2[0i64...3i64], g2w[0i64...5i64]);
+
+    // gray 4-bit, width 3: samples 0,7 | 15 + 4 junk bits
+    uint8[3]:g4 = [0u8, 07hexu8, 0FFhexu8];
+    uint8[3]:g4w = [0u8, 119u8, 255u8];
+    f += relay run_gray(o, "gray 4-bit (x17)", raw ihdr(3i32, 1i32, 4i32, 0i32, 0i32), nt, g4[0i64...3i64], g4w[0i64...3i64]);
+
+    uint8[4]:g8 = [0u8, 0u8, 128u8, 255u8];
+    uint8[3]:g8w = [0u8, 128u8, 255u8];
+    f += relay run_gray(o, "gray 8-bit", raw ihdr(3i32, 1i32, 8i32, 0i32, 0i32), nt, g8[0i64...4i64], g8w[0i64...3i64]);
+
+    // gray 16-bit: 0x1234 and 0xFF01 reduce to their high bytes 0x12 = 18, 0xFF
+    uint8[5]:g16 = [0u8, 12hexu8, 34hexu8, 0FFhexu8, 01hexu8];
+    uint8[2]:g16w = [18u8, 255u8];
+    f += relay run_gray(o, "gray 16-bit (high byte)", raw ihdr(2i32, 1i32, 16i32, 0i32, 0i32), nt, g16[0i64...5i64], g16w[0i64...2i64]);
+
+    uint8[7]:c8 = [0u8, 1u8, 2u8, 3u8, 250u8, 251u8, 252u8];
+    uint8[8]:c8w = [1u8, 2u8, 3u8, 255u8, 250u8, 251u8, 252u8, 255u8];
+    f += relay run(o, "RGB 8-bit", raw ihdr(2i32, 1i32, 8i32, 2i32, 0i32), raw no_plte(), nt, c8[0i64...7i64], c8w[0i64...8i64]);
+
+    // RGB 16-bit: 0xABCD 0x0102 0xFFFF -> 0xAB 0x01 0xFF
+    uint8[7]:c16 = [0u8, 0ABhexu8, 0CDhexu8, 01hexu8, 02hexu8, 0FFhexu8, 0FFhexu8];
+    uint8[4]:c16w = [171u8, 1u8, 255u8, 255u8];
+    f += relay run(o, "RGB 16-bit (high bytes)", raw ihdr(1i32, 1i32, 16i32, 2i32, 0i32), raw no_plte(), nt, c16[0i64...7i64], c16w[0i64...4i64]);
+
+    // palette 1-bit, 2 entries, width 3: indices 1,0,1 + 5 junk bits
+    uint8[12]:pa = [10u8, 20u8, 30u8, 40u8, 50u8, 60u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+    uint8[2]:p1 = [0u8, 0BFhexu8];
+    uint8[12]:p1w = [40u8, 50u8, 60u8, 255u8, 10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 255u8];
+    f += relay run(o, "palette 1-bit", raw ihdr(3i32, 1i32, 1i32, 3i32, 0i32), raw plte4(2i32, pa), nt, p1[0i64...2i64], p1w[0i64...12i64]);
+
+    // palette 2-bit, 4 entries, width 4: indices 3,2,1,0 = 0xE4
+    uint8[12]:pb = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8];
+    uint8[2]:p2 = [0u8, 0E4hexu8];
+    uint8[16]:p2w = [10u8, 11u8, 12u8, 255u8, 7u8, 8u8, 9u8, 255u8, 4u8, 5u8, 6u8, 255u8, 1u8, 2u8, 3u8, 255u8];
+    f += relay run(o, "palette 2-bit", raw ihdr(4i32, 1i32, 2i32, 3i32, 0i32), raw plte4(4i32, pb), nt, p2[0i64...2i64], p2w[0i64...16i64]);
+
+    // palette 4-bit, 3 entries, width 3: indices 2, 15 (out of range), 0 + 4 junk bits
+    uint8[12]:pc = [100u8, 101u8, 102u8, 110u8, 111u8, 112u8, 120u8, 121u8, 122u8, 0u8, 0u8, 0u8];
+    uint8[3]:p4 = [0u8, 2Fhexu8, 0Fhexu8];
+    uint8[12]:p4w = [120u8, 121u8, 122u8, 255u8, 0u8, 0u8, 0u8, 255u8, 100u8, 101u8, 102u8, 255u8];
+    f += relay run(o, "palette 4-bit, index 15 out of range is opaque black", raw ihdr(3i32, 1i32, 4i32, 3i32, 0i32), raw plte4(3i32, pc), nt, p4[0i64...3i64], p4w[0i64...12i64]);
+
+    // palette 8-bit, 3 entries, tRNS alphas 0 and 128 for entries 0 and 1:
+    // indices 0,1 take them, 2 is past the tRNS entries (255), 3 and 255 are
+    // out of range (opaque black)
+    Trns:pt = raw no_trns();
+    pt.present = true;
+    pt.n_alpha = 2i32;
+    pt.alpha[0i64] = 0u8;
+    pt.alpha[1i64] = 128u8;
+    uint8[6]:p8 = [0u8, 0u8, 1u8, 2u8, 3u8, 255u8];
+    uint8[20]:p8w = [100u8, 101u8, 102u8, 0u8, 110u8, 111u8, 112u8, 128u8, 120u8, 121u8, 122u8, 255u8,
+                     0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8];
+    f += relay run(o, "palette 8-bit with tRNS alphas", raw ihdr(5i32, 1i32, 8i32, 3i32, 0i32), raw plte4(3i32, pc), pt, p8[0i64...6i64], p8w[0i64...20i64]);
+
+    uint8[5]:ga8 = [0u8, 7u8, 200u8, 255u8, 0u8];
+    uint8[8]:ga8w = [7u8, 7u8, 7u8, 200u8, 255u8, 255u8, 255u8, 0u8];
+    f += relay run(o, "gray+alpha 8-bit", raw ihdr(2i32, 1i32, 8i32, 4i32, 0i32), raw no_plte(), nt, ga8[0i64...5i64], ga8w[0i64...8i64]);
+
+    // gray+alpha 16-bit: gray 0x8081 -> 0x80, alpha 0x00FF -> 0x00 (alpha reduces too)
+    uint8[5]:ga16 = [0u8, 80hexu8, 81hexu8, 00hexu8, 0FFhexu8];
+    uint8[4]:ga16w = [128u8, 128u8, 128u8, 0u8];
+    f += relay run(o, "gray+alpha 16-bit (alpha high byte)", raw ihdr(1i32, 1i32, 16i32, 4i32, 0i32), raw no_plte(), nt, ga16[0i64...5i64], ga16w[0i64...4i64]);
+
+    uint8[9]:ca8 = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8];
+    uint8[8]:ca8w = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8];
+    f += relay run(o, "RGBA 8-bit", raw ihdr(2i32, 1i32, 8i32, 6i32, 0i32), raw no_plte(), nt, ca8[0i64...9i64], ca8w[0i64...8i64]);
+
+    // RGBA 16-bit: 0x1122 0x3344 0x5566 0x7788 -> 0x11 0x33 0x55 0x77
+    uint8[9]:ca16 = [0u8, 11hexu8, 22hexu8, 33hexu8, 44hexu8, 55hexu8, 66hexu8, 77hexu8, 88hexu8];
+    uint8[4]:ca16w = [17u8, 51u8, 85u8, 119u8];
+    f += relay run(o, "RGBA 16-bit (high bytes)", raw ihdr(1i32, 1i32, 16i32, 6i32, 0i32), raw no_plte(), nt, ca16[0i64...9i64], ca16w[0i64...4i64]);
+    pass f;
+};
+
+// ------------------------------------------- tRNS: exact hits, near misses
+
+func:test_trns = int32(NioW->:o) {
+    int32:f = 0i32;
+
+    // gray 16-bit, tRNS 0x1234: 0x1234 hits; 0x1235 misses by one low bit,
+    // though both reduce to 0x12: the comparison uses the full sample
+    uint8[5]:a = [0u8, 12hexu8, 34hexu8, 12hexu8, 35hexu8];
+    uint8[8]:aw = [18u8, 18u8, 18u8, 0u8, 18u8, 18u8, 18u8, 255u8];
+    f += relay run(o, "tRNS gray 16-bit: hit, and miss by the low bit", raw ihdr(2i32, 1i32, 16i32, 0i32, 0i32), raw no_plte(), raw trns_gray(1234hexu16), a[0i64...5i64], aw[0i64...8i64]);
+
+    uint8[3]:b = [0u8, 100u8, 101u8];
+    uint8[8]:bw = [100u8, 100u8, 100u8, 0u8, 101u8, 101u8, 101u8, 255u8];
+    f += relay run(o, "tRNS gray 8-bit: hit 100, miss 101", raw ihdr(2i32, 1i32, 8i32, 0i32, 0i32), raw no_plte(), raw trns_gray(100u16), b[0i64...3i64], bw[0i64...8i64]);
+
+    // gray 4-bit, tRNS 9: samples 9 (hit, 9*17 = 153) and 8 (miss, 136)
+    uint8[2]:c = [0u8, 98hexu8];
+    uint8[8]:cw = [153u8, 153u8, 153u8, 0u8, 136u8, 136u8, 136u8, 255u8];
+    f += relay run(o, "tRNS gray 4-bit: hit 9, miss 8", raw ihdr(2i32, 1i32, 4i32, 0i32, 0i32), raw no_plte(), raw trns_gray(9u16), c[0i64...2i64], cw[0i64...8i64]);
+
+    // gray 2-bit, tRNS 2: samples 2,3,2 + 2 junk bits; compared before scaling
+    uint8[2]:d = [0u8, 0BBhexu8];
+    uint8[12]:dw = [170u8, 170u8, 170u8, 0u8, 255u8, 255u8, 255u8, 255u8, 170u8, 170u8, 170u8, 0u8];
+    f += relay run(o, "tRNS gray 2-bit: hit 2, miss 3", raw ihdr(3i32, 1i32, 2i32, 0i32, 0i32), raw no_plte(), raw trns_gray(2u16), d[0i64...2i64], dw[0i64...12i64]);
+
+    // gray 1-bit, tRNS 0: samples 0 (hit), 1 (miss) + 6 junk bits
+    uint8[2]:e = [0u8, 7Fhexu8];
+    uint8[8]:ew = [0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8];
+    f += relay run(o, "tRNS gray 1-bit: hit 0, miss 1", raw ihdr(2i32, 1i32, 1i32, 0i32, 0i32), raw no_plte(), raw trns_gray(0u16), e[0i64...2i64], ew[0i64...8i64]);
+
+    uint8[10]:g = [0u8, 10u8, 20u8, 30u8, 10u8, 20u8, 31u8, 11u8, 20u8, 30u8];
+    uint8[12]:gw = [10u8, 20u8, 30u8, 0u8, 10u8, 20u8, 31u8, 255u8, 11u8, 20u8, 30u8, 255u8];
+    f += relay run(o, "tRNS RGB 8-bit: hit, miss in blue, miss in red", raw ihdr(3i32, 1i32, 8i32, 2i32, 0i32), raw no_plte(), raw trns_rgb(10u16, 20u16, 30u16), g[0i64...10i64], gw[0i64...12i64]);
+
+    uint8[13]:h = [0u8, 01hexu8, 02hexu8, 03hexu8, 04hexu8, 05hexu8, 06hexu8, 01hexu8, 02hexu8, 03hexu8, 04hexu8, 05hexu8, 07hexu8];
+    uint8[8]:hw = [1u8, 3u8, 5u8, 0u8, 1u8, 3u8, 5u8, 255u8];
+    f += relay run(o, "tRNS RGB 16-bit: hit, miss by blue's low bit", raw ihdr(2i32, 1i32, 16i32, 2i32, 0i32), raw no_plte(), raw trns_rgb(0102hexu16, 0304hexu16, 0506hexu16), h[0i64...13i64], hw[0i64...8i64]);
+
+    // tRNS not present: a gray field that matches the sample changes nothing
+    Trns:off = raw trns_gray(5u16);
+    off.present = false;
+    uint8[2]:k = [0u8, 5u8];
+    uint8[4]:kw = [5u8, 5u8, 5u8, 255u8];
+    f += relay run(o, "tRNS absent: matching gray field ignored", raw ihdr(1i32, 1i32, 8i32, 0i32, 0i32), raw no_plte(), off, k[0i64...2i64], kw[0i64...4i64]);
+    pass f;
+};
+
+// ------------------------------------- filters, through assemble (via §6)
+
+func:test_filters = int32(NioW->:o) {
+    int32:f = 0i32;
+    Trns:nt = raw no_trns();
+
+    // gray 8-bit 3x4, rows Sub, Up, Average, Paeth over the image
+    //   10  20  30 /  15  25  40 / 100  50 200 /   1 255   7
+    uint8[16]:a = [1u8, 10u8, 10u8, 10u8,   2u8, 5u8, 5u8, 10u8,
+                   3u8, 93u8, 244u8, 155u8,   4u8, 157u8, 254u8, 8u8];
+    uint8[12]:aw = [10u8, 20u8, 30u8, 15u8, 25u8, 40u8, 100u8, 50u8, 200u8, 1u8, 255u8, 7u8];
+    f += relay run_gray(o, "filters Sub, Up, Average, Paeth (gray 8-bit, bpp 1)", raw ihdr(3i32, 4i32, 8i32, 0i32, 0i32), nt, a[0i64...16i64], aw[0i64...12i64]);
+
+    // first row of the image: no previous row, so Up = None, Average uses
+    // left/2 only, Paeth = Sub
+    uint8[4]:b1 = [2u8, 10u8, 10u8, 10u8];
+    uint8[3]:b1w = [10u8, 10u8, 10u8];
+    f += relay run_gray(o, "filter Up on the first row", raw ihdr(3i32, 1i32, 8i32, 0i32, 0i32), nt, b1[0i64...4i64], b1w[0i64...3i64]);
+    uint8[4]:b2 = [3u8, 10u8, 10u8, 10u8];
+    uint8[3]:b2w = [10u8, 15u8, 17u8];
+    f += relay run_gray(o, "filter Average on the first row", raw ihdr(3i32, 1i32, 8i32, 0i32, 0i32), nt, b2[0i64...4i64], b2w[0i64...3i64]);
+    uint8[4]:b3 = [4u8, 10u8, 10u8, 10u8];
+    uint8[3]:b3w = [10u8, 20u8, 30u8];
+    f += relay run_gray(o, "filter Paeth on the first row", raw ihdr(3i32, 1i32, 8i32, 0i32, 0i32), nt, b3[0i64...4i64], b3w[0i64...3i64]);
+
+    // Paeth ties (spec order: a, then b, then c). Row 1 is None; on row 2's
+    // second byte: a 80, b 110, c 100 gives pa 10, pb 20, pc 10, so a wins
+    // over c; a 110, b 80, c 100 gives pa 20, pb 10, pc 10, so b wins over c.
+    uint8[6]:t1 = [0u8, 100u8, 110u8,   4u8, 236u8, 15u8];
+    uint8[4]:t1w = [100u8, 110u8, 80u8, 95u8];
+    f += relay run_gray(o, "filter Paeth tie pa = pc picks a", raw ihdr(2i32, 2i32, 8i32, 0i32, 0i32), nt, t1[0i64...6i64], t1w[0i64...4i64]);
+    uint8[6]:t2 = [0u8, 100u8, 80u8,   4u8, 10u8, 236u8];
+    uint8[4]:t2w = [100u8, 80u8, 110u8, 60u8];
+    f += relay run_gray(o, "filter Paeth tie pb = pc picks b", raw ihdr(2i32, 2i32, 8i32, 0i32, 0i32), nt, t2[0i64...6i64], t2w[0i64...4i64]);
+
+    // gray 16-bit Sub: bpp 2. Samples 0x0102, 0x0304
+    uint8[5]:c = [1u8, 01hexu8, 02hexu8, 02hexu8, 02hexu8];
+    uint8[2]:cw = [1u8, 3u8];
+    f += relay run_gray(o, "filter Sub, gray 16-bit (bpp 2)", raw ihdr(2i32, 1i32, 16i32, 0i32, 0i32), nt, c[0i64...5i64], cw[0i64...2i64]);
+
+    // RGB 8-bit 2x2: row 2 Average, bpp 3
+    uint8[14]:d = [0u8, 10u8, 20u8, 30u8, 40u8, 50u8, 60u8,   3u8, 15u8, 30u8, 45u8, 40u8, 45u8, 50u8];
+    uint8[16]:dw = [10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 255u8, 20u8, 40u8, 60u8, 255u8, 70u8, 90u8, 110u8, 255u8];
+    f += relay run(o, "filter Average, RGB 8-bit (bpp 3)", raw ihdr(2i32, 2i32, 8i32, 2i32, 0i32), raw no_plte(), nt, d[0i64...14i64], dw[0i64...16i64]);
+
+    // RGBA 8-bit Sub, bpp 4
+    uint8[9]:e = [1u8, 1u8, 2u8, 3u8, 4u8, 10u8, 10u8, 10u8, 10u8];
+    uint8[8]:ew = [1u8, 2u8, 3u8, 4u8, 11u8, 12u8, 13u8, 14u8];
+    f += relay run(o, "filter Sub, RGBA 8-bit (bpp 4)", raw ihdr(2i32, 1i32, 8i32, 6i32, 0i32), raw no_plte(), nt, e[0i64...9i64], ew[0i64...8i64]);
+
+    // RGB 16-bit Sub, bpp 6: (0x0102,0x0304,0x0506) then (0x1112,0x1314,0x1516)
+    uint8[13]:g = [1u8, 01hexu8, 02hexu8, 03hexu8, 04hexu8, 05hexu8, 06hexu8, 10hexu8, 10hexu8, 10hexu8, 10hexu8, 10hexu8, 10hexu8];
+    uint8[8]:gw = [1u8, 3u8, 5u8, 255u8, 17u8, 19u8, 21u8, 255u8];
+    f += relay run(o, "filter Sub, RGB 16-bit (bpp 6)", raw ihdr(2i32, 1i32, 16i32, 2i32, 0i32), raw no_plte(), nt, g[0i64...13i64], gw[0i64...8i64]);
+
+    // gray 1-bit 10x2, row 2 Up over the PACKED bytes: 0x5D + 0xB2 = 0x0F,
+    // 0x80 + 0xC0 = 0x40, then unpacked: 0000 1111 01
+    uint8[6]:h = [0u8, 0B2hexu8, 0C0hexu8,   2u8, 5Dhexu8, 80hexu8];
+    uint8[20]:hw = [255u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 255u8,
+                    0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 0u8, 255u8];
+    f += relay run_gray(o, "filter Up on packed 1-bit rows (unfilter, then unpack)", raw ihdr(10i32, 2i32, 1i32, 0i32, 0i32), nt, h[0i64...6i64], hw[0i64...20i64]);
+    pass f;
+};
+
+// ------------------------------------------------------ Adam7 through assemble
+
+func:test_adam7 = int32(NioW->:o) {
+    int32:f = 0i32;
+    Trns:nt = raw no_trns();
+
+    // 8x8 gray 8-bit, pixel (x,y) = 8y + x: all seven passes carry rows.
+    // Rows are listed pass by pass in stream order. Pass 3's and pass 5's
+    // first rows use Up (no previous row in the pass, so Up = None); later
+    // rows use Up and Paeth over the pass's OWN previous row.
+    uint8[79]:a = [
+        0u8, 0u8,                                   // pass 1: (0,0)
+        0u8, 4u8,                                   // pass 2: (4,0)
+        2u8, 32u8, 36u8,                            // pass 3: (0,4) (4,4)
+        0u8, 2u8, 6u8,      2u8, 32u8, 32u8,        // pass 4: y 0: 2 6; y 4: 34 38
+        2u8, 16u8, 18u8, 20u8, 22u8,                // pass 5: y 2
+        2u8, 32u8, 32u8, 32u8, 32u8,                //         y 6: 48 50 52 54
+        0u8, 1u8, 3u8, 5u8, 7u8,                    // pass 6: y 0
+        2u8, 16u8, 16u8, 16u8, 16u8,                //         y 2: 17 19 21 23
+        1u8, 33u8, 2u8, 2u8, 2u8,                   //         y 4: 33 35 37 39 (Sub)
+        0u8, 49u8, 51u8, 53u8, 55u8,                //         y 6
+        0u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8,         // pass 7: y 1
+        2u8, 16u8, 16u8, 16u8, 16u8, 16u8, 16u8, 16u8, 16u8,       //         y 3: 24..31
+        0u8, 40u8, 41u8, 42u8, 43u8, 44u8, 45u8, 46u8, 47u8,       //         y 5
+        4u8, 16u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8];             //         y 7: 56..63 (Paeth)
+    List<uint8>:ramp = raw list_init::<uint8>(65i64);
+    int64:i = 0i64;
+    while (i < 64i64) decreases 64i64 - i { drop list_push(@ramp, i =>! uint8); i += 1i64; }
+    f += relay run_gray(o, "Adam7 8x8 scatter, all passes, per-pass previous row", raw ihdr(8i32, 8i32, 8i32, 0i32, 1i32), nt, a[0i64...79i64], ramp[0i64...64i64]);
+
+    // 3x2 gray 8-bit: passes 2, 3 and 5 are empty (w or h 0); the rest
+    // carry (0,0), (2,0), (1,0) and row y 1. Pass 6 uses Up on its first
+    // row, pass 7 uses Sub.
+    uint8[10]:b = [0u8, 11u8,   0u8, 13u8,   2u8, 12u8,   1u8, 21u8, 1u8, 1u8];
+    uint8[6]:bw = [11u8, 12u8, 13u8, 21u8, 22u8, 23u8];
+    f += relay run_gray(o, "Adam7 3x2 with empty passes", raw ihdr(3i32, 2i32, 8i32, 0i32, 1i32), nt, b[0i64...10i64], bw[0i64...6i64]);
+
+    // the same geometry at 1 bit: each pass row is padded to a byte (junk 1s)
+    uint8[8]:c = [0u8, 0BFhexu8,   0u8, 7Fhexu8,   0u8, 0FFhexu8,   0u8, 7Fhexu8];
+    uint8[6]:cw = [255u8, 255u8, 0u8, 0u8, 255u8, 255u8];
+    f += relay run_gray(o, "Adam7 3x2 gray 1-bit, packed pass rows", raw ihdr(3i32, 2i32, 1i32, 0i32, 1i32), nt, c[0i64...8i64], cw[0i64...6i64]);
+
+    // 2x2 palette 2-bit: passes 1, 6 and 7 carry indices 1 | 2 | 3,0
+    uint8[12]:pb = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8];
+    uint8[6]:d = [0u8, 7Fhexu8,   0u8, 0BFhexu8,   0u8, 0CFhexu8];
+    uint8[16]:dw = [4u8, 5u8, 6u8, 255u8, 7u8, 8u8, 9u8, 255u8, 10u8, 11u8, 12u8, 255u8, 1u8, 2u8, 3u8, 255u8];
+    f += relay run(o, "Adam7 2x2 palette 2-bit", raw ihdr(2i32, 2i32, 2i32, 3i32, 1i32), raw plte4(4i32, pb), nt, d[0i64...6i64], dw[0i64...16i64]);
+
+    uint8[4]:e = [0u8, 9u8, 8u8, 7u8];
+    uint8[4]:ew = [9u8, 8u8, 7u8, 255u8];
+    f += relay run(o, "Adam7 1x1 RGB 8-bit (pass 1 only)", raw ihdr(1i32, 1i32, 8i32, 2i32, 1i32), raw no_plte(), nt, e[0i64...4i64], ew[0i64...4i64]);
+    pass f;
+};
+
+// ---------------------------------------------------------------- BadFilter
+
+func:test_bad_filter = int32(NioW->:o) {
+    int32:f = 0i32;
+    uint8[6]:a = [0u8, 1u8, 2u8,   5u8, 3u8, 4u8];
+    f += relay run_bad(o, "BadFilter: filter 5 on row 2", raw ihdr(2i32, 2i32, 8i32, 0i32, 0i32), a[0i64...6i64]);
+    uint8[2]:b = [255u8, 1u8];
+    f += relay run_bad(o, "BadFilter: filter 255 on the first row", raw ihdr(1i32, 1i32, 8i32, 0i32, 0i32), b[0i64...2i64]);
+    // Adam7 3x2: passes 1, 4 and 6 are good; the last pass, 7, has filter 5
+    uint8[10]:c = [0u8, 11u8,   0u8, 13u8,   0u8, 12u8,   5u8, 21u8, 22u8, 23u8];
+    f += relay run_bad(o, "BadFilter: filter 5 in Adam7 pass 7", raw ihdr(3i32, 2i32, 8i32, 0i32, 1i32), c[0i64...10i64]);
+    // packed rows check the filter byte too
+    uint8[4]:d = [0u8, 0FFhexu8,   6u8, 00hexu8];
+    f += relay run_bad(o, "BadFilter: filter 6 on a packed 1-bit row", raw ihdr(8i32, 2i32, 1i32, 0i32, 0i32), d[0i64...4i64]);
+    pass f;
+};
+
+// ------------------------------------------------- wide packed rows (stress)
+// Widths from the contract's terms: many samples, not a whole number of
+// bytes, so each row ends in a partial byte.
+
+func:test_wide = int32(NioW->:o) {
+    int32:f = 0i32;
+    Trns:nt = raw no_trns();
+
+    // gray 1-bit, width 1021 (127 bytes + 5 bits = 128 bytes a row), 2 rows.
+    // Row 1: 0xB2 repeated, samples 1,0,1,1,0,0,1,0 repeating. Row 2: Up,
+    // 0x9B repeated, which unfilters to 0x9B + 0xB2 = 0x4D: 0,1,0,0,1,1,0,1.
+    List<uint8>:a = raw list_init::<uint8>(259i64);
+    drop list_push(@a, 0u8);
+    int64:i = 0i64;
+    while (i < 128i64) decreases 128i64 - i { drop list_push(@a, 0B2hexu8); i += 1i64; }
+    drop list_push(@a, 2u8);
+    i = 0i64;
+    while (i < 128i64) decreases 128i64 - i { drop list_push(@a, 9Bhexu8); i += 1i64; }
+    uint8[8]:r1 = [255u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 0u8];
+    uint8[8]:r2 = [0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 255u8];
+    List<uint8>:aw = raw list_init::<uint8>(2043i64);
+    i = 0i64;
+    while (i < 1021i64) decreases 1021i64 - i { drop list_push(@aw, r1[i % 8i64]); i += 1i64; }
+    i = 0i64;
+    while (i < 1021i64) decreases 1021i64 - i { drop list_push(@aw, r2[i % 8i64]); i += 1i64; }
+    f += relay run_gray(o, "wide: gray 1-bit, width 1021, Up over packed bytes", raw ihdr(1021i32, 2i32, 1i32, 0i32, 0i32), nt, a[0i64...a.count], aw[0i64...aw.count]);
+
+    // gray 4-bit, width 999 (500 bytes, the last half junk): 0x5A repeated,
+    // samples 5, 10 alternating = 85, 170
+    List<uint8>:b = raw list_init::<uint8>(502i64);
+    drop list_push(@b, 0u8);
+    i = 0i64;
+    while (i < 500i64) decreases 500i64 - i { drop list_push(@b, 5Ahexu8); i += 1i64; }
+    List<uint8>:bw = raw list_init::<uint8>(1000i64);
+    i = 0i64;
+    while (i < 999i64) decreases 999i64 - i {
+        if (i % 2i64 == 0i64) { drop list_push(@bw, 85u8); } else { drop list_push(@bw, 170u8); }
+        i += 1i64;
+    }
+    f += relay run_gray(o, "wide: gray 4-bit, width 999", raw ihdr(999i32, 1i32, 4i32, 0i32, 0i32), nt, b[0i64...b.count], bw[0i64...bw.count]);
+    pass f;
+};
+
+// ------------------------------------------------------------------- main
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    int32:nfail = 0i32;
+    nfail += test_passes_small(@out) ?! E9;
+    nfail += test_passes_plain(@out, 1i32, 1i32) ?! E9;
+    nfail += test_passes_plain(@out, 5i32, 3i32) ?! E9;
+    nfail += test_passes_plain(@out, 2147483647i32, 2147483647i32) ?! E9;
+    nfail += test_formats(@out) ?! E9;
+    nfail += test_trns(@out) ?! E9;
+    nfail += test_filters(@out) ?! E9;
+    nfail += test_adam7(@out) ?! E9;
+    nfail += test_bad_filter(@out) ?! E9;
+    nfail += test_wide(@out) ?! E9;
+    // last, so an overflow trap in passes() at the int32 edge cannot hide the rest
+    int32[7]:ew = [268435456i32, 268435456i32, 536870912i32, 536870912i32, 1073741824i32, 1073741823i32, 2147483647i32];
+    int32[7]:eh = [268435456i32, 268435456i32, 268435456i32, 536870912i32, 536870912i32, 1073741824i32, 1073741823i32];
+    nfail += test_passes_edge(@out, 2147483647i32, 2147483647i32, ew, eh) ?! E9;
+    int32[7]:h1 = [1i32, 1i32, 0i32, 1i32, 0i32, 1i32, 0i32];
+    nfail += test_passes_edge(@out, 2147483647i32, 1i32, ew, h1) ?! E9;
+    int32[7]:w1 = [1i32, 0i32, 1i32, 0i32, 1i32, 0i32, 1i32];
+    nfail += test_passes_edge(@out, 1i32, 2147483647i32, w1, eh) ?! E9;
+    if (nfail > 0i32) {
+        nio_line(@out, `seam rows: &{nfail} FAILED`) ?! E9;
+        nio_end(@out) ?! E9;
+        exit 1i32;
+    }
+    nio_line(@out, "seam rows: all cases passed") ?! E9;
+    nio_end(@out) ?! E9;
+    exit 0i32;
+};
+
+// Names every §1 constant and the runtime's own errors, so the suite builds
+// whichever of them the part can raise. 10 + n for the §1 constants.
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)              { exit 9i32; },
+        (BadSignature)    { exit 11i32; },
+        (BadIhdr)         { exit 12i32; },
+        (OverLimit)       { exit 13i32; },
+        (CrcMismatch)     { exit 14i32; },
+        (ChunkTooLarge)   { exit 15i32; },
+        (ChunkOrder)      { exit 16i32; },
+        (DuplicateChunk)  { exit 17i32; },
+        (UnknownCritical) { exit 18i32; },
+        (MissingPlte)     { exit 19i32; },
+        (TruncatedInput)  { exit 20i32; },
+        (BadZlibHeader)   { exit 21i32; },
+        (AdlerMismatch)   { exit 22i32; },
+        (BadBlockType)    { exit 23i32; },
+        (BadStoredLength) { exit 24i32; },
+        (TooManyCodes)    { exit 25i32; },
+        (BadLengthCode)   { exit 26i32; },
+        (RepeatNoPrev)    { exit 27i32; },
+        (RepeatOverflow)  { exit 28i32; },
+        (BadLitLengths)   { exit 29i32; },
+        (BadDistLengths)  { exit 30i32; },
+        (MissingEndBlock) { exit 31i32; },
+        (BadCode)         { exit 32i32; },
+        (DistanceTooFar)  { exit 33i32; },
+        (BadFilter)       { exit 34i32; },
+        (IdatTooShort)    { exit 35i32; },
+        (IntOverflow)       { exit 80i32; },
+        (DivByZero)         { exit 81i32; },
+        (DivOverflow)       { exit 82i32; },
+        (ShiftRange)        { exit 83i32; },
+        (LimitViolated)     { exit 84i32; },
+        (DecreasesViolated) { exit 85i32; },
+        (OutOfBounds)       { exit 90i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};
+

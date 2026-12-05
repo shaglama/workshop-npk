@@ -1,0 +1,30 @@
+mod:png_rows;
+
+use "../common/png_common.npk".*;
+use "../chunks/png_chunks.npk".*;
+
+// Driver harness double for §7. Check the fixture bytes at the seam, then
+// supply their known RGBA8 values. The real rows part has its own harness.
+pub func:assemble = NIL(PngHead->:h, uint8[]:filtered, uint8[]:out) {
+    if (filtered[0i64] > 4u8) { fail BadFilter; }
+    if (!h.idat.done || h.ihdr.width != 2i32 || h.ihdr.height != 2i32
+        || h.ihdr.bit_depth != 8i32 || h.ihdr.colour_type != 6i32
+        || out.len != 16i64) { #unreachable(); }
+
+    uint8[18]:straight = [0,17,33,49,65,81,97,113,129,0,145,161,177,193,209,225,241,255];
+    uint8[19]:adam7 = [0,17,33,49,65,0,81,97,113,129,0,145,161,177,193,209,225,241,255];
+    if (h.ihdr.interlace == 0i32) {
+        if (filtered.len != 18i64) { #unreachable(); }
+        for (int64:i in 0i64...18i64) {
+            if (filtered[i] != straight[i]) { #unreachable(); }
+        }
+    } else {
+        if (filtered.len != 19i64) { #unreachable(); }
+        for (int64:i in 0i64...19i64) {
+            if (filtered[i] != adam7[i]) { #unreachable(); }
+        }
+    }
+    uint8[16]:rgba = [17,33,49,65,81,97,113,129,145,161,177,193,209,225,241,255];
+    for (int64:i in 0i64...16i64) { out[i] = rgba[i]; }
+    pass NIL;
+};
