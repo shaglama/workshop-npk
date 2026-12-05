@@ -1,12 +1,19 @@
 # PNG + Inflate
 
 A static PNG decoder with its own Inflate, written in Nitpick.
-The decoding path is a port of libspng v0.7.4's, and the Inflate
-is a port of Mark Adler's puff 2.3 (raw RFC 1951; the RFC 1950
-wrapper is new code). The format reference is the W3C PNG Third
-Edition (24 June 2025); where libspng and the specification
-differ, the specification wins and the difference is recorded in
-`NOTES.md`.
+The decoding path is a port of libspng v0.7.4's (libspng is by
+Randy — GitHub randy408 — as its licence names him), and the
+Inflate is a port of Mark Adler's puff 2.3 (raw RFC 1951; the
+RFC 1950 wrapper is new code). The format reference is the W3C
+PNG Third Edition (24 June 2025); where libspng and the
+specification differ, the specification wins and the difference
+is recorded in `NOTES.md`.
+
+This is a personal side project, as the [root
+README](../README.md) puts it for the whole workshop: built
+carefully and tested, but it has not been through the
+Alternative Intelligence Liberation Platform's full audit and
+vetting process.
 
 - `PLAN.md` — the scope decisions and the limits.
 - `INTERFACES.md` — the frozen contract the parts were written
@@ -33,7 +40,21 @@ recorded rules. Every part also passed its own harness and seam
 suite on the manager's independent re-runs before it was
 credited.
 
+## Memory
+
+The limits in `PLAN.md` bound what a decode asks for, not what
+the process can supply: at this compiler pin a `List`
+allocation cannot fail as an error, so a file within the limits
+whose decode needs more memory than the machine has exits
+through the failsafe (`HeapOom`) instead of being refused.
+Limits that fit the machine are the defence today. The language
+decision D-382 (fallible allocation) is the fix; `NOTES.md`
+keeps the case open as "waits on D-382".
+
 ## Credits
+
+The originals: libspng by Randy (GitHub randy408); puff by Mark
+Adler; PngSuite by Willem van Schaik.
 
 Planning, contract, queue and this project's management: Muse
 (Meta). Parts: bits — Sol (OpenAI); inflate — Astra (OpenAI);

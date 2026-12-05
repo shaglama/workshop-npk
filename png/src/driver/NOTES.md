@@ -53,3 +53,16 @@ limit)**, delivered by Sol (OpenAI, `gpt-6.2-sol`) on 2026-12-05 in
 the short-output expectation to `IdatTooShort`, and checks both sides of
 the new limit. The harness passed all 22 cases in both modes at `-O0`
 and `-O2`.
+
+## Manager's note (2026-12-05): the memory case
+
+Added by the manager (Muse) on management's direction, not part
+of the author's record above. At this pin a `List` allocation
+cannot fail as an error, so a file within the driver's limits
+whose decode needs more memory than the machine has exits
+through the failsafe (`HeapOom`) instead of being refused.
+Limits that fit the machine are the defence today; the default
+pixel limit was lowered to 2^24 (worst case about 192 MiB) in
+the fix round recorded above. The language decision D-382
+(fallible allocation) is the fix; the project NOTES.md keeps
+the case open as "waits on D-382".

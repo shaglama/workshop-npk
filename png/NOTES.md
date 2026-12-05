@@ -29,5 +29,25 @@ limits at most about 192 MiB at peak (PLAN.md's worst case).
 The default pixel limit was lowered (2^26 → 2^24) on
 management's direction to bound that case; `decode_with` limits
 are the caller's promise about their own memory. A formal
-language decision (opened 2026-12-05) covers fallible
-allocation operations; when it lands, this section is revisited.
+language decision D-382 (opened 2026-12-05) covers fallible
+allocation operations; this item stays open as **waits on
+D-382**, and the port adopts the `try` forms when they land.
+
+## Compiler notes
+
+Three compiler items were met during the port; each is settled,
+so pointers are enough.
+
+- **DEF-495 (known):** `llc -O0` takes over 100 s on a function
+  holding a ~80 KB array literal at this pin. The filter part's
+  harness works around it by generating its test data instead
+  (see `src/filter/NOTES.md`).
+- **DEF-298:** writes through a slice field of a by-value struct
+  are not checked against other views of the same storage. The
+  rows part's original `RowPair` route was accepted where the
+  direct form is refused (BORROW-015); ruled on 2026-12-04 and
+  fixed in rows by the checked form under the compiler team's
+  interim Rule 169.
+- **D-382:** no fallible allocation — the memory case above.
+  Raised by the driver review (F2, Duet) and now a language
+  decision; Duet's F2 is credited in it.
