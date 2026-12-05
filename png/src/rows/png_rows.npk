@@ -115,14 +115,6 @@ func:scatter = NIL(PngHead->:h, uint8[]:src, uint8[]:out, int64:first,
     pass NIL;
 };
 
-// These half-open slices meet at pos. Passing the pair together lets
-// unfilter borrow the current row for writing and the previous row for reading.
-struct:RowPair = { uint8[]:previous; uint8[]:current; };
-
-func:unfilter_pair = NIL(RowPair:rows, int32:bpp) {
-    pass (relay unfilter(rows.current, rows.previous, bpp));
-};
-
 pub func:assemble = NIL(PngHead->:h, uint8[]:filtered, uint8[]:out) {
     Ihdr:ih = h.ihdr;
     Pass[7]:ps = raw passes(ih);
@@ -135,11 +127,18 @@ pub func:assemble = NIL(PngHead->:h, uint8[]:filtered, uint8[]:out) {
         int64:w = sub.w => int64;
         int64:stride = 1i64 + (w * (bits => int64) + 7i64) / 8i64;
         int64:step = (sub.dx => int64) * 4i64;
+        int64:prev_capacity = is (sub.h > 1i32) : stride - 1i64 : 0i64;
+        List<uint8>:previous = raw list_init::<uint8>(prev_capacity);
         for (int32:j in 0i32...sub.h) {
             int64:row_end = pos + stride;
-            int64:prev = pos;
-            if (j > 0i32) { prev = pos - stride + 1i64; }
-            discard(relay unfilter_pair(RowPair{ previous: filtered[prev...pos], current: filtered[pos...row_end] }, bpp));
+            if (j > 0i32) {
+                // Copy reconstructed data bytes before lending the current row for writing.
+                drop list_clear(@previous);
+                for (uint8:byte in filtered[pos - stride + 1i64...pos]) {
+                    drop list_push(@previous, byte);
+                }
+            }
+            discard(relay unfilter(filtered[pos...row_end], previous[0i64...previous.count], bpp));
 
             int64:y = (sub.y0 + j * sub.dy) => int64;
             int64:first = (y * (ih.width => int64) + (sub.x0 => int64)) * 4i64;
