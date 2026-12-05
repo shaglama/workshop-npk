@@ -103,19 +103,33 @@ file over a limit is refused with `OverLimit`, never a trap.
 | Limit | Value | Basis |
 |---|---|---|
 | Max width, max height | 2^24 each | PNG's own field maximum is 2^31 − 1; this is the decoder's stated cap |
-| Max pixels (width × height) | 2^26 | RGBA8 output is then at most 2^28 bytes (256 MiB) |
+| Max pixels (width × height) | 2^24 | RGBA8 output is then at most 2^26 bytes (64 MiB). Lowered from 2^26 on 2026-12-05 (management's direction after the driver review's F2): the default worst case is the memory a caller who never thinks about limits implicitly promises |
 | Filtered size | exact, computed from IHDR geometry | Sum over Adam7 passes of (1 + row bytes) × rows; Inflate writes into a buffer of exactly this size |
 | PLTE / tRNS bodies | structural maxima (768 / 256 + fixed fields) | Longer is a format error, not an allocation |
 | IDAT data | streamed, never accumulated | Inflate pulls it through the seam; the caller's input buffer is the only copy |
 | Chunk length field | ≤ 2^31 − 1 (spec) | Bodies are streamed or skipped, never staged whole (PLTE/tRNS excepted, bounded above) |
 
-The worst case these limits allow: at 2^26 pixels of 16-bit
-RGBA the filtered buffer is about 2^29 bytes and the output
-2^28, or about 768 MiB at peak. That is the honest price of the
+The worst case these limits allow: at 2^24 pixels of 16-bit
+RGBA the filtered buffer is about 2^27 bytes and the output
+2^26, or about 192 MiB at peak. That is the honest price of the
 stated limits, and it is why the refusal tests matter: the
 limit tests must show that a file over a limit is refused
 before anything image-sized is allocated — the refusal path
 itself allocates nothing beyond the chunk walk.
+
+**Memory is the one case the limits cannot refuse.** At this
+pin a `List` allocation cannot fail as an error: `list_init`
+is `never fails`, and an allocation the process cannot supply
+traps `HeapOom` through the failsafe. So `decode` needs room
+for its worst case (above, under the defaults); a caller who
+cannot promise that room uses `decode_with` with limits their
+memory budget affords — raised or lowered limits are the
+caller's promise about memory. This is a language gap, not a
+port choice: a formal language decision (opened 2026-12-05)
+covers fallible allocation operations that hand the program an
+error it can refuse with; until it lands, the trap case is
+documented here and in png/NOTES.md, and the "never a trap"
+wording in this project means the input checks, not memory.
 
 ## The parts
 
@@ -192,3 +206,4 @@ keeps going. puff's notice and libspng's LICENSE go whole into
 original. The author runs the teams on spare capacity and pauses
 whenever the compiler work needs them; every step ends in a
 commit with its tests, so a pause loses nothing.
+

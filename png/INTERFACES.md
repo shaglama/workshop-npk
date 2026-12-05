@@ -24,6 +24,11 @@ Conventions, as in the CommonMark contract:
   `error:`, as the pin's library declares them.)
 - No part traps on untrusted input. Any input that cannot be
   decoded is an error, raised before the invalid state is used.
+  The one exception at this pin is memory itself: a `List`
+  allocation cannot fail as an error (`list_init` is
+  `never fails`), so an allocation the process cannot supply
+  traps `HeapOom`. The limits bound what a part asks for, not
+  what the process can supply — see PLAN.md's limits section.
 
 ## 1. `png_common` — the errors and the limits (a leaf module)
 
@@ -64,7 +69,7 @@ pub error:IdatTooShort;    // IDAT data ends before the zlib stream
 
 pub struct:Limits = {
     int32:max_dim;         // PLAN.md default 2^24
-    int64:max_pixels;      // PLAN.md default 2^26
+    int64:max_pixels;      // PLAN.md default 2^24
 };
 ```
 
