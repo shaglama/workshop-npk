@@ -42,6 +42,7 @@ func:main = int32(cstring[]:argv) {
     fixed uint8[]:bytes = string_bytes(fixture.value);
     fixed uint8[]:want = string_bytes(expected.value);
     if (bytes.len < 5i64) { exit 1i32; }
+    if (bytes[4i64] > 3u8) { exit 1i32; }
 
     // Little-endian uint32 consumed count, source selector, then input bytes.
     int64:consumed = 0i64;
@@ -71,6 +72,7 @@ func:main = int32(cstring[]:argv) {
 };
 
 func:failsafe = int32(Error:e) {
+    // The pin's reachability check requires reachable errors to be named.
     pick (e) {
         (OutOfBounds) { exit 71i32; },
         (IntOverflow, ShiftRange, DecreasesViolated, Unreachable,

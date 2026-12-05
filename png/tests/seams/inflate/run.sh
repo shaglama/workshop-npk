@@ -1,4 +1,5 @@
 #!/bin/sh
+# Builds and runs the png_inflate seam tests at -O0 and -O2.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

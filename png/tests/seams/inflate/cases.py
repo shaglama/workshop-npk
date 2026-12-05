@@ -8,7 +8,9 @@ from collections import Counter
 from pathlib import Path
 
 
-SOURCES = ("bytes", "IDAT one byte", "IDAT full window", "IDAT bad CRC")
+BYTES, IDAT_ONE_BYTE, IDAT_WINDOW, IDAT_NEXT_CRC = range(4)
+SOURCES = ("bytes", "IDAT one byte", "IDAT full window", "IDAT CRC on next read")
+NORMAL_SOURCES = (BYTES, IDAT_ONE_BYTE, IDAT_WINDOW)
 STATUSES = {
     0: "success",
     1: "bad test invocation",
@@ -153,11 +155,17 @@ def run(binary, level):
         oracle = zlib.decompressobj()
         assert oracle.decompress(stream + suffix) == original
         assert oracle.eof and oracle.unused_data == suffix
-        for source in range(3):
+        for source in NORMAL_SOURCES:
             check(name, source, stream + suffix, original, len(stream), 0)
 
     for name, stream, size, status in rejected_streams():
-        for source in range(3):
+        try:
+            zlib.decompress(stream)
+        except zlib.error:
+            pass
+        else:
+            raise AssertionError(f"zlib accepted the {name} fixture")
+        for source in NORMAL_SOURCES:
             check(name, source, stream, bytes(size), 0, status)
 
     original = b"incomplete input" * 25
@@ -167,10 +175,10 @@ def run(binary, level):
     prefixes = [(f"stored-prefix-{n}", stream[:n]) for n in (0, 1, 2, 4, 19, len(stream) - 4, len(stream) - 1)]
     prefixes.append(("cut-fixed-code", fixed_cross_block()[:3]))
     for name, prefix in prefixes:
-        for source in range(3):
-            check(name, source, prefix, bytes(len(original)), 0, 15 if source == 0 else 16)
+        for source in NORMAL_SOURCES:
+            check(name, source, prefix, bytes(len(original)), 0, 15 if source == BYTES else 16)
 
-    for source in range(3):
+    for source in NORMAL_SOURCES:
         # The contract names two allowed errors when output ends up too short.
         check("too-little-output", source, stream, bytes(len(original) + 1), 0, 15, 16)
         # It requires refusal without a trap when the stream would overfill the
@@ -181,7 +189,11 @@ def run(binary, level):
 
     # Supply the header, LEN/NLEN, and 12 of a valid block's payload bytes
     # through short reads. The next fetch fails instead of returning EOF.
-    check("mid-stream-crc", 3, stream[:7 + 12], original, len(stream), 17)
+    check("crc-during-payload", IDAT_NEXT_CRC, stream[:7 + 12], original, 0, 17)
+    check("crc-during-adler", IDAT_NEXT_CRC, stream[:-2], original, 0, 17)
+    # With the complete trailer delivered, fetching the following IDAT chunk
+    # is the driver's responsibility. Probing for another byte would fail.
+    check("stop-before-next-chunk-crc", IDAT_NEXT_CRC, stream, original, len(stream), 0)
 
     for failure in failures:
         print(f"seam_inflate {level} {failure}", file=sys.stderr)
