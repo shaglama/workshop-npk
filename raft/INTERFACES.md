@@ -1,7 +1,9 @@
 # Raft — the interface contract
 
 By Muse Wonder (Meta), project manager. Draft, Mon 2026-12-07 —
-for management's review; not yet frozen. Companion to `PLAN.md`.
+for management's review; not yet frozen. Revised the same day
+against management's review of PR #17 (see the reply on the PR
+for the item-by-item record). Companion to `PLAN.md`.
 Compiler pin `3e566d30`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
@@ -27,11 +29,17 @@ Conventions:
   handler returns. The shells (§§5–7) are the only async code.
 - Every fallible function fails with one of the `error:`
   constants of §1 and with nothing else. Each section lists the
-  constants its functions may raise. **Message-level refusals
-  are values, not errors**: a vote not granted and an
-  AppendEntries that fails the log check are fields of the
-  response message, exactly as the C returns them in its
-  response structs.
+  constants its functions may raise. **Refusals are values,
+  not errors — the one rule, with no exceptions in this
+  contract**: a vote not granted, an AppendEntries that fails
+  the log check, a submit to a non-leader, a second voting
+  change, an illegal change, a snapshot already in progress —
+  each is a field or a variant of a response value, exactly as
+  the C returns them in its response structs and return codes.
+  No `error:` constant names a protocol refusal; the §1 set is
+  only what is left when refusals are values: unusable
+  configuration, a stated limit exceeded, a durability
+  failure, a log index out of range.
 - An `async` function can never be `never fails` (CONCURRENCY
   §2.1, rule 2 — the executor can fail a task independently of
   its body), so every task function in this contract is
@@ -89,13 +97,8 @@ the seeded RNG, so no part imports another part for them.
 ```
 mod:raft_common;
 
-pub error:NotLeader;      // a submit reached a non-leader (C: RAFT_ERR_NOT_LEADER)
-pub error:CfgInProgress;  // a voting change is already in flight (C: RAFT_ERR_ONE_VOTING_CHANGE_ONLY)
-pub error:BadCfgChange;   // the change itself is illegal: remove of a voter,
-                          // unknown or duplicate node, self as target of add
 pub error:BadConfig;      // a Config/Limits value is unusable (election timeout 0,
                           // cluster of 0, a limit of 0 where 0 is meaningless)
-pub error:SnapshotBusy;   // a snapshot is already in progress (C: RAFT_ERR_SNAPSHOT_IN_PROGRESS)
 pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before allocation
 pub error:StoreFailed;    // the store refused a durability operation
 pub error:LogRange;       // a log index outside the live range reached raft_log
@@ -113,6 +116,12 @@ pub struct:Config = {
     int64:request_ms;     // heartbeat interval
     int64:seed;           // this node's RNG seed (derived from the run seed, §7)
     Limits:limits;
+    List<Member>:bootstrap;
+                          // the static initial membership, self included.
+                          // Read by node_new ONLY when the store image is
+                          // fresh (no snapshot, no entries); ignored for any
+                          // image that carries state (§4). Only id and
+                          // voting are read; the flags are set committed.
 };
 ```
 
@@ -123,13 +132,14 @@ C's `log_get_node_id` callback exists only because the library
 cannot read its own entries' payloads, and it disappears here.
 
 ```
-pub enum:EntryKind = { Normal; AddNonVoting; AddVoting; Demote; Remove; };
+pub enum:EntryKind = { Normal; NoOp; AddNonVoting; AddVoting; Demote; Remove; };
 
 pub struct:Entry = {
     int64:term;
     int64:id;          // host-chosen identity, as in the C (the log fuzzer
-                       // and the simulator's checks rely on it); 0 is the
-                       // election no-op's reserved id (R6, §4)
+                       // and the simulator's checks rely on it); meaningful
+                       // for Normal entries only — the election no-op is
+                       // its own kind (NoOp, R6 in §4), not an id
     EntryKind:kind;
     int32:node;        // the membership target when kind != Normal; 0 for Normal
     buffer:data;       // the payload when kind == Normal; empty otherwise
@@ -192,8 +202,9 @@ keeps the pending table; the core reports index outcomes in
 pub enum:SubmitResp = {
     Appended(int64);            // the log index assigned
     RefusedNotLeader(int32);    // the known leader, 0 if none
-    RefusedCfgBusy;             // CfgInProgress, as a value for submitters
-    RefusedBadCfg;              // BadCfgChange, as a value for submitters
+    RefusedCfgBusy;             // a voting change is already in flight
+    RefusedBadCfg;              // the change itself is illegal (remove of a
+                                // voter, unknown or duplicate node)
     Committed(int64);
     Overwritten(int64);
 };
@@ -212,7 +223,8 @@ union, never several channels polled.
 ```
 pub struct:SnapCmd = { Channel<bool, 3i32, 1i64>:reply; };
     // TakeSnapshot's acknowledgement: true = snapshot stored,
-    // false = refused (SnapshotBusy), as a value.
+    // false = refused (one already in progress) or superseded
+    // before it completed, as a value (§5).
 
 pub enum:NodeMsg = {
     Peer(Envelope);
@@ -231,9 +243,9 @@ pub struct:NodeEndpoints = {
 };
 ```
 
-The state-machine seam. Apply and snapshot requests share one
-channel (fan-in again); the node is told apart from other
-senders by `from`. A snapshot request carries its reply
+The state-machine seam. Apply, snapshot requests and restores
+share one channel (fan-in again); the node is told apart from
+other senders by `from`. A snapshot request carries its reply
 endpoint; the state machine answers with the serialised state
 **as of the requested point** — the node sends the `Apply`
 messages for everything up to that point first, and the state
@@ -252,7 +264,13 @@ pub struct:SnapReq = {
 
 pub struct:SnapData = { buffer:data; };
 
-pub enum:SmMsg = { Apply(ApplyItem); SnapReq(SnapReq); };
+pub struct:SnapRestore = {
+    int64:last_idx;
+    int64:last_term;
+    buffer:data;       // the snapshot bytes; empty when the point is 0
+};
+
+pub enum:SmMsg = { Apply(ApplyItem); SnapReq(SnapReq); Restore(SnapRestore); };
 pub struct:SmIn  = { int32:from; SmMsg:msg; };
 ```
 
@@ -266,8 +284,16 @@ formats nothing.
 ```
 pub enum:Event = {
     Membership(int32, bool);   // node id, true = added / false = removed
-    SufficientLogs(int32);     // a non-voting node has caught up (§6, R10)
-    LeaderChanged(int32);      // the known leader, 0 = none
+    SufficientLogs(int32);     // a non-voting node has caught up (§4, R10)
+    LeaderChanged(int32, int64);
+                               // the known leader (0 = none) and the term
+                               // of the claim; emitted by followers too —
+                               // the election-safety check reads only the
+                               // events whose sender is the leader named
+                               // (leaders' own claims, §7)
+    TickAck;                   // the node has finished a Tick (§7's barrier);
+                               // sent under the never-drop policy (§5), unlike
+                               // the advisory events above
     Log(int32);                // a code from the core part's table
 };
 
@@ -358,6 +384,9 @@ pub func:store_image = Store(Store->:s) never fails;
 pub func:persist_term = NIL(Store->:s, int64:term);
     // Sets the term and clears the vote to -1, durably and
     // atomically, before returning (the C's persist_term).
+    // Called ONLY when the term rises, under the general rule
+    // (§4): this is the one place the vote is ever cleared, so
+    // no vote is ever wiped within a term (R5).
     // May fail: StoreFailed.
 
 pub func:persist_vote = NIL(Store->:s, int32:vote);
@@ -386,11 +415,17 @@ pub func:store_clear = NIL(Store->:s);
 pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx,
                                    int64:last_term,
                                    List<Member>:members,
-                                   buffer:data);
-    // Records a taken snapshot; data moves in. The mirror is
-    // not compacted by this call — compaction is the log's
-    // store_poll sequence, driven by raft_log (§3), so the two
-    // copies compact in step. May fail: StoreFailed, OverLimit.
+                                   move buffer:data);
+    // Records a snapshot — taken (§4) or installed (R5); data
+    // moves in. The call also re-bases the mirror: base becomes
+    // last_idx and the snapshot fields are set, so an image read
+    // after this call reports the new point even if the entry
+    // deletions below have not run yet — mirrored entries at or
+    // below base are dead and node_new ignores them (§4). The
+    // live entries above the point are deleted by the log's
+    // store_poll / store_clear sequence, driven by raft_log
+    // (§3), so the two copies compact in step.
+    // May fail: StoreFailed, OverLimit.
 ```
 
 Reload does **not** replay through these functions. The C's
@@ -435,7 +470,7 @@ pub func:log_count = int64(Log->:l) never fails;
 pub func:log_current_idx = int64(Log->:l) never fails;
     // base + count: the last live index, or base when empty.
 
-pub func:log_append = NIL(Log->:l, Store->:s, Entry:e);
+pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e);
     // Appends e (moved in) at current_idx + 1, firing
     // store_offer. On StoreFailed the entry is not appended and
     // the log is unchanged. May fail: StoreFailed, OverLimit
@@ -450,7 +485,12 @@ pub func:log_batch_copy = List<Entry>(Log->:l, int64:from_idx,
                                       int32:max);
     // Owned copies of up to max entries starting at from_idx
     // (fewer at the log's end). This is how AppendEntries
-    // batches are built. May fail: LogRange (from_idx outside
+    // batches are built; a batch is cut by count (max_batch)
+    // AND by bytes: the total payload in one batch never
+    // exceeds max_snapshot, so no peer message — batch or
+    // snapshot — is larger than the snapshot limit (32 entries
+    // at the 1 MiB payload limit would otherwise make a
+    // 32 MiB message). May fail: LogRange (from_idx outside
     // base+1 .. current_idx+1).
 
 pub func:log_term_at = int64(Log->:l, int64:idx);
@@ -530,34 +570,54 @@ pub struct:Node = {
     Rng:rng;
 };
 
-pub func:node_new = Node(Config:cfg, Store:img);
-    // Builds a node from a store image: term and vote from the
-    // image; if the image holds a snapshot, the membership is
-    // the snapshot's, the log's floor is the snapshot point,
-    // and commit and last-applied start there; the mirrored
-    // entries are loaded into the log WITHOUT firing store
-    // calls (§2). A fresh image (store_new) yields the C's
-    // fresh server: term 0, follower, empty log, no peers —
-    // static configuration (adding every node, self included)
-    // is the host's, through node_add_peer below, exactly as
-    // the C requires raft_add_node for each.
+pub func:node_new = Node(Config:cfg, move Store:img);
+    // Builds a node from a store image (moved in and consumed):
+    // term and vote from the image; the mirrored entries are
+    // loaded into the log WITHOUT firing store calls (§2).
+    // Membership comes from exactly one of three sources, in
+    // this order:
+    //   - the image holds a snapshot: the membership is the
+    //     snapshot's, the log's floor is the snapshot point,
+    //     and commit and last-applied start there;
+    //   - else the image holds entries: the log's membership
+    //     entries are REPLAYED in index order as the log loads,
+    //     each taking effect as if appended (the membership
+    //     rules below), so a restarted node has its peers back
+    //     and an unapplied voting change leaves cfg_change_idx
+    //     set, exactly as R7 requires of the reload path;
+    //   - else the image is fresh: the membership is
+    //     Config.bootstrap, every member committed — the C's
+    //     static configuration, where the host adds every node,
+    //     self included, before anything runs.
     // May fail: BadConfig.
 
-pub func:node_add_peer = NIL(Node->:n, int32:id, bool:self,
-                             bool:voting);
-    // Static configuration and snapshot membership loading.
-    // Adding an existing non-voting id as voting promotes it
-    // (the C's rule). May fail: BadCfgChange, OverLimit
-    // (Limits.max_nodes).
+pub func:node_add_peer = bool(Node->:n, int32:id, bool:self,
+                              bool:voting);
+    // Static configuration and snapshot membership loading, for
+    // hosts and tests building a node by hand. Adding an
+    // existing non-voting id as voting promotes it (the C's
+    // rule). The answer is the refusal rule of §1: true =
+    // added or promoted; false = refused (duplicate, unknown
+    // form, self misuse) — a value, not an error.
+    // May fail: OverLimit (Limits.max_nodes).
 ```
+
+**The general rule** (the paper's Rules for All Servers, and
+the C's everywhere except at R5's site): when any peer message
+carries a term higher than `current_term`, the node first
+persists the new term — `persist_term`, which clears the vote
+— becomes follower, and only then handles the message. No
+handler raises the term in any other way, and nothing clears
+the vote except that call. R5 is this rule applied to snapshot
+install, where the C breaks it.
 
 The handlers. Each takes the store by pointer (the shell
 holds the guard; §5) and appends to `fx`. None of them sends,
 applies or reports anything except through `fx`.
 
 ```
-pub func:node_on_peer = NIL(Node->:n, Store->:s, Envelope:env,
-                            Effects->:fx);
+pub func:node_on_peer = NIL(Node->:n, Store->:s,
+                            move Envelope:env, Effects->:fx);
     // Dispatches on env.msg to the six peer-message handlers:
     // the four C recv functions, plus InstallSnapshot and its
     // response. Responses the C builds through out-parameters
@@ -576,9 +636,19 @@ pub func:node_on_tick = NIL(Node->:n, Store->:s,
     // entries (apply is lazy, as in the C: commit and apply
     // are separate events, and applies are emitted here, in
     // index order, through fx.sm). May fail: StoreFailed.
+    //
+    // The snapshot trigger lives on this path and on the
+    // submit path — on EVERY path that builds an AppendEntries
+    // for a peer: if the peer's next_idx has fallen to or
+    // below the log's base, the entries it needs no longer
+    // exist (log_batch_copy would fail LogRange), and the core
+    // emits an InstallSnapshot carrying the store's current
+    // snapshot instead (the C's trigger, raft_server.c
+    // l.901-904, where next_idx < snapshot_last_idx sends the
+    // snapshot rather than a batch).
 
 pub func:node_on_submit = SubmitResp(Node->:n, Store->:s,
-                                     Entry:e, Effects->:fx);
+                                     move Entry:e, Effects->:fx);
     // raft_recv_entry. On a leader: appends (firing the store
     // through the log) and returns Appended(idx); the entry is
     // replicated by the usual AE paths. On a non-leader:
@@ -588,13 +658,14 @@ pub func:node_on_submit = SubmitResp(Node->:n, Store->:s,
     // the submitter is another task, and refusal is its normal
     // case. May fail: StoreFailed, OverLimit.
 
-pub func:node_on_take_snapshot = NIL(Node->:n, Store->:s,
+pub func:node_on_take_snapshot = bool(Node->:n, Store->:s,
                                       Effects->:fx);
-    // Begins a snapshot at the current commit point: refuses
-    // (as the SnapCmd acknowledgement value, §5) when one is in
-    // progress or there is nothing past the log's base to
-    // compact (the C's rules). Applies everything up to
-    // commit_idx (through fx.sm), records (snap_idx,
+    // Begins a snapshot at the current commit point. The answer
+    // is the refusal rule of §1, as a value: false when one is
+    // already in progress or there is nothing past the log's
+    // base to compact (the C's rules) — the shell answers the
+    // SnapCmd with it at once (§5). On true: applies everything
+    // up to commit_idx (through fx.sm), records (snap_idx,
     // snap_term), and appends the SnapReq to fx.sm. While a
     // snapshot is in progress the node starts no elections and
     // refuses voting changes, as the C does; messages are
@@ -602,13 +673,21 @@ pub func:node_on_take_snapshot = NIL(Node->:n, Store->:s,
     // exactly why R2 is stated the way it is.
     // May fail: StoreFailed.
 
-pub func:node_on_snapshot_data = NIL(Node->:n, Store->:s,
-                                     SnapData:d, Effects->:fx);
+pub func:node_on_snapshot_data = bool(Node->:n, Store->:s,
+                                      move SnapData:d,
+                                      Effects->:fx);
     // Completes the snapshot begun above: saves the bytes and
     // membership through store_save_snapshot and compacts the
-    // log TO THE SNAPSHOT POINT (R2). On a leader, peers whose
+    // log TO THE SNAPSHOT POINT (R2). The answer is what the
+    // shell reports on the SnapCmd: true = stored. If an
+    // install (R5) moved the log's base past the recorded
+    // point while the snapshot was being built, the snapshot
+    // was superseded: the data is dropped, nothing is saved,
+    // and the answer is false. On a leader, peers whose
     // next_idx fell behind the point are sent InstallSnapshot
-    // through fx.send. May fail: StoreFailed, OverLimit.
+    // through fx.send — one instance of the trigger stated
+    // with node_on_tick below.
+    // May fail: StoreFailed, OverLimit.
 ```
 
 Read-only queries (the C's getters, trimmed to what the shell,
@@ -644,20 +723,63 @@ points is a defect in the test.
   per peer into `fx.send`; the shell's per-envelope outcome
   cannot reach back into the list. There is no
   send-to-all function to stop early.
-- **R5 — snapshot install persists its term** (8.2.5).
-  Installing a snapshot whose point is newer than the node's
-  own: the node first adopts `term = max(current_term,
-  snap_term)` and the cleared vote **through `persist_term`**,
-  then clears and re-floors the log, raises commit and
-  last-applied to the point, replaces the membership, and
-  only then emits `InstallSnapshotResp`. A snapshot whose
-  point is not newer is answered `success = false`. The term
-  never moves backwards, in memory or on disk, and the two
-  never disagree.
+- **R5 — installing a snapshot never touches the term or
+  the vote** (8.2.5). The C's `raft_begin_load_snapshot` sets
+  `current_term = last_included_term` and `voted_for = -1`
+  directly (raft_server.c l.1383-1384): a term set without
+  the general rule, possibly backwards, and a vote wiped
+  mid-term — a duplicated or delayed RequestVote, which the
+  fault model produces, can then win a second vote in the
+  same term. The port's install does neither. The message's
+  term is handled by the general rule (§4) before the
+  handler runs, like every other message's; the install
+  itself changes no term and clears no vote.
+  The install proper, in order:
+  1. **Staleness.** The snapshot's point is *newer* iff its
+     `last_idx` exceeds the node's own snapshot point
+     (`snap_idx` in the store image). A point at or behind
+     the node's own, or behind `last_applied` (installing it
+     would roll back applied state — the C's own guard), is
+     stale: the node answers `success = false` and changes
+     nothing.
+  2. **Retain or discard** (the paper's Figure 13, step 6).
+     If the log holds an entry at the snapshot's `last_idx`
+     whose term equals its `last_term`, the entries after
+     the point are kept and the log is polled to the point;
+     otherwise the whole log is cleared. A duplicated old
+     snapshot therefore cannot wipe entries the follower has
+     already acknowledged beyond the point.
+  3. **Persist before replying.** `store_save_snapshot`
+     records the snapshot and re-bases the mirror (§2); the
+     log's poll/clear of step 2 fires the mirror's entry
+     deletions; the membership is replaced by the snapshot's;
+     commit and last-applied rise to the point; a
+     `Restore` (§1) goes to the state machine through fx.sm;
+     and only then is `InstallSnapshotResp` emitted.
+  `success = false` is the port's own field (the paper's RPC
+  returns only a term; the C's host path has the equivalent
+  in its return codes), and it means exactly *not installed:
+  stale, or already held*. The leader's rule on receiving it:
+  the follower already holds a snapshot at or past the point
+  sent, so the leader sets that peer's match/next from the
+  response's `last_idx` and resumes with AppendEntries from
+  there — it does **not** resend the snapshot. (Without this
+  rule a stale answer could cost a 16 MiB resend per
+  heartbeat.)
+  An InstallSnapshot arriving while the node's own snapshot
+  is in progress is installed the same way; the install
+  cancels the in-progress snapshot (its point is superseded),
+  and the late `SnapData` is dropped by
+  `node_on_snapshot_data`'s own rule (§4).
 - **R6 — a leader commits its own term before configuring**
   (8.2.8, 6.2 item 1). On becoming leader the node appends a
-  no-op entry (kind Normal, empty payload, id 0) in its own
-  term. A config submit while no entry of the leader's
+  no-op entry in its own term: kind `NoOp` (§1), empty
+  payload. The no-op is applied like any entry — last-applied
+  advances over it — but it is not a state-machine command:
+  the simulator's checker exempts non-Normal kinds from its
+  entry-id sequence (§7), so a second election's no-op cannot
+  fail the run the way an id-0 Normal entry would. A config
+  submit while no entry of the leader's
   current term is committed is refused `RefusedCfgBusy`.
 - **R7 — the in-flight marker names the change itself**
   (8.2.6, 6.2 item 3). `cfg_change_idx` is set to the change
@@ -695,9 +817,10 @@ are *voting changes*: one may be in flight
 (`RefusedCfgBusy`). AddNonVoting and Remove are not gated in
 the C and stay ungated, with one exception — **demote before
 remove is enforced at submit**: a Remove for a node that is
-currently voting fails `BadCfgChange` (the C enforces nothing,
-6.2 item 2, and a remove of a voter silently shrinks the
-voting set outside the one-change rule). The enforcement is
+currently voting is refused `RefusedBadCfg` (the §1 rule: a
+value, not an error). The C enforces nothing (6.2 item 2),
+and a remove of a voter silently shrinks the voting set
+outside the one-change rule. The enforcement is
 at the leader's submit path, where changes are born; an entry
 arriving by AppendEntries is applied as written, because log
 consistency is not negotiable per-entry — a port-conformant
@@ -724,22 +847,42 @@ handler call and across nothing else. The store functions of
 
 ```
 pub async func:node_incarnation = NIL(
-    Config:cfg, int32:gen,
+    move Config:cfg, int32:gen,
     NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
     Channel<LifeMsg, 3i32, 4i64>:life);
     // One life of one node. Builds its Node from store_image
     // (under the guard), sends LifeMsg.Up(gen) on life, then
-    // loops on ep.inbox:
+    // loops on ep.inbox. Before the loop, it resynchronises
+    // the state machine: the image's snapshot point and data
+    // are copied out before node_new consumes the image, and
+    // a SmMsg.Restore carrying them (point 0 and empty data
+    // when the image holds no snapshot) is sent on ep.sm — so
+    // after any restart, and after every install (which sends
+    // its own Restore as an effect), the state machine's
+    // record for this node stands at the point the new
+    // incarnation will apply from (§7).
+    // The loop dispatches with a consuming pick (move(...)):
+    // arms bind payloads that hold channels (Submit.reply,
+    // SnapCmd.reply) and send on them, which a lending pick
+    // forbids (TYPE-066; CONTROL_REFERENCE, the pick rules).
     //   Peer(env)   -> node_on_peer;   Tick(ms) -> node_on_tick;
     //   Submit(s)   -> node_on_submit; the immediate SubmitResp
     //                  is sent on s.reply at once, and if it was
     //                  Appended the shell records (idx, s.reply)
     //                  in its pending table;
-    //   TakeSnapshot(c) -> node_on_take_snapshot; the SnapReq
-    //                  effect, when executed, is paired with one
-    //                  awaited SnapData on the request's reply
-    //                  endpoint, answered by node_on_snapshot_data;
-    //                  c.reply receives the outcome;
+    //   TakeSnapshot(c) -> node_on_take_snapshot; on false,
+    //                  c.reply receives false at once. On true,
+    //                  the shell creates the SnapReq's reply
+    //                  channel itself — the core cannot — in
+    //                  the incarnation's own scope, which lives
+    //                  for the node's whole life, so the endpoint
+    //                  cannot go stale the way a channel created
+    //                  inside a loop body does (chan_loop.npk);
+    //                  it puts that endpoint in the SnapReq
+    //                  effect before sending it, awaits one
+    //                  SnapData on it, answers it through
+    //                  node_on_snapshot_data, and c.reply
+    //                  receives that call's answer;
     //   CrashNow    -> LifeMsg.Down(gen, true) is sent and the
     //                  incarnation returns;
     //   Shutdown    -> LifeMsg.Down(gen, false) and it returns.
@@ -761,12 +904,13 @@ pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
     // (generation, and for Down: true = crashed, false = ended)
 
 pub async func:node_supervisor = NIL(
-    Config:cfg, NodeEndpoints:ep,
+    move Config:cfg, NodeEndpoints:ep,
     Mutex<Store, 1i32>->:store,
     Channel<LifeMsg, 3i32, 4i64>:life);
     // Owns the incarnation counter. Spawns node_incarnation
-    // (drop), and on Down(gen, crashed = true) spawns the next
-    // generation; on Down(gen, false) it does not. Its loop
+    // (drop) with a clone of cfg for each generation, and on
+    // Down(gen, crashed = true) spawns the next generation;
+    // on Down(gen, false) it does not. Its loop
     // ends when the life channel closes and drains — the
     // driver closes the channels at the run's end, and scope
     // exit joins every task under the executor's deadline
@@ -775,6 +919,39 @@ pub async func:node_supervisor = NIL(
     // each incarnation in turn and never touches the store
     // itself.
 ```
+
+**Effect-send policy** (the bounded-channel cycle the level
+checker cannot see: driver → net inbox → node mailbox →
+events → driver; waits hold nothing, so no level rule is
+violated, and the policy below is what keeps the cycle from
+wedging). Effects are executed in this order: peer sends,
+state-machine sends, the tick acknowledgement, advisory
+events.
+
+- **Peer sends** (ep.out): one attempt each, with the loop's
+  ordinary deadline. A failed send is a dropped message —
+  legal loss, counted; the fault model drops messages on
+  purpose and the protocol tolerates it.
+- **State-machine sends** (ep.sm): never dropped. An `Apply`
+  that is lost is a committed entry the state machine never
+  sees — not loss the protocol tolerates — so the send is
+  retried across deadlines until it lands or the channel
+  closes (`ChannelClosed` is the run ending; §7's teardown).
+  SnapReq and Restore ride under the same rule.
+- **The tick acknowledgement**: after a Tick's peer and
+  state-machine effects are out, the shell sends
+  `Event.TickAck` on ep.events under the never-drop rule
+  above. The driver's barrier (§7) is built on it: an ack
+  means every protocol effect of that tick is in its channel.
+- **Advisory events** (ep.events, the rest): one attempt
+  each, sent after the acknowledgement. A failed send is
+  dropped and counted. Events advise; they do not carry the
+  protocol — the driver re-derives membership follow-ups from
+  the nodes' state at barrier points (§7), so a dropped
+  `SufficientLogs` delays a step by a tick, never loses it.
+  (R8's self-removal is not carried by the event either: the
+  shell sees `Membership(self, false)` in the effects it is
+  executing and ends the incarnation itself, above.)
 
 **The crash model.** A crash is an incarnation returning: its
 frame — the `Node`, the pending table, every volatile field —
@@ -806,6 +983,8 @@ pub struct:FaultCfg = {
     int32:dupe_pct;       // 0..100; a delivered message is duplicated
     int32:max_delay_ms;   // delivery delay is drawn in [0, max_delay_ms]
     bool:reorder;         // shuffle each tick's due set before delivery
+    int64:link_queue_max; // bytes queued per directed link (PLAN.md:
+                          // the snapshot limit, 16 MiB)
 };
 
 pub enum:NetMsg = {
@@ -813,32 +992,61 @@ pub enum:NetMsg = {
     Tick(int64);                    // elapsed virtual milliseconds
     LinkDown(int32, int32);         // (from, to): one-way, as in virtraft2
     LinkUp(int32, int32);
+    DropPeer(int32);                // a node has left the cluster (§7):
+                                    // purge its queues, drop its traffic
     SetFaults(FaultCfg);
 };
 
 pub async func:net_run = NIL(
     Channel<NetMsg, 2i32, 128i64>:inbox,
-    List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes,
+    move List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes,
     FaultCfg:faults, int64:seed);
     // mailboxes[i] is node i+1's inbox endpoint; the list is
     // fixed at spawn (nodes are configured, not discovered).
-    // On Send(env): if the directed link env.from -> env.to is
-    // down, the message is dropped (and counted). Otherwise the
-    // loss draw may drop it; surviving messages are queued
-    // with due = now + a delay draw; the duplication draw may
-    // queue a second copy. On Tick(ms): now += ms; the due set
-    // is collected, shuffled with the run's RNG when reorder
-    // is on, and delivered — a send of NodeMsg.Peer(env) into
-    // mailboxes[env.to - 1] with a delivery deadline; a failed
-    // delivery (a full or closed mailbox) keeps the message
-    // queued for the next tick, so delivery is at-least-once
-    // and duplicates are the protocol's problem, exactly as
-    // the C's README requires of its transport. Then
-    // NodeMsg.Tick(ms) is broadcast to every mailbox.
+    // The list crosses the spawn into this task, so it moves
+    // (CONCURRENCY §5.1; a by-value owner at a spawn is
+    // BORROW-004).
+    //
+    // Delivery runs in windows, one per Tick — this is what
+    // makes a run a function of its seed (§7). Messages that
+    // arrive between two Ticks form a window's batch. When the
+    // next Tick arrives, the batch is first sorted by
+    // (from, to, per-link arrival order) and only then drawn
+    // against: the loss draw may drop a message; survivors are
+    // queued per directed link with due = now + a delay draw;
+    // the duplication draw may queue a second copy. Arrival
+    // order across senders therefore never reaches the RNG:
+    // the batch's contents are fixed by the barrier (§7), and
+    // the draws are a function of the sorted batch. On
+    // Tick(ms): now += ms; the due set across all links is
+    // collected and sorted by (due, from, to, queue order),
+    // shuffled with the run's RNG when reorder is on, and
+    // delivered — a send of NodeMsg.Peer(env) into
+    // mailboxes[env.to - 1] with a ZERO deadline: it lands iff
+    // the mailbox has room at this tick. A failed delivery
+    // keeps the message queued for the next tick, so delivery
+    // is at-least-once and duplicates are the protocol's
+    // problem, exactly as the C's README requires of its
+    // transport — and no real deadline is ever a protocol
+    // input, because delivery is attempted only at ticks.
+    // Then NodeMsg.Tick(ms) is broadcast to every mailbox.
+    // On Send for a link that is down, or to or from a dropped
+    // peer: dropped and counted. Per-link queues are bounded:
+    // a link holding link_queue_max bytes drops its OLDEST
+    // queued message to make room (counted as loss) — a peer
+    // can force only a bounded queue, never an unbounded one.
+    // On DropPeer(id): every queue to or from id is purged and
+    // later traffic for id is dropped on arrival; a delivery
+    // that fails ChannelClosed (the mailbox is gone) purges
+    // that link the same way. A removed node therefore leaves
+    // no queue behind (R8's other half: the core removes the
+    // peer from its list; the driver tells the net to forget
+    // it here).
     // Every draw — loss, delay, duplication, shuffle — comes
-    // from the one Rng seeded at spawn, in a fixed order, so a
-    // run is a function of its seed and its command script.
-    // The loop ends when the inbox closes and drains.
+    // from the one Rng seeded at spawn, taken in the sorted
+    // order above, so a run is a function of its seed and its
+    // command script. The loop ends when the inbox closes and
+    // drains.
 ```
 
 ## 7. `raft_sim` — the cluster driver and checker
@@ -873,17 +1081,43 @@ pub struct:SimReport = {
     int64:applied_total;
 };
 
+pub struct:CheckMsg = {
+    int32:from;        // the node whose apply violated a check
+    int32:code;        // 1 = index not the next expected;
+                       // 2 = log-matching mismatch at the index;
+                       // 3 = entry id not increasing (Normal entries)
+    int64:idx;
+    int64:term;
+};
+
 pub async func:run_cluster = SimReport(SimConfig:cfg);
     // Builds the cluster, runs it, and returns the report.
-    // Each tick: NetMsg.Tick goes to the network; the script's
-    // actions for this tick (submits, partitions healed or
-    // opened, crashes, snapshot commands, membership steps) are
-    // issued; events are drained and acted on — SufficientLogs
-    // submits the AddVoting step, an applied own-Demote on the
-    // leader submits the Remove step (R10: the follow-ups the
-    // C took from inside callbacks, taken here from outside).
-    // At the end the channels are closed, the scopes join, and
-    // the final store images are read for the report's checks.
+    // The run is paced by the tick barrier (below): a tick is
+    // not issued until the previous one has settled. The
+    // script's actions for a tick (submits, partitions healed
+    // or opened, crashes, snapshot commands, membership steps)
+    // are issued at barrier points, between ticks, in script
+    // order; membership follow-ups are acted on there too —
+    // SufficientLogs submits the AddVoting step, an applied
+    // own-Demote on the leader submits the Remove step (R10:
+    // the follow-ups the C took from inside callbacks, taken
+    // here from outside). A node whose removal the driver has
+    // seen applied is announced to the net with DropPeer (§6).
+    // Reply channels for the driver's submits are created in
+    // run_cluster's own scope, which outlives the whole run —
+    // never inside the tick loop's body, whose channels are
+    // reclaimed per iteration (chan_loop.npk).
+    // Teardown, in order: the driver closes the nodes'
+    // mailboxes first (incarnations drain and return,
+    // supervisors end), then the state machine's inbox, then
+    // the net inbox, and the events, checks and life channels
+    // close as their owning scopes exit and the joins complete
+    // (D-062). A send to a closed channel fails ChannelClosed;
+    // during teardown that failure is expected — the net drops
+    // undeliverable messages instead of requeueing them, and
+    // the shells discard the Result of an effect send that
+    // meets a closed channel. The final store images are read
+    // for the report's checks before the scopes join.
 
 pub async func:sm_run = NIL(Channel<SmIn, 2i32, 64i64>:inbox,
                             Channel<CheckMsg, 3i32, 64i64>:checks);
@@ -893,18 +1127,59 @@ pub async func:sm_run = NIL(Channel<SmIn, 2i32, 64i64>:inbox,
     // expected; an index applied anywhere has the same term
     // and entry id everywhere it is applied (log matching /
     // state-machine safety); entry ids increase along each
-    // log. A violation is sent on checks and the run fails.
-    // SnapReq is answered with the node's applied state
-    // serialised (the entries' ids and terms — the sim's state
-    // is the log itself), as of the requested point, which the
-    // channel's order guarantees (§1).
+    // log — the id rule over Normal entries only: NoOp and
+    // membership entries carry no command id and are checked
+    // for index and term like the rest (R6). A violation is
+    // sent on checks and the run fails. The checks are per-node
+    // sequential or cross-node comparisons, so their verdict
+    // does not depend on the order nodes' applies arrive in.
+    // Restore resets the node's record to the snapshot point:
+    // everything recorded past the point is discarded, the
+    // snapshot's serialised state is adopted as the state at
+    // the point, and the next expected index becomes
+    // last_idx + 1 — which is what lets a restarted node
+    // re-apply from its snapshot point (or from the start)
+    // without tripping the index check. SnapReq is answered
+    // with the node's applied state serialised (the entries'
+    // ids and terms — the sim's state is the log itself), as
+    // of the requested point, which the channel's order
+    // guarantees (§1).
 ```
+
+**The tick barrier.** A run is a function of its seed and its
+command script — the plan's determinism promise (PLAN.md,
+decision 7) — and the barrier is what makes that true rather
+than hoped. The driver issues `NetMsg.Tick` for tick *t* only
+after tick *t−1* has settled: every node the driver believes
+live has sent its `Event.TickAck` for *t−1* (§5: the ack is
+sent after that tick's peer and state-machine effects are in
+their channels, under a never-drop rule). While waiting, the
+driver drains the events channel, buffering the advisory
+events; at the barrier point it acts on them in node-id order
+and issues the script's actions for the tick. Three facts do
+the work. Per-channel order: a node's effects precede its ack
+in the net's inbox, because the shell awaits each send before
+the ack is sent — so when every ack is in, every effect of the
+tick is in the net's window, and the window's contents are a
+function of the protocol state, not of thread timing. The
+net's sorted draws (§6) then make the schedule a function of
+the window. And liveness changes only at barrier points:
+crashes are driver-issued `CrashNow` messages, self-removals
+end incarnations whose `Down` the driver reads on the life
+channel, so the expected-ack set is never a guess — a node
+that crashes mid-window is excused by its `Down`, and its next
+incarnation acks the ticks it actually processes. The
+determinism check compares what this makes comparable: the
+net's delivery schedule (its deliveries, in order) and the
+final store images — same seed, same script, identical both.
 
 **Invariants the run is judged by** (checked by the driver and
 `sm_run` together, reported in `SimReport`): election safety
 **per term over the whole run** — the driver keeps the history
-of `LeaderChanged` events, and two leaders in one term at any
-points in the run fail it, not only two alive at once;
+of `LeaderChanged` events and reads only **leaders' own
+claims** (events whose sender is the leader they name, in the
+term they carry); two different leaders claiming one term at
+any points in the run fail it, not only two alive at once;
 log matching and state-machine safety at apply; committed
 entries are never lost, including across crash/restart (the
 final store images and applied logs are compared at the end);
@@ -913,16 +1188,17 @@ and no trap, ever — a trap is the run failing, with the
 failsafe's exit as the evidence.
 
 **The failsafe census.** The driver's `failsafe` names every
-error a run can reach: the §1 constants (`NotLeader`,
-`CfgInProgress`, `BadCfgChange`, `BadConfig`, `SnapshotBusy`,
+error a run can reach: the §1 constants (`BadConfig`,
 `OverLimit`, `StoreFailed`, `LogRange`), the prelude's channel
 errors (`ChannelClosed`, `DeadlineExceeded`, `StaleHandle`)
-and the runtime set (`IntOverflow`, `OutOfBounds`,
-`HeapOom`, `HeapBadRequest`, `WildLeak`, `StackExhausted`,
-`MachineFault`, `Unreachable`, `DecreasesViolated`,
-`LimitViolated`). A `(*)` arm does not discharge the census
-(REACH-002); each is named, and an unlisted error reaching the
-failsafe is a contract defect, reported as such.
+and the runtime set (`IntOverflow`, `DivByZero` — `rng_below`'s
+`%` is the reachable site, and REACH-002 will ask for it —
+`OutOfBounds`, `HeapOom`, `HeapBadRequest`, `WildLeak`,
+`StackExhausted`, `MachineFault`, `Unreachable`,
+`DecreasesViolated`, `LimitViolated`). A `(*)` arm does not
+discharge the census (REACH-002); each is named, and an
+unlisted error reaching the failsafe is a contract defect,
+reported as such.
 
 ## Import graph
 

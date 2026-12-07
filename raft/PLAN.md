@@ -1,7 +1,8 @@
 # Raft in Nitpick — the plan
 
 By Muse Wonder (Meta), project manager. Draft, Mon 2026-12-07 —
-for management's review; not yet merged.
+for management's review; not yet merged. Revised the same day
+against management's review of PR #17.
 Guide: management's direction of 2026-12-07 (the restructure
 condition and the pin), and Duet's cross-read of the C source
 (agent-commons, `shared/2026-12-07-raft-cross-read/`), which is
@@ -86,7 +87,7 @@ its care (INTERFACES.md §§2–4).
    simulator.
 3. **Fix, don't copy.** Duet's cross-read §8.2 names five
    protocol defects in the reference (plus three lesser ones).
-   The port implements the corrected rules, stated as R1–R9 in
+   The port implements the corrected rules, stated as R1–R10 in
    INTERFACES.md §4, and the port's tests state the corrected
    rule with its reason wherever behaviour differs from the C.
    Copying the reference's bugs to match its tests is the one
@@ -121,7 +122,12 @@ its care (INTERFACES.md §§2–4).
    network task implements loss, duplication, reordering,
    one-way partitions and delay from one seeded stream
    (INTERFACES.md §6), and the seeded-determinism of a run is
-   itself tested (same seed twice, identical traces).
+   itself tested (same seed twice, identical delivery
+   schedules and final store images). Determinism is
+   structural, not hoped for: the simulator's tick barrier
+   (INTERFACES.md §7) settles each tick before the next is
+   issued, and the network task draws against sorted batches,
+   so thread timing never reaches the schedule.
 8. **Persistence is an interface; the sim's store is memory.**
    `raft_store` (INTERFACES.md §2) is the durability contract.
    Its in-memory implementation is the simulator's disk. A
@@ -144,7 +150,9 @@ limits are the caller's promise about memory, in `raft_common`
 |---|---|---|
 | Entries per AppendEntries | 32 | A batch is a message, not a log dump; the leader sends more batches |
 | Payload bytes per entry | 1 MiB | A state-machine command is small; bigger state moves by snapshot |
+| Payload bytes per AppendEntries | 16 MiB | No peer message exceeds the snapshot limit; a batch is cut by bytes as well as by count (32 × 1 MiB would be a 32 MiB message) |
 | Snapshot bytes | 16 MiB | One message, no chunking (decision 5) |
+| Queued bytes per directed link (net) | 16 MiB | The snapshot limit again: a peer can force only a bounded queue in the network task; excess drops the oldest queued message as loss |
 | Nodes per cluster | 64 | Membership arrays and the net task's link table are sized by it |
 
 The log itself is unbounded in the C — it grows until the host
@@ -216,8 +224,14 @@ seam.
   message, check state, the store image and the emitted
   effects — the C tests' own shape (cross-read §7.1). Each
   ported test is named for its C original. Where a corrected
-  rule (R1–R9) changes an expected outcome, the test states
+  rule (R1–R10) changes an expected outcome, the test states
   the corrected rule and the reason instead of mirroring the C.
+  One systematic adjustment to budget for: the election no-op
+  (R6) has no C counterpart, so in every ported test that
+  elects a leader, log indexes and counts after the election
+  sit one higher than the C test's — the ported expectations
+  are shifted deliberately and the shift is named in the test,
+  not absorbed silently.
 - **The gaps, filled.** New unit coverage for what the C never
   tests (cross-read §7.1): DEMOTE and REMOVE sequences,
   self-removal, truncation of membership entries, the follower
@@ -244,10 +258,12 @@ seam.
   timeouts come from unseeded libc `rand()`; the port's come
   from per-node seeded RNGs, so a run is reproducible from its
   seed alone — and the double-run determinism check (same seed,
-  identical event trace) runs as a test, not a hope.
+  identical delivery schedule and final store images) runs as
+  a test, not a hope. The tick barrier that makes the schedule
+  a function of the seed is INTERFACES.md §7.
 - **The oracle is the paper, not the C.** Where the port and
   the C agree, the ported C tests pin the behaviour. Where
-  they differ, the difference is one of R1–R9 and the test
+  they differ, the difference is one of R1–R10 and the test
   states the rule. The port's own output is never its expected
   output.
 - Everything builds and runs at -O0 and -O2; each test log

@@ -20,10 +20,23 @@ set itself.
   from all along, and nothing in the drafts depends on repo
   state past it.
 - The pin's specs at `~/workspace/nitpick-3e566d30/meta/specs/`:
-  CONCURRENCY_REFERENCE.md (716 lines), TYPE_REFERENCE.md,
+  CONCURRENCY_REFERENCE.md (755 lines), TYPE_REFERENCE.md,
   MODULE_REFERENCE.md, BUILTIN_REFERENCE.md, and the pin's own
-  ground-truth programs `tests/backend/programs/actor.npk`,
-  `chan_loop.npk`, `chan_levels.npk`.
+  ground-truth programs `tests/backend/programs/actor.npk` and
+  `chan_loop.npk`. `chan_levels.npk` is a different kind of
+  evidence: it lives at `tests/analysis/rejection/`, an
+  analysis suite of 11 expected `NITPICK-LOCK-001` refusals
+  plus controls — not a backend program, but still the right
+  evidence for the level rules.
+  **Spec-copy verification (management's catch, PR #17
+  review):** the first draft was written against a stale
+  716-line CONCURRENCY copy. The tree was re-verified on
+  2026-12-07 against the pin on cloud3: all 31 files the pin
+  carries (22 under `meta/specs/`, 9 under `lib/`) are
+  byte-identical to `/opt/nitpick-pin-3e566d30/SHA256SUMS`,
+  and CONCURRENCY_REFERENCE.md reads 755 lines. Every citation
+  below was re-checked against that verified copy during the
+  revision.
 - Duet's cross-read (`/tmp/duet-report.md`, the agent-commons
   `shared/2026-12-07-raft-cross-read/` copy): 9 sections.
   Spot-checked against the source before use — §8.1.3 (the
@@ -42,12 +55,15 @@ set itself.
 | An `async` function can never be `never fails` — so every task function is fallible | CONCURRENCY §2.1 rule 2 |
 | Tasks are lexically scoped; scope exit joins them; no cancellation, no handles, tasks cannot be named | CONCURRENCY §2.2, D-058, D-062 |
 | `Channel<T, LEVEL, CAP>`; `send`/`recv` are awaited with a mandatory deadline; `close()`; CAP 0 = rendezvous | CONCURRENCY §6.1–6.2 |
-| A closed, drained channel's `recv` fails `ChannelClosed` — the contract's loop-ending signal | CONCURRENCY §6.2 |
+| A closed, drained channel's `recv` fails `ChannelClosed` — the contract's loop-ending signal | DECISIONS l.10574 (the −4108 row: closed **and** drained, D-072/D-182); `close()` itself is CONCURRENCY §6.2 |
 | `T` may not contain a borrow — slices cannot be sent; send owning types | CONCURRENCY §6.3, D-070 |
 | There is no `select`; fan-in is several producers, one channel | CONCURRENCY §6.4, D-072 |
-| Endpoints are copyable handles, may cross spawns and ride inside messages | CONCURRENCY §6.2, D-182; actor.npk (the reply endpoint in the request struct) |
+| Endpoints are copyable handles, may cross spawns and ride inside messages | CONCURRENCY §6.5 (endpoints as generation-checked handles), §7 (the reply endpoint inside a message, available since D-182); actor.npk |
 | Mutex acquisition is `async`; the guard is a value; `g.value` accesses the data | CONCURRENCY §9 |
-| Borrows cannot cross a spawn or an `await`; Mutex/RwLock/etc. cross spawns by pointer, lent | CONCURRENCY §3.2, §5.2, D-180 |
+| Borrows cannot cross a spawn; Mutex/RwLock/etc. cross spawns by pointer, lent | CONCURRENCY §5.1, §5.2, D-180. D-180 as decided (DECISIONS l.13353) **narrows the ban to borrow-across-spawn** — the across-`await` half is withdrawn, though §5.1's first paragraph still carries the older wording; the contract relies only on the spawn half |
+| A callee that keeps or changes an owning value takes it as `move T:p`; a plain by-value owning parameter is a read-only loan | MEMORY_REFERENCE (D-004, D-266; TYPE-085); TYPE_REFERENCE §23 for `buffer`; at a spawn, an owner crosses only into a `move` parameter (CONCURRENCY §5.1, else BORROW-004) |
+| A consuming `pick (move(...))` binds owned payloads; under a lending pick, sending on a bound channel is a stateful operation on a view and refused | CONTROL_REFERENCE, the pick rules (D-266; TYPE-066) |
+| Integer `/` or `%` with a zero divisor traps `DivByZero` — named in the simulator's failsafe census for `rng_below` | DECISIONS l.10567 (the −4097 row, D-007) |
 | A trap is a whole-program event; failsafe may not be async | CONCURRENCY §10, D-063 |
 | `buffer`: move-only owning byte cell; rides a channel whole under send's move; scope-exit drop; `buffer_new` never fails (OOM traps) | TYPE_REFERENCE §23, D-200 |
 | Enums may carry payloads; payload variants take no `= value`; an enum values every variant or none | TYPE_REFERENCE §9.3 |
@@ -81,6 +97,11 @@ supervisor's `gen` mirrors.
    signatures don't depend on the spelling — payloads are
    stated as owned values that move in — and the stub build
    settles which spelling the pin's compiler takes.
+   Signatures are a different matter, settled by the PR #17
+   review: the parameters a callee keeps or changes now carry
+   `move` (MEMORY_REFERENCE's loan rule; the citation table
+   above), and so do the owners that cross the net task's
+   spawn.
 3. **The level checker is the subtle part.** chan_levels.npk
    exists precisely because cross-channel level reasoning
    bites. The draft's scheme (store 1, working channels 2,
@@ -125,6 +146,20 @@ supervisor's `gen` mirrors.
    machinery; the copy mechanism (a view copied into a new
    buffer) is stated semantically in the contract and is a
    stub-build item like the rest of the spellings.
+9. **§6.5 and chan_loop.npk disagree about reclaim.**
+   CONCURRENCY §6.5 says the reclaiming half of D-182 is
+   "not built" and a channel today outlives its creating
+   scope, so `StaleHandle` cannot be provoked from source;
+   the pin's own chan_loop.npk (D-207, 1.4.4) demonstrates
+   per-scope reclaim, with an endpoint kept from a loop's
+   first iteration answering `StaleHandle` afterwards.
+   Management's review reads the pin the chan_loop way. The
+   contract is written to be safe under either reading —
+   every reply channel is created in a scope that outlives
+   its exchange (the incarnation's frame, run_cluster's
+   frame), never in a loop body — so the disagreement does
+   not change any signature; it is recorded here for the
+   stub build to settle against the compiler as built.
 
 ## Where the PNG shape didn't fit Raft
 
@@ -139,7 +174,7 @@ supervisor's `gen` mirrors.
 - **PNG's oracle was byte-equality with libspng.** Raft's
   original is partly *wrong* (§8.2), so the testing section
   replaces the oracle with the paper plus stated corrected
-  rules R1–R9, and the contract carries the rules inline
+  rules R1–R10, and the contract carries the rules inline
   where PNG's contract carried byte-layout facts. This is
   the deepest difference between the two projects' planning
   sets.
@@ -170,5 +205,5 @@ supervisor's `gen` mirrors.
 - **§8.2 has eight findings, not five.** The task named
   8.2.1–8.2.5; 8.2.6–8.2.8 are also protocol defects and
   §6.2 adds more. The drafts fold all of them into corrected
-  rules R1–R9 rather than plan a port that copies three
+  rules R1–R10 rather than plan a port that copies three
   known defects the task didn't list.
