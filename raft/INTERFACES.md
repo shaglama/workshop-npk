@@ -4,8 +4,10 @@ By Muse Wonder (Meta), project manager. Draft, Mon 2026-12-07 —
 for management's review; not yet frozen. Revised the same day
 against management's review of PR #17, and again Tue 2026-12-08
 against the second read (items 2 and 4 corrected in their
-mechanics; findings F1–F7 answered; see the replies on the PR
-for the item-by-item record). Companion to `PLAN.md`.
+mechanics; findings F1–F7 answered), and a third time that day
+against the third read (six short edits in the snapshot,
+restart, teardown and error-policy text; see the replies on
+the PR for the item-by-item record). Companion to `PLAN.md`.
 Compiler pin `3e566d30`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
@@ -185,8 +187,12 @@ pub struct:InstallSnapshotResp = { int64:term; bool:success;
                                    int64:last_idx; };
     // last_idx is the snapshot point the responder now holds:
     // the installed point when success is true, and the
-    // responder's own point when it is false (stale, R5) — the
-    // leader resumes AppendEntries from it either way (§4, R5).
+    // responder's own point when it is false (stale, R5) —
+    // for a refusal because the point is behind last_applied,
+    // the greater of its snapshot point and last_applied, so
+    // the leader resumes where the follower already is (§4,
+    // R5). The leader resumes AppendEntries from it either
+    // way.
 
 pub enum:PeerMsg = {
     RequestVote(RequestVote);
@@ -558,21 +564,35 @@ pub func:log_drop_to = NIL(Log->:l, int64:idx, int64:term)
     // same compaction is inside store_save_snapshot's atomic
     // call (§2), and a per-entry firing here would drop the
     // mirror's entries twice. Used only paired with that
-    // call, on the install (R5) and snapshot-take (R2) paths;
-    // the two calls run back to back inside one handler, and
-    // the core is synchronous, so no observer can catch the
-    // log dropped and the mirror not, or the reverse. A point
+    // call, on the snapshot-take path (R2) and the install's
+    // retain case (R5 step 2); the install's discard case
+    // uses log_drop_all, which takes the point itself and
+    // sets its own floor. The two calls of a pairing run back
+    // to back inside one handler, and the core is synchronous,
+    // so no observer can catch the log dropped and the mirror
+    // not, or the reverse. A point
     // outside base .. current is a contract defect in the
     // caller, not a runtime case: the points it is given come
     // from the node's own records.
 
-pub func:log_drop_all = NIL(Log->:l) never fails;
+pub func:log_drop_all = NIL(Log->:l, int64:idx, int64:term)
+    never fails;
     // The install's discard half (R5 step 2): drops every
-    // live entry from the log's own list, firing no store
-    // calls; paired with store_save_snapshot
-    // (keep_tail = false). base and base_term are set by the
-    // log_drop_to that follows it in the same handler, to the
-    // snapshot point.
+    // live entry from the log's own list AND sets the floor
+    // — base = idx, base_term = term, the snapshot point —
+    // in the same call; fires no store calls; paired with
+    // store_save_snapshot (keep_tail = false). It takes the
+    // point itself because the discard's point is outside
+    // log_drop_to's range by construction: a lagging
+    // follower's snapshot point lies beyond its current
+    // index — the ordinary install — and once everything is
+    // dropped, current equals the old base, so a following
+    // log_drop_to(point) would name a point outside
+    // base .. current and trip that function's own
+    // contract-defect clause. One call, one floor: the
+    // discard never passes through a state where the log is
+    // empty and its floor is stale (management's third
+    // read, item 2).
 ```
 
 ## 4. `raft_core` — the protocol state machine
@@ -604,6 +624,9 @@ pub struct:Peer = {
     int64:snap_sent_idx;      // the snapshot point last sent to this peer
                               // and not yet answered; 0 = none in flight
                               // (the in-flight bound, at node_on_tick)
+    int64:snap_age_ms;        // elapsed tick time accumulated since that
+                              // send — the in-flight record's timeout
+                              // clock (node_on_tick)
 };
 
 pub struct:Node = {
@@ -634,9 +657,19 @@ pub func:node_new = Node(Config:cfg, move Store:img);
     // loaded into the log WITHOUT firing store calls (§2).
     // Membership comes from the image's snapshot, or from
     // bootstrap-plus-replay:
-    //   - the image holds a snapshot: the membership is the
-    //     snapshot's, the log's floor is the snapshot point,
-    //     and commit and last-applied start there;
+    //   - the image holds a snapshot: the membership STARTS
+    //     from the snapshot's, the log's floor is the
+    //     snapshot point, and commit and last-applied start
+    //     there — and the log's membership entries ABOVE the
+    //     snapshot point are then replayed on top, in index
+    //     order, exactly as in the no-snapshot case below:
+    //     the snapshot's membership is the configuration as
+    //     of its point, not as of the log's end, and changes
+    //     already in effect above the point — an in-flight
+    //     voting change among them, whose cfg_change_idx the
+    //     replay restores (R7) — are not the snapshot's to
+    //     erase (management's third read, item 1; the same
+    //     base-plus-replay as R5's keep_tail install);
     //   - else — entries or none — the membership starts from
     //     Config.bootstrap, every member committed (the C's
     //     static configuration, where the host adds every
@@ -693,9 +726,17 @@ pub func:node_on_peer = NIL(Node->:n, Store->:s,
     // are appended to fx.send addressed to env.from.
     // May fail: StoreFailed, OverLimit (an AppendEntries or
     // InstallSnapshot over the limits is refused before any
-    // allocation; the refusal is also answered in-protocol
-    // where the protocol has an answer — an AE is answered
-    // success = false — and OverLimit is for the host's log).
+    // allocation, by this failure — there is NO in-protocol
+    // answer to an oversize message: the handler fails, fx
+    // is discarded in full (§5), and nothing is sent, the
+    // AE success = false included. A stated limit exceeded
+    // is what the §1 error set is for, and node_on_submit
+    // treats an oversize entry the same way; recovery is
+    // the leader's own timeout and retry, and a conformant
+    // leader never sends one — log_batch_copy caps its
+    // batches by bytes (§3). The shell reports the refusal
+    // through Event.Log and the incarnation continues (§5);
+    // management's third read, item 6).
     //
     // An AppendEntries whose prev_idx is below the log's base
     // is answered, not failed: success = false, with
@@ -740,7 +781,23 @@ pub func:node_on_tick = NIL(Node->:n, Store->:s,
     // as a peer lags; management's second read, F6.) An
     // InstallSnapshotResp clears the record whatever it
     // answers (R5); an AppendEntriesResp that advances match
-    // past the point clears it too.
+    // past the point clears it too. The empty heartbeat sent
+    // meanwhile is a real AppendEntries with no entries, and
+    // its prev is the leader's own floor — prev_idx = the
+    // log's base, prev_term = base_term, a point the leader
+    // holds by definition, whose term log_term_at answers
+    // from base_term (R3): building it never consults an
+    // index below base, where log_term_at would fail
+    // LogRange. And the record times out: node_on_tick adds
+    // each tick's elapsed to the peer's snap_age_ms, and
+    // when the age reaches the node's current election_rand
+    // — an election timeout's worth of ticks with no answer
+    // — the record clears, and the next AE path for the peer
+    // sends the snapshot again. A snapshot dropped by the
+    // net's loss draw, a down link, queue eviction or the
+    // follower's own crash is never answered; without the
+    // timeout the peer would take heartbeats forever and
+    // never catch up (management's third read, item 3).
 
 pub func:node_on_submit = SubmitResp(Node->:n, Store->:s,
                                      move Entry:e, Effects->:fx);
@@ -772,10 +829,24 @@ pub func:node_on_snapshot_data = bool(Node->:n, Store->:s,
                                       move SnapData:d,
                                       Effects->:fx);
     // Completes the snapshot begun above: builds the member
-    // list from the node's own membership, saves the bytes
-    // and membership through store_save_snapshot's atomic
-    // call (keep_tail = true), and drops the log's half with
-    // log_drop_to — compacting TO THE SNAPSHOT POINT (R2).
+    // list as the configuration AS OF snap_idx — every
+    // membership change whose entry sits at or below the
+    // point in effect, and NO change above it — saves the
+    // bytes and membership through store_save_snapshot's
+    // atomic call (keep_tail = true), and drops the log's
+    // half with log_drop_to — compacting TO THE SNAPSHOT
+    // POINT (R2). The as-of list is not the node's current
+    // membership: changes take effect on append, so the
+    // current list can carry an uncommitted change above
+    // snap_idx, and a snapshot that persisted it would,
+    // after a restart, count a quorum over a configuration
+    // that never committed (a truncation above the point can
+    // still remove it here). The thesis's rule (ch. 4) is
+    // that a snapshot's configuration is the one in effect
+    // at its last included index; the core derives the
+    // as-of list from its own records, backing out the
+    // changes above the point (management's third read,
+    // item 1).
     // The answer is what the shell reports on the SnapCmd:
     // true = stored. If an install (R5) moved the log's base
     // past the recorded point while the snapshot was being
@@ -785,7 +856,19 @@ pub func:node_on_snapshot_data = bool(Node->:n, Store->:s,
     // are sent InstallSnapshot through fx.send — one instance
     // of the trigger stated with node_on_tick below, and
     // under its in-flight bound.
-    // May fail: StoreFailed, OverLimit.
+    // Oversize data (over Limits.max_snapshot) is refused
+    // the same way, as a value: the size is checked here,
+    // before the store call; the attempt is abandoned —
+    // snapshot_in_progress clears, the data is dropped,
+    // nothing is saved — an Event.Log code reporting the
+    // refusal is appended to fx.events, and the answer is
+    // false. A stuck snapshot_in_progress would bar
+    // elections and voting changes for the rest of the life,
+    // and an unanswered SnapCmd would wedge its issuer (§5)
+    // — so OverLimit is never an error outcome of this
+    // path, and store_save_snapshot's OverLimit is
+    // unreachable from it (management's third read, item 6).
+    // May fail: StoreFailed.
 ```
 
 Read-only queries (the C's getters, trimmed to what the shell,
@@ -839,7 +922,12 @@ points is a defect in the test.
      the node's own, or behind `last_applied` (installing it
      would roll back applied state — the C's own guard), is
      stale: the node answers `success = false` and changes
-     nothing.
+     nothing. On the behind-`last_applied` refusal the
+     response's `last_idx` is max(the node's snapshot point,
+     `last_applied`): the leader resumes AppendEntries where
+     the follower already is, and everything up to
+     `last_applied` is committed, so the resume point is
+     safe (third read, small items).
   2. **Retain or discard** (the paper's Figure 13, step 6).
      If the log holds an entry at the snapshot's `last_idx`
      whose term equals its `last_term`, the entries after
@@ -849,10 +937,18 @@ points is a defect in the test.
   3. **Persist before replying — one atomic call.**
      `store_save_snapshot` (keep_tail per step 2) records the
      snapshot, drops the mirror's covered entries and
-     re-bases it indivisibly (§2); `log_drop_to` — or
-     `log_drop_all` then `log_drop_to`, on the discard —
-     drops the log's half without firing store calls (§3).
-     The membership is replaced by the snapshot's; commit
+     re-bases it indivisibly (§2); `log_drop_to` drops the
+     log's half without firing store calls (§3) — or, on
+     the discard, `log_drop_all(point, term)`, which drops
+     the whole log and sets its floor to the point in the
+     same call (§3). The membership becomes the snapshot's,
+     with the membership entries of the kept suffix replayed
+     on top in index order — on the discard there is no
+     suffix and the snapshot's stands alone — so a change
+     already in effect above the point survives the install,
+     and an unapplied voting change in the suffix restores
+     cfg_change_idx (R7): the same base-plus-replay as
+     node_new (§4; third read, item 1). Commit
      and last-applied rise to the point; a `Restore` (§1)
      goes to the state machine through fx.sm, and
      `InstallSnapshotResp` is emitted through fx.send. The
@@ -992,7 +1088,16 @@ pub async func:node_incarnation = NIL(
     //                  effect before sending it, awaits one
     //                  SnapData on it, answers it through
     //                  node_on_snapshot_data, and c.reply
-    //                  receives that call's answer;
+    //                  receives that call's answer — which
+    //                  always comes: the take path refuses
+    //                  oversize and superseded snapshots as
+    //                  false values inside the core (§4), so
+    //                  the only outcome that sends no answer
+    //                  is StoreFailed, which ends the
+    //                  incarnation as a crash, and the issuer
+    //                  learns of that from the forwarded
+    //                  Down, as the barrier excuses any
+    //                  crashed node (§7);
     //   CrashNow    -> LifeMsg.Down(gen, true) is sent and the
     //                  incarnation returns;
     //   Shutdown    -> LifeMsg.Down(gen, false) and it returns.
@@ -1053,10 +1158,20 @@ that closes the tick (§7). Which barrier point an event
 belongs to is therefore fixed by the tick that produced it,
 never by timing.
 
-- **Peer sends** (ep.out): one attempt each, with the loop's
-  ordinary deadline. A failed send is a dropped message —
-  legal loss, counted; the fault model drops messages on
-  purpose and the protocol tolerates it.
+- **Peer sends** (ep.out): never dropped by the shell. The
+  send is retried across deadlines until it lands or the
+  channel closes, like the state-machine sends. Loss is the
+  net's job, drawn from its seed (§6): a real deadline
+  firing at this hop would be a second, unseeded loss
+  source, and whether a protocol message arrived would
+  depend on thread timing — which the determinism promise
+  (§7) forbids. No cycle follows from retrying here: an
+  incarnation sends only as the effect of a message it has
+  received, so it has freed a slot in its own mailbox
+  before it can block on a send, and the net's deliveries
+  land in slots freed the same way. A send that fails
+  ChannelClosed is teardown (§7), and the shell discards
+  its Result (management's third read, residual).
 - **State-machine sends** (ep.sm): never dropped. An `Apply`
   that is lost is a committed entry the state machine never
   sees — not loss the protocol tolerates — so the send is
@@ -1107,7 +1222,12 @@ incarnation's fate, by kind:
   shell reports it through an `Event.Log` code on ep.events
   and the incarnation CONTINUES. One oversize message — a
   peer's fault, or a host's — must not end a life; the
-  message is refused, the node is not punished for it.
+  message is refused, the node is not punished for it. The
+  snapshot paths never raise it to the shell: the take path
+  refuses oversize data as a false value inside the core
+  (§4, at `node_on_snapshot_data`), and an oversize
+  InstallSnapshot is refused by `node_on_peer` before any
+  allocation, under this same bullet.
 - `StoreFailed`: the incarnation ends as a crash —
   `LifeMsg.Down(gen, true)`, and the supervisor respawns
   from the image. A store that refused a durability
@@ -1213,23 +1333,31 @@ pub async func:net_run = NIL(
     // in computed amounts. A delivery send that nevertheless
     // fails ChannelClosed is teardown (§7): the link is
     // purged, as stated below.
-    // Then NodeMsg.Tick(ms) is broadcast to every mailbox,
-    // under a never-drop rule: each broadcast send is
-    // retried across deadlines until it lands or the channel
-    // closes. A Tick is never dropped — the quota bounds
-    // what precedes it and the node drains as it processes,
-    // so room always comes — and the barrier (§7) can
+    // Then NodeMsg.Tick(ms) is broadcast to every mailbox
+    // of a node still in the cluster, under a never-drop
+    // rule: each broadcast send is retried across deadlines
+    // until it lands or the channel closes. A Tick is never
+    // dropped — the quota bounds what precedes it and the
+    // node drains as it processes, so room always comes, for
+    // a mailbox someone reads — and the barrier (§7) can
     // therefore never hang waiting for an ack to a Tick a
-    // node never saw.
+    // live node never saw. A mailbox nobody reads is never
+    // written: a node the driver has shut down (§7: a
+    // removal it saw applied) is announced here with
+    // DropPeer, and from then on the broadcast skips its
+    // mailbox entirely — 64 unread Ticks would fill it
+    // (CAP 64) and the never-drop broadcast would block on
+    // it forever (management's third read, item 5).
     // On Send for a link that is down, or to or from a dropped
     // peer: dropped and counted. Per-link queues are bounded:
     // a link holding link_queue_max bytes drops its OLDEST
     // queued message to make room (counted as loss) — a peer
     // can force only a bounded queue, never an unbounded one.
-    // On DropPeer(id): every queue to or from id is purged and
-    // later traffic for id is dropped on arrival; a delivery
-    // that fails ChannelClosed (the mailbox is gone) purges
-    // that link the same way. A removed node therefore leaves
+    // On DropPeer(id): every queue to or from id is purged,
+    // later traffic for id is dropped on arrival, and the
+    // Tick broadcast skips id's mailbox from then on
+    // (above); a delivery that fails ChannelClosed (the
+    // mailbox is gone) purges that link the same way. A removed node therefore leaves
     // no queue behind (R8's other half: the core removes the
     // peer from its list; the driver tells the net to forget
     // it here).
@@ -1312,7 +1440,14 @@ pub async func:run_cluster = SimReport(move SimConfig:cfg);
     // the barrier it drains every outstanding reply channel
     // alongside the events channel, so no node's immediate
     // outcome can sit in a full reply channel and wedge it
-    // short of its ack.
+    // short of its ack. Whether a script-sized number of
+    // channels can be created in that one scope is OPEN for
+    // the stub build: under chan_loop's per-scope reclaim
+    // they may need a fixed count, or a constructor that
+    // hands them up (the `gives` idiom, chan_levels.npk
+    // l.268) — what the contract claims is only that none
+    // is created in a loop body (NOTES.md; PLAN.md, open
+    // questions).
     // Teardown, in order — every step is the driver's own
     // act, and no step waits on a scope exit or a join (the
     // first draft's order did: supervisors ended when the
@@ -1327,8 +1462,18 @@ pub async func:run_cluster = SimReport(move SimConfig:cfg);
     //      drain and forward the Downs already sent (§5) and
     //      return;
     //   3. the driver closes the state machine's inbox, then
-    //      the net inbox; the events and checks channels
-    //      close as their owning scopes exit;
+    //      the net inbox, then the events and checks
+    //      channels — the driver's own closes, in this step,
+    //      not scope exits after the join: steps 1–3 wait
+    //      for no task to return, so this step is always
+    //      reached, and a never-drop send still retrying on
+    //      events (an incarnation's final effects, a
+    //      supervisor forwarding a Down) meets a closed
+    //      channel here and finishes, instead of filling a
+    //      CAP-64 channel nobody is reading while the step-4
+    //      join waits on the very tasks retrying — the cycle
+    //      the second revision's "close as their scopes exit"
+    //      left behind (management's third read, F4);
     //   4. the spawn block joins (D-062) — after the join,
     //      no task exists that could write a store;
     //   5. only then does the driver read the final store

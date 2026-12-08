@@ -83,6 +83,74 @@ made, for the record:
   in the C: raft_server.c l.434–453 answers success = 0 when
   its get-entry finds nothing at prev_log_idx.
 
+## The third revision (2026-12-08)
+
+Management's third read confirmed F1–F3 and all the small
+items, and found six more, two of them in the snapshot and
+restart path. The choices this round made, for the record:
+
+- **`log_drop_all` takes the point and term** rather than
+  relaxing `log_drop_to`'s precondition after a drop-all.
+  A precondition that depends on which function ran before
+  it is a state flag in disguise; a discard call that sets
+  its own floor keeps `log_drop_to`'s range honest for the
+  two paths that genuinely stay inside it.
+- **The snapshot's membership is as of its point, and both
+  load paths are base-plus-replay.** The take path backs
+  out changes above `snap_idx`; `node_new`'s snapshot case
+  and R5's keep_tail install replay the membership entries
+  above the point on top of the snapshot's list. Round 2
+  fixed this for the no-snapshot case only; the snapshot
+  case had the same hole and the second read missed it too
+  (management said so themselves).
+- **Teardown closes events and checks in step 3**, the
+  driver's own act, rather than draining events until every
+  `Down` is in. Steps 1–3 never wait for a task to return,
+  so the close is always reached; a close is a fact a
+  retrying sender can finish on, while a drain is another
+  wait. The reply to the second read claimed "nothing waits
+  on a scope exit" — the events and checks channels still
+  did, and that was the cycle.
+- **A shut-down node's mailbox is excluded from the Tick
+  broadcast** (via the `DropPeer` the driver already sends)
+  rather than closed. The net is where departure knowledge
+  already lives, and mailbox lifecycle stays uniform:
+  mailboxes close only at teardown, for every node alike.
+  The second reply's "a dropped Tick cannot hang the
+  barrier" held for live nodes only.
+- **Oversize on the snapshot-take path is a value, not an
+  error.** `node_on_snapshot_data` checks the size itself
+  and refuses as `false`, clearing `snapshot_in_progress`.
+  The error had no consistent outcome at the shell:
+  relaying it as a contract defect ends the run over a
+  state machine's size, and continuing past it leaves the
+  snapshot flag set (no elections, ever) and the SnapCmd
+  unanswered (its issuer wedged). The in-flight snapshot
+  bound got the mirror-image fix in the same round: the
+  record now times out, where the second reply's "one
+  snapshot copy per peer ever in flight" had bought the
+  bound with a lost snapshot starving its peer forever.
+- **An oversize AppendEntries is an error with no
+  in-protocol answer.** §1's convention reserves the error
+  set for a stated limit exceeded, and `node_on_submit`
+  already treats an oversize entry so; the second
+  revision's "also answered in-protocol" could not survive
+  F5's discard-`fx`-in-full rule, and the error is the half
+  that stays.
+- **Peer sends are never-drop.** Loss belongs to the net
+  alone, drawn from its seed; a shell-side deadline was a
+  second, unseeded loss source sitting inside a contract
+  whose determinism promise is load-bearing.
+- **OPEN for the stub build: the reply channels' count.**
+  §7 creates one reply channel per driver Submit in
+  `run_cluster`'s own scope. Under chan_loop's per-scope
+  reclaim, a script-sized number of channels may not be
+  creatable in one scope; they may need a fixed count or a
+  constructor that hands them up (the `gives` idiom,
+  chan_levels.npk l.268 — verified in the pin's tree this
+  round). The contract's claim is only that none is created
+  in a loop body. Also in PLAN.md's open questions.
+
 ## Spec citations for the load-bearing claims
 
 | Claim the contract stands on | Where |
@@ -98,7 +166,7 @@ made, for the record:
 | Borrows cannot cross a spawn; Mutex/RwLock/etc. cross spawns by pointer, lent | CONCURRENCY §5.1, §5.2, D-180. D-180 as decided (DECISIONS l.13353) **narrows the ban to borrow-across-spawn** — the across-`await` half is withdrawn, though §5.1's first paragraph still carries the older wording; the contract relies only on the spawn half |
 | A callee that keeps or changes an owning value takes it as `move T:p`; a plain by-value owning parameter is a read-only loan | MEMORY_REFERENCE (D-004, D-266; TYPE-085); TYPE_REFERENCE §23 for `buffer`; at a spawn, an owner crosses only into a `move` parameter (CONCURRENCY §5.1, else BORROW-004) |
 | A consuming `pick (move(...))` binds owned payloads; under a lending pick, sending on a bound channel is a stateful operation on a view and refused | CONTROL_REFERENCE, the pick rules (D-266; TYPE-066) |
-| Integer `/` or `%` traps `DivByZero`, and a division or remainder asks REACH-002 for `DivOverflow` beside it — both named in the simulator's failsafe census for `rng_below` | DECISIONS l.10567 (the −4097 row, D-007); DECISIONS l.15083–15084 (INT_MIN/−1 traps DivOverflow); lib/nsys.npk l.240 (a `%` in a widely-imported module asked every importer for both arms) |
+| Integer `/` or `%` traps `DivByZero`, and a division or remainder asks REACH-002 for `DivOverflow` beside it — both named in the simulator's failsafe census for `rng_below` | DECISIONS l.10567 (the −4097 row, D-007: `DivByZero`); DECISIONS l.15083–15084 is the SIMD vector-division row — it bears out the trap NAMES (INT_MIN/−1 traps `DivOverflow`) and nothing more; the both-arms point rests on lib/nsys.npk l.240 alone (a `%` in a widely-imported module asked every importer for `(DivByZero)` and `(DivOverflow)` arms) |
 | A trap is a whole-program event; failsafe may not be async | CONCURRENCY §10, D-063 |
 | `buffer`: move-only owning byte cell; rides a channel whole under send's move; scope-exit drop; `buffer_new` never fails (OOM traps) | TYPE_REFERENCE §23, D-200 |
 | Enums may carry payloads; payload variants take no `= value`; an enum values every variant or none | TYPE_REFERENCE §9.3 |

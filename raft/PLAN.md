@@ -310,3 +310,12 @@ tests, so a pause loses nothing.
    RedisLabs one). A short read of the fork's fixes would
    cheaply confirm or complicate R1–R5 before the core is
    written; proposed as an early queue line, not a blocker.
+5. **Reply-channel construction.** INTERFACES.md §7 creates
+   one reply channel per driver Submit in `run_cluster`'s
+   own scope. Whether a script-sized number of channels can
+   be created in one scope — under chan_loop's per-scope
+   reclaim they may need a fixed count, or a constructor
+   that hands them up (chan_levels.npk's `gives`) — is OPEN
+   for the contract stub build (step 2), like the lock
+   levels in question 2. The contract's claim is only that
+   none is created in a loop body.
