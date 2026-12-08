@@ -1,0 +1,46 @@
+// probe_send.npk — the never-drop retry question behind §5's send policy.
+// A send of an owned payload (buffer) into a full channel fails
+// DeadlineExceeded. Is the payload still the sender's afterwards — i.e.
+// can the same variable be sent again once there is room? Exit 42 means
+// the value survived the failed send and the retry delivered it.
+mod:probe_send;
+error:E9;
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<buffer, 2i32, 1i64>:ch = channel() ?! Unreachable;
+    buffer:b0 = buffer_new(1i64);
+    b0[0i64] = 3u8;
+    await ch.send(move(b0), raw duration_ms(50i64)) ?! E9;
+    buffer:b = buffer_new(2i64);
+    b[0i64] = 9u8;
+    Result<NIL>:r = await ch.send(move(b), raw duration_ms(30i64));
+    if (!r.is_error)           { exit 10i32; }
+    if (r.err != DeadlineExceeded) { exit 11i32; }
+    buffer:_g0 = await ch.recv(raw duration_ms(50i64)) ?! E9;
+    Result<NIL>:r2 = await ch.send(move(b), raw duration_ms(50i64));
+    if (r2.is_error)           { exit 12i32; }
+    buffer:got = await ch.recv(raw duration_ms(50i64)) ?! E9;
+    if (got[0i64] != 9u8)      { exit 13i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

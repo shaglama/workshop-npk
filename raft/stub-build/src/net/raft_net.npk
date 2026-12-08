@@ -1,0 +1,112 @@
+// raft_net — contract §6: the network task. Stub build at pin
+// 3e566d30: the task owns delivery with the contract's window
+// shape (a Tick first delivers what is due, then broadcasts the
+// Tick); the stub keeps one flat queue delivered whole at each
+// Tick and draws no faults — the seeded draws, per-link queues
+// and eviction are the real part's work. The signature under
+// test — the List<Channel<...>> move parameter — is the
+// contract's own (probe_spawn settled it in isolation too).
+mod:raft_net;
+use "../common/raft_common.npk".*;
+
+pub struct:FaultCfg = {
+    int32:loss_pct;
+    int32:dupe_pct;
+    int64:max_delay_ms;
+    bool:reorder;
+    int64:link_queue_max;
+};
+
+pub enum:NetMsg = {
+    Send(Envelope);
+    Tick(int64);
+    LinkDown(int32, int32);
+    LinkUp(int32, int32);
+    DropPeer(int32);
+    SetFaults(FaultCfg);
+};
+
+// The Tick broadcast is never-drop: NodeMsg.Tick is a copyable
+// value, so the same value is re-sent across deadlines until it
+// lands or the channel closes.
+async func:send_tick = NIL(Channel<NodeMsg, 2i32, 64i64>:mb,
+                           int64:ms) {
+    bool:sent = false;
+    while (!sent) unbounded {
+        Result<NIL>:r = await mb.send(NodeMsg.Tick(ms),
+                                      raw duration_ms(1000i64));
+        if (!r.is_error) { sent = true; }
+        if (r.is_error && r.err == ChannelClosed) { sent = true; }
+        if (r.is_error && r.err == StaleHandle) { sent = true; }
+    }
+    pass NIL;
+};
+
+pub async func:net_run = NIL(
+    Channel<NetMsg, 2i32, 128i64>:inbox,
+    move List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes,
+    FaultCfg:faults, int64:seed) {
+    Rng:rng = raw rng_new(seed);
+    List<Envelope>:queue = raw list_init::<Envelope>(8i64);
+    List<int32>:dropped = raw list_init::<int32>(4i64);
+    int64:now = 0i64;
+    bool:running = true;
+    while (running) unbounded {
+        Result<NetMsg>:m = await inbox.recv(raw duration_ms(60000i64));
+        if (m.is_error) {
+            if (m.err == ChannelClosed) { running = false; }
+        } else {
+            NetMsg:msg = move(m.value);
+            pick (move(msg)) {
+                (NetMsg.Send(env)) {
+                    drop list_push(@queue, move(env));
+                },
+                (NetMsg.Tick(ms)) {
+                    now = now + ms;
+                    while (queue.count > 0i64) decreases queue.count {
+                        Envelope:env = raw list_remove(@queue, 0i64);
+                        int64:di = (env.to => int64) - 1i64;
+                        bool:skip = false;
+                        int64:k = 0i64;
+                        while (k < dropped.count)
+                            decreases dropped.count - k {
+                            if (dropped[k] == env.to) { skip = true; }
+                            if (dropped[k] == env.from) { skip = true; }
+                            k = k + 1i64;
+                        }
+                        if (!skip && di >= 0i64
+                            && di < mailboxes.count) {
+                            discard(await mailboxes[di].send(
+                                NodeMsg.Peer(move(env)),
+                                raw duration_ms(0i64)) ?| NIL);
+                        }
+                    }
+                    int64:i = 0i64;
+                    while (i < mailboxes.count)
+                        decreases mailboxes.count - i {
+                        bool:skip = false;
+                        int64:k = 0i64;
+                        while (k < dropped.count)
+                            decreases dropped.count - k {
+                            if (dropped[k] == ((i + 1i64) =>! int32)) {
+                                skip = true;
+                            }
+                            k = k + 1i64;
+                        }
+                        if (!skip) {
+                            relay await send_tick(mailboxes[i], ms);
+                        }
+                        i = i + 1i64;
+                    }
+                },
+                (NetMsg.LinkDown(a, b)) { },
+                (NetMsg.LinkUp(a, b)) { },
+                (NetMsg.DropPeer(id)) {
+                    drop list_push(@dropped, id);
+                },
+                (NetMsg.SetFaults(f)) { }
+            }
+        }
+    }
+    pass NIL;
+};

@@ -1,0 +1,260 @@
+// raft_sim — contract §7: the cluster driver and checker. Stub
+// build at pin 3e566d30: run_cluster builds the full topology
+// (channels, store mutexes, endpoints), spawns the net, the
+// state machine and one supervisor per node, runs tick-only
+// traffic plus one Submit whose reply rides a factory-made reply
+// channel, and tears down in the contract's order — closes
+// first, join second, store images read last. sm_run keeps the
+// per-node next-expected index and answers snapshot requests;
+// the full invariant checks are the real part's work.
+//
+// Two pin facts shape this file:
+// - A task spawned inside a loop body is joined at that
+//   iteration's end (probe_loopspawn: the join's bound fired
+//   DeadlineExceeded), so the per-node supervisors are spawned
+//   by recursion — spawn_and_run's deepest frame runs the
+//   ticks and the teardown while every spawning frame is still
+//   open, and the joins land as the frames unwind.
+// - §6 says the nodes' out channel IS the net's inbox, but §1
+//   types NodeEndpoints.out as Channel<Envelope, 2i32, 64i64>
+//   while net_run's inbox is Channel<NetMsg, 2i32, 128i64> —
+//   different channel types, and no part forwards between them
+//   (probe_wire: NITPICK-TYPE-007; contract defect, see
+//   STUB-BUILD.md). The stub creates each node's out channel
+//   unconnected; the stub core emits no peer effects, so
+//   nothing is ever sent on it.
+mod:raft_sim;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+use "../node/raft_node.npk".*;
+use "../net/raft_net.npk".*;
+
+pub struct:SimConfig = {
+    int32:nodes;
+    int64:seed;
+    int64:tick_ms;
+    int64:ticks;
+    Config:node_cfg;
+    FaultCfg:faults;
+    int64:stall_limit;
+};
+
+pub struct:SimReport = {
+    bool:ok;
+    int32:fail_code;
+    int64:ticks_run;
+    int64:applied_total;
+};
+
+pub struct:CheckMsg = {
+    int32:from;
+    int32:code;
+    int64:idx;
+    int64:term;
+};
+
+// The reply-channel factory (stub-build item (g)): a channel
+// created inside a plain function is reclaimed at that
+// function's exit; `gives` hands the reclaim to the caller's
+// scope, so a caller in a loop can make one channel per Submit
+// and keep every endpoint (probe_reply).
+async func:reply_channel = Channel<SubmitResp, 3i32, 2i64>() gives {
+    Channel<SubmitResp, 3i32, 2i64>:ch = channel() ?! Unreachable;
+    pass ch;
+};
+
+pub async func:sm_run = NIL(Channel<SmIn, 2i32, 64i64>:inbox,
+                            Channel<CheckMsg, 3i32, 64i64>:checks) {
+    List<int64>:expect = raw list_init::<int64>(64i64);
+    int32:k = 0i32;
+    while (k < 64i32) decreases 64i32 - k {
+        drop list_push(@expect, 1i64);
+        k = k + 1i32;
+    }
+    bool:running = true;
+    while (running) unbounded {
+        Result<SmIn>:m = await inbox.recv(raw duration_ms(60000i64));
+        if (m.is_error) {
+            if (m.err == ChannelClosed) { running = false; }
+        } else {
+            SmIn:it = move(m.value);
+            int32:from = it.from;
+            int64:slot = (from => int64) - 1i64;
+            pick (move(it.msg)) {
+                (SmMsg.Apply(ai)) {
+                    if (slot >= 0i64 && slot < expect.count) {
+                        if (ai.idx != expect[slot]) {
+                            discard(await checks.send(CheckMsg{
+                                from: from, code: 1i32, idx: ai.idx,
+                                term: ai.entry.term },
+                                raw duration_ms(1000i64)) ?| NIL);
+                        } else {
+                            expect[slot] = ai.idx + 1i64;
+                        }
+                    }
+                },
+                (SmMsg.SnapReq(req)) {
+                    SnapData:d = SnapData{ data: buffer_new(0i64) };
+                    discard(await req.reply.send(move(d),
+                        raw duration_ms(5000i64)) ?| NIL);
+                },
+                (SmMsg.Restore(rst)) {
+                    if (slot >= 0i64 && slot < expect.count) {
+                        expect[slot] = rst.last_idx + 1i64;
+                    }
+                }
+            }
+        }
+    }
+    pass NIL;
+};
+
+// The run's active half: ticks, the barrier drain, one Submit,
+// and the teardown closes — executed in spawn_and_run's deepest
+// frame, while every supervisor's spawning frame is still open.
+async func:run_ticks = NIL(SimConfig->:scfg,
+    Channel<NetMsg, 2i32, 128i64>:net_in,
+    Channel<SmIn, 2i32, 64i64>:sm_in,
+    Channel<CheckMsg, 3i32, 64i64>:checks,
+    Channel<EventIn, 2i32, 64i64>:events,
+    List<NodeEndpoints>->:eps,
+    List<Channel<LifeMsg, 3i32, 4i64>>->:lifes,
+    SimReport->:rep) {
+    int32:n = scfg.nodes;
+    discard(await net_in.send(NetMsg.Tick(scfg.tick_ms),
+                              raw duration_ms(5000i64)) ?| NIL);
+    rep.ticks_run = 1i64;
+    int32:acks = 0i32;
+    bool:draining = true;
+    while (draining) unbounded {
+        Result<EventIn>:e = await events.recv(raw duration_ms(2000i64));
+        if (e.is_error) {
+            draining = false;
+        } else {
+            pick (e.value.event) {
+                (Event.TickAck) { acks = acks + 1i32; },
+                (*) { }
+            }
+            if (acks >= n) { draining = false; }
+        }
+    }
+    // One Submit at a barrier point, its reply channel made by
+    // the gives factory in this scope.
+    Channel<SubmitResp, 3i32, 2i64>:rc = await reply_channel()
+        ?! Unreachable;
+    buffer:payload = buffer_new(1i64);
+    payload[0i64] = 1u8;
+    Entry:ent = Entry{ term: 0i64, id: 1i64, kind: EntryKind.Normal,
+                       node: 0i32, data: move(payload) };
+    discard(await (<-eps)[0i64].inbox.send(
+        NodeMsg.Submit(Submit{ entry: move(ent), reply: rc }),
+        raw duration_ms(5000i64)) ?| NIL);
+    Result<SubmitResp>:sr = await rc.recv(raw duration_ms(5000i64));
+    if (sr.is_error) { rep.ok = false; rep.fail_code = 9i32; }
+    int64:t = 1i64;
+    while (t < scfg.ticks) decreases scfg.ticks - t {
+        discard(await net_in.send(NetMsg.Tick(scfg.tick_ms),
+                                  raw duration_ms(5000i64)) ?| NIL);
+        rep.ticks_run = rep.ticks_run + 1i64;
+        t = t + 1i64;
+    }
+    // Teardown, in the contract's order (§7): the mailboxes,
+    // then the life channels, then the state machine's inbox,
+    // the net inbox, and the events and checks channels. No
+    // step waits on a task; the joins happen as the spawning
+    // frames unwind after this returns.
+    int32:c = 0i32;
+    while (c < n) decreases n - c {
+        discard((<-eps)[c => int64].inbox.close() ?| NIL);
+        c = c + 1i32;
+    }
+    c = 0i32;
+    while (c < n) decreases n - c {
+        discard((<-lifes)[c => int64].close() ?| NIL);
+        c = c + 1i32;
+    }
+    discard(sm_in.close() ?| NIL);
+    discard(net_in.close() ?| NIL);
+    discard(events.close() ?| NIL);
+    discard(checks.close() ?| NIL);
+    pass NIL;
+};
+
+// Spawn one supervisor per node by recursion (see the header):
+// each frame spawns its supervisor as a direct statement, then
+// the next frame; the deepest frame runs the ticks.
+async func:spawn_and_run = NIL(int32:k, SimConfig->:scfg,
+    Channel<NetMsg, 2i32, 128i64>:net_in,
+    Channel<SmIn, 2i32, 64i64>:sm_in,
+    Channel<CheckMsg, 3i32, 64i64>:checks,
+    Channel<EventIn, 2i32, 64i64>:events,
+    List<NodeEndpoints>->:eps,
+    List<Mutex<Store, 1i32>>->:stores,
+    List<Channel<LifeMsg, 3i32, 4i64>>->:lifes,
+    SimReport->:rep) {
+    if (k < scfg.nodes) {
+        Config:nc = raw config_clone(@scfg.node_cfg);
+        nc.id = k + 1i32;
+        nc.seed = scfg.seed + (k => int64);
+        drop node_supervisor(move(nc), (<-eps)[k => int64],
+                             @(<-stores)[k => int64],
+                             (<-lifes)[k => int64]);
+        relay await spawn_and_run(k + 1i32, scfg, net_in, sm_in,
+                                  checks, events, eps, stores,
+                                  lifes, rep);
+    } else {
+        relay await run_ticks(scfg, net_in, sm_in, checks, events,
+                              eps, lifes, rep);
+    }
+    pass NIL;
+};
+
+pub async func:run_cluster = SimReport(move SimConfig:scfg) {
+    int32:n = scfg.nodes;
+    Channel<NetMsg, 2i32, 128i64>:net_in = channel() ?! Unreachable;
+    Channel<SmIn, 2i32, 64i64>:sm_in = channel() ?! Unreachable;
+    Channel<CheckMsg, 3i32, 64i64>:checks = channel() ?! Unreachable;
+    Channel<EventIn, 2i32, 64i64>:events = channel() ?! Unreachable;
+    List<Channel<NodeMsg, 2i32, 64i64>>:boxes =
+        raw list_init::<Channel<NodeMsg, 2i32, 64i64>>(n => int64);
+    List<Mutex<Store, 1i32>>:stores =
+        raw list_init::<Mutex<Store, 1i32>>(n => int64);
+    List<Channel<LifeMsg, 3i32, 4i64>>:lifes =
+        raw list_init::<Channel<LifeMsg, 3i32, 4i64>>(n => int64);
+    List<NodeEndpoints>:eps =
+        raw list_init::<NodeEndpoints>(n => int64);
+    int32:i = 0i32;
+    while (i < n) decreases n - i {
+        Channel<NodeMsg, 2i32, 64i64>:inbox = channel() ?! Unreachable;
+        Mutex<Store, 1i32>:mx = mutex(raw store_new()) ?! Unreachable;
+        Channel<LifeMsg, 3i32, 4i64>:life = channel() ?! Unreachable;
+        NodeEndpoints:ep = NodeEndpoints{ inbox: inbox,
+            out: channel() ?! Unreachable, sm: sm_in, events: events };
+        drop list_push(@boxes, inbox);
+        drop list_push(@stores, move(mx));
+        drop list_push(@lifes, life);
+        drop list_push(@eps, ep);
+        i = i + 1i32;
+    }
+    SimReport:rep = SimReport{ ok: true, fail_code: 0i32,
+                               ticks_run: 0i64, applied_total: 0i64 };
+    {
+        drop net_run(net_in, move(boxes), scfg.faults, scfg.seed);
+        drop sm_run(sm_in, checks);
+        relay await spawn_and_run(0i32, @scfg, net_in, sm_in, checks,
+                                  events, @eps, @stores, @lifes,
+                                  @rep);
+    }
+    // After the join: the final store images.
+    int32:j2 = 0i32;
+    while (j2 < n) decreases n - j2 {
+        {
+            Guard<Store>:g = relay await stores[j2 => int64].acquire(
+                raw duration_ms(5000i64));
+            Store:img = raw store_image(@g.value);
+            if (img.term < 0i64) { rep.ok = false; rep.fail_code = 8i32; }
+        }
+        j2 = j2 + 1i32;
+    }
+    pass rep;
+};

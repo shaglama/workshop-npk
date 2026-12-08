@@ -1,0 +1,172 @@
+// raft_common — contract §1: errors, config, the shared types, the
+// seeded RNG. Stub build at pin 3e566d30: types and error constants
+// are the contract's own; bodies are minimal but honest.
+mod:raft_common;
+
+pub error:BadConfig;
+pub error:OverLimit;
+pub error:StoreFailed;
+pub error:LogRange;
+
+pub struct:Limits = {
+    int32:max_batch;
+    int64:max_payload;
+    int64:max_snapshot;
+    int32:max_nodes;
+};
+
+pub struct:Config = {
+    int32:id;
+    int64:election_ms;
+    int64:request_ms;
+    int64:seed;
+    Limits:limits;
+    List<Member>:bootstrap;
+};
+
+pub enum:EntryKind = { Normal; NoOp; AddNonVoting; AddVoting; Demote; Remove; };
+
+pub struct:Entry = {
+    int64:term;
+    int64:id;
+    EntryKind:kind;
+    int32:node;
+    buffer:data;
+};
+
+pub struct:Member = {
+    int32:id;
+    bool:voting;
+    bool:active;
+    bool:voting_committed;
+    bool:addition_committed;
+};
+
+pub struct:RequestVote       = { int64:term; int32:candidate;
+                                 int64:last_idx; int64:last_term; };
+pub struct:RequestVoteResp   = { int64:term; bool:granted; };
+pub struct:AppendEntries     = { int64:term; int32:leader;
+                                 int64:prev_idx; int64:prev_term;
+                                 int64:leader_commit;
+                                 List<Entry>:entries; };
+pub struct:AppendEntriesResp = { int64:term; bool:success;
+                                 int64:current_idx; int64:first_idx; };
+pub struct:InstallSnapshot   = { int64:term; int32:leader;
+                                 int64:last_idx; int64:last_term;
+                                 List<Member>:members; buffer:data; };
+pub struct:InstallSnapshotResp = { int64:term; bool:success;
+                                   int64:last_idx; };
+
+pub enum:PeerMsg = {
+    RequestVote(RequestVote);
+    RequestVoteResp(RequestVoteResp);
+    AppendEntries(AppendEntries);
+    AppendEntriesResp(AppendEntriesResp);
+    InstallSnapshot(InstallSnapshot);
+    InstallSnapshotResp(InstallSnapshotResp);
+};
+
+pub struct:Envelope = { int32:from; int32:to; PeerMsg:msg; };
+
+pub enum:SubmitResp = {
+    Appended(int64);
+    RefusedNotLeader(int32);
+    RefusedCfgBusy;
+    RefusedBadCfg;
+    Committed(int64);
+    Overwritten(int64);
+};
+
+pub struct:Submit = {
+    Entry:entry;
+    Channel<SubmitResp, 3i32, 2i64>:reply;
+};
+
+pub struct:SnapCmd = { Channel<bool, 3i32, 1i64>:reply; };
+
+pub enum:NodeMsg = {
+    Peer(Envelope);
+    Tick(int64);
+    Submit(Submit);
+    TakeSnapshot(SnapCmd);
+    CrashNow;
+    Shutdown;
+};
+
+pub struct:NodeEndpoints = {
+    Channel<NodeMsg, 2i32, 64i64>:inbox;
+    Channel<Envelope, 2i32, 64i64>:out;
+    Channel<SmIn, 2i32, 64i64>:sm;
+    Channel<EventIn, 2i32, 64i64>:events;
+};
+
+pub struct:ApplyItem = { int64:idx; Entry:entry; };
+
+pub struct:SnapReq = {
+    int64:last_idx;
+    int64:last_term;
+    List<Member>:members;
+    Channel<SnapData, 3i32, 1i64>:reply;
+};
+
+pub struct:SnapData = { buffer:data; };
+
+pub struct:SnapRestore = {
+    int64:last_idx;
+    int64:last_term;
+    buffer:data;
+};
+
+pub enum:SmMsg = { Apply(ApplyItem); SnapReq(SnapReq); Restore(SnapRestore); };
+pub struct:SmIn  = { int32:from; SmMsg:msg; };
+
+pub enum:Event = {
+    Membership(int32, bool);
+    SufficientLogs(int32);
+    LeaderChanged(int32, int64);
+    Down(bool);
+    TickAck;
+    Log(int32);
+};
+
+pub struct:EventIn = { int32:from; Event:event; };
+
+pub struct:Effects = {
+    List<Envelope>:send;
+    List<SmIn>:sm;
+    List<EventIn>:events;
+    List<int64>:committed;
+    List<int64>:overwritten;
+};
+
+pub struct:Rng = { int64:state; };
+
+pub func:rng_new = Rng(int64:seed) never fails {
+    int64:s = seed % 2147483648i64;
+    if (s < 0i64) { s = s + 2147483648i64; }
+    if (s == 0i64) { s = 1i64; }
+    pass Rng{ state: s };
+};
+
+pub func:rng_below = int64(Rng->:r, int64:bound) never fails {
+    r.state = (r.state * 1103515245i64 + 12345i64) % 2147483648i64;
+    pass r.state % bound;
+};
+
+// Stub-build helper (not a contract signature): the deep copy of a
+// Config that §5's supervisor and §7's per-node derivation both
+// need. A Config holds a List<Member>, so the copy is field by
+// field with the list rebuilt element by element — probe_clone
+// showed .clone() does not exist for such a struct at this pin
+// (NITPICK-TYPE-019) and the hand copy is deep.
+pub func:config_clone = Config(Config->:config) never fails {
+    List<Member>:b = raw list_init::<Member>(config.bootstrap.count);
+    int64:i = 0i64;
+    while (i < config.bootstrap.count) decreases config.bootstrap.count - i {
+        drop list_push(@b, config.bootstrap[i]);
+        i = i + 1i64;
+    }
+    pass Config{ id: config.id, election_ms: config.election_ms,
+                 request_ms: config.request_ms, seed: config.seed,
+                 limits: config.limits, bootstrap: move(b) };
+};

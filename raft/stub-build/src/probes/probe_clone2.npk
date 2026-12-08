@@ -1,0 +1,37 @@
+// probe_clone2.npk — OPEN item (e), .clone() shape: does a plain
+// struct holding a List answer .clone() with no derive declared?
+// This file is EXPECTED to be refused if clone needs a derive or is
+// not a general struct operation; the refusal (or its absence) is
+// the evidence.
+mod:probe_clone2;
+error:E9;
+
+struct:Mem = { int32:id; bool:voting; };
+struct:Cfg = { int32:id; int64:seed; List<Mem>:boot; };
+
+func:main = int32(cstring[]:argv) {
+    List<Mem>:b0 = raw list_init::<Mem>(2i64);
+    drop list_push(@b0, Mem{ id: 1i32, voting: true });
+    Cfg:orig = Cfg{ id: 1i32, seed: 7i64, boot: move(b0) };
+    Cfg:cl = orig.clone() ?! E9;
+    if (cl.boot.count != 1i64) { exit 10i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,45 @@
+// probe_wire.npk — the §1/§6 wiring question, in miniature.
+// §1 types NodeEndpoints.out as Channel<Envelope, 2i32, 64i64>;
+// §6's net_run takes Channel<NetMsg, 2i32, 128i64> and its text
+// says the nodes' out channel IS the net's inbox. This probe hands
+// a Channel<Env,...> endpoint to a task whose parameter is
+// Channel<NM,...>, exactly that composition. It is EXPECTED to be
+// refused; the refusal (code and message) is the evidence.
+mod:probe_wire;
+error:E9;
+
+struct:Env = { int32:from; int32:to; };
+enum:NM = { Send(Env); Tick(int64); };
+
+async func:net = NIL(Channel<NM, 2i32, 128i64>:inbox) {
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<Env, 2i32, 64i64>:out = channel() ?! Unreachable;
+    {
+        drop net(out);
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

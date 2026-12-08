@@ -1,0 +1,49 @@
+// probe_guard.npk — OPEN item (b): the store-guard lending spelling.
+// A synchronous handler takes the store by pointer (Store->), exactly as
+// the contract's §4 handlers do. The shell holds Guard<Store> from a
+// Mutex<Store, 1i32>. Candidate spelling: pass @g.value.
+mod:probe_guard;
+error:E9;
+
+struct:St = { int64:term; int32:vote; };
+
+func:touch = NIL(St->:s, int64:t) {
+    s.term = t;
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    Mutex<St, 1i32>:m = mutex(St{ term: 0i64, vote: -1i32 }) ?! Unreachable;
+    {
+        Guard<St>:g = await m.acquire(raw duration_ms(500i64)) ?! E9;
+        touch(@g.value, 7i64) ?! E9;
+    }
+    int64:t = 0i64;
+    {
+        Guard<St>:g2 = await m.acquire(raw duration_ms(500i64)) ?! E9;
+        t = g2.value.term;
+    }
+    if (t == 7i64) { exit 42i32; }
+    exit 10i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

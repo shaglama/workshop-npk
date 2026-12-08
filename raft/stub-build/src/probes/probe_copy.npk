@@ -1,0 +1,52 @@
+// probe_copy.npk — OPEN item (d): the buffer payload-copy mechanism.
+// TYPE §23 / D-249 / D-341 give a buffer exactly two ways out: the
+// indexed byte place b[i] and the view b[lo...hi]. This probe copies
+// through a whole-body view into a fresh buffer_new cell, then
+// rewrites the source: exit 42 means the copy is independent.
+mod:probe_copy;
+error:E9;
+
+func:copy_buf = buffer(buffer:src) never fails {
+    uint8[]:v = src[0i64...src.len];
+    buffer:dst = buffer_new(v.len);
+    int64:i = 0i64;
+    while (i < v.len) decreases v.len - i {
+        dst[i] = v[i];
+        i = i + 1i64;
+    }
+    pass dst;
+};
+
+func:main = int32(cstring[]:argv) {
+    buffer:b = buffer_new(4i64);
+    b[0i64] = 10u8;
+    b[1i64] = 20u8;
+    b[2i64] = 30u8;
+    b[3i64] = 40u8;
+    buffer:c = raw copy_buf(b);
+    b[0i64] = 99u8;
+    if (c.len != 4i64)   { exit 10i32; }
+    if (c[0i64] != 10u8) { exit 11i32; }
+    if (c[1i64] != 20u8) { exit 12i32; }
+    if (c[3i64] != 40u8) { exit 13i32; }
+    if (b[0i64] != 99u8) { exit 14i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};
