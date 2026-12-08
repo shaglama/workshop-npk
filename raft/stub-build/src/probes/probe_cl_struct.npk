@@ -1,0 +1,23 @@
+// Does a struct holding a buffer have .clone() at this pin?
+mod:probe_cl_struct;
+error:E9;
+
+struct:HasBuf = { int64:t; buffer:d; };
+
+async func:main = int32(cstring[]:_~argv) {
+    buffer:b = buffer_new(1i64);
+    b[0i64] = 7u8;
+    HasBuf:h = HasBuf{ t: 3i64, d: move(b) };
+    HasBuf:c = h.clone();
+    if (c.t != 3i64)     { exit 10i32; }
+    if (c.d[0i64] != 7u8) { exit 11i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

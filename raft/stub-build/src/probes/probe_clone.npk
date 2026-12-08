@@ -1,0 +1,52 @@
+// probe_clone.npk — OPEN item (e), manual shape: a Config-shaped
+// struct holding a List<Member-shaped> is cloned field by field, the
+// list rebuilt element by element. Exit 42 means the clone is deep:
+// growing and editing the clone leaves the original untouched.
+mod:probe_clone;
+error:E9;
+
+struct:Mem = { int32:id; bool:voting; };
+struct:Cfg = { int32:id; int64:seed; List<Mem>:boot; };
+
+func:clone_cfg = Cfg(Cfg->:c) never fails {
+    List<Mem>:b = raw list_init::<Mem>(c.boot.count);
+    int64:i = 0i64;
+    while (i < c.boot.count) decreases c.boot.count - i {
+        drop list_push(@b, c.boot[i]);
+        i = i + 1i64;
+    }
+    pass Cfg{ id: c.id, seed: c.seed, boot: move(b) };
+};
+
+func:main = int32(cstring[]:argv) {
+    List<Mem>:b0 = raw list_init::<Mem>(2i64);
+    drop list_push(@b0, Mem{ id: 1i32, voting: true });
+    drop list_push(@b0, Mem{ id: 2i32, voting: true });
+    Cfg:orig = Cfg{ id: 1i32, seed: 7i64, boot: move(b0) };
+    Cfg:cl = raw clone_cfg(@orig);
+    drop list_push(@cl.boot, Mem{ id: 3i32, voting: false });
+    cl.boot[0i64].voting = false;
+    if (orig.boot.count != 2i64)  { exit 10i32; }
+    if (cl.boot.count != 3i64)    { exit 11i32; }
+    if (!orig.boot[0i64].voting)  { exit 12i32; }
+    if (cl.boot[2i64].id != 3i32) { exit 13i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

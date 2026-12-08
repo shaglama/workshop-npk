@@ -1,0 +1,124 @@
+// raft_store — contract §2: persistence. Stub build at pin
+// 3e566d30: the in-memory store keeps real state (the mirror, the
+// snapshot fields) so store_image is an honest copy; durability is
+// the in-memory fact, as §2 states for the simulator's store.
+mod:raft_store;
+use "../common/raft_common.npk".*;
+
+// The payload-copy mechanism (stub-build item (d)): TYPE §23 gives
+// a buffer an indexed byte place and a whole-body view, and no
+// bulk copy exists at this pin, so a copy is a fresh buffer_new
+// filled byte by byte through the view.
+pub func:store_copy_buffer = buffer(buffer:src) never fails {
+    uint8[]:v = src[0i64...src.len];
+    buffer:dst = buffer_new(v.len);
+    int64:i = 0i64;
+    while (i < v.len) decreases v.len - i {
+        dst[i] = v[i];
+        i = i + 1i64;
+    }
+    pass dst;
+};
+
+pub func:store_copy_entry = Entry(Entry->:e) never fails {
+    pass Entry{ term: e.term, id: e.id, kind: e.kind, node: e.node,
+                data: raw store_copy_buffer(e.data) };
+};
+
+pub func:store_copy_members = List<Member>(List<Member>->:src)
+    never fails {
+    List<Member>:out = raw list_init::<Member>(src.count);
+    int64:i = 0i64;
+    while (i < src.count) decreases src.count - i {
+        drop list_push(@out, (<-src)[i]);
+        i = i + 1i64;
+    }
+    pass out;
+};
+
+pub struct:Store = {
+    int64:term;
+    int32:vote;
+    List<Entry>:entries;
+    int64:base;
+    bool:has_snapshot;
+    int64:snap_idx;
+    int64:snap_term;
+    List<Member>:snap_members;
+    buffer:snap_data;
+};
+
+pub func:store_new = Store() never fails {
+    pass Store{ term: 0i64, vote: -1i32,
+                entries: raw list_init::<Entry>(4i64), base: 0i64,
+                has_snapshot: false, snap_idx: 0i64, snap_term: 0i64,
+                snap_members: raw list_init::<Member>(4i64),
+                snap_data: buffer_new(0i64) };
+};
+
+pub func:store_image = Store(Store->:s) never fails {
+    List<Entry>:es = raw list_init::<Entry>(s.entries.count);
+    int64:i = 0i64;
+    while (i < s.entries.count) decreases s.entries.count - i {
+        drop list_push(@es, raw store_copy_entry(@s.entries[i]));
+        i = i + 1i64;
+    }
+    pass Store{ term: s.term, vote: s.vote, entries: move(es),
+                base: s.base, has_snapshot: s.has_snapshot,
+                snap_idx: s.snap_idx, snap_term: s.snap_term,
+                snap_members: raw store_copy_members(@s.snap_members),
+                snap_data: raw store_copy_buffer(s.snap_data) };
+};
+
+pub func:persist_term = NIL(Store->:s, int64:term) {
+    s.term = term;
+    s.vote = -1i32;
+    pass NIL;
+};
+
+pub func:persist_vote = NIL(Store->:s, int32:vote) {
+    s.vote = vote;
+    pass NIL;
+};
+
+pub func:store_offer = NIL(Store->:s, Entry->:e, int64:idx) {
+    drop list_push(@s.entries, raw store_copy_entry(e));
+    pass NIL;
+};
+
+pub func:store_pop = NIL(Store->:s) {
+    if (s.entries.count > 0i64) {
+        discard(raw list_pop(@s.entries));
+    }
+    pass NIL;
+};
+
+pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx,
+                                   int64:last_term,
+                                   move List<Member>:members,
+                                   move buffer:data,
+                                   bool:keep_tail) {
+    if (keep_tail) {
+        // Drop the mirrored entries the point covers: entries[i]
+        // is index base+1+i, so the covered prefix is
+        // last_idx - base entries deep, taken off the front.
+        int64:drop_n = last_idx - s.base;
+        if (drop_n > s.entries.count) { drop_n = s.entries.count; }
+        int64:i = 0i64;
+        while (i < drop_n) decreases drop_n - i {
+            discard(raw list_remove(@s.entries, 0i64));
+            i = i + 1i64;
+        }
+    } else {
+        while (s.entries.count > 0i64) decreases s.entries.count {
+            discard(raw list_pop(@s.entries));
+        }
+    }
+    s.base = last_idx;
+    s.snap_idx = last_idx;
+    s.snap_term = last_term;
+    s.has_snapshot = true;
+    s.snap_members = move(members);
+    s.snap_data = move(data);
+    pass NIL;
+};

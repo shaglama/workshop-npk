@@ -1,0 +1,33 @@
+// probe_elem2.npk — is a List refused as a channel element in
+// every position, including as the direct element type?
+mod:probe_elem2;
+error:E9;
+
+struct:Ent = { int64:t; buffer:d; };
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<List<int64>, 2i32, 4i64>:c1 = channel() ?! Unreachable;
+    Channel<List<Ent>, 2i32, 4i64>:c2 = channel() ?! Unreachable;
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

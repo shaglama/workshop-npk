@@ -1,0 +1,64 @@
+// stub_main — the Raft contract stub driver. Builds a 3-node
+// tick-only SimConfig (plus the one Submit run_cluster issues
+// itself) and runs the cluster. Designed exit: 42 when the
+// report is ok, 44 when it is not; any error reaching the
+// failsafe exits with the code of its census arm below — the
+// census is contract §7's, name for name.
+mod:stub_main;
+use "../common/raft_common.npk".{ Config, Limits, Member, FaultCfg,
+                                   BadConfig, OverLimit, StoreFailed,
+                                   LogRange };
+use "../sim/raft_sim.npk".{ run_cluster, SimConfig, SimReport };
+
+async func:main = int32(cstring[]:_~argv) {
+    List<Member>:boot = raw list_init::<Member>(3i64);
+    drop list_push(@boot, Member{ id: 1i32, voting: true,
+        active: true, voting_committed: true,
+        addition_committed: true });
+    drop list_push(@boot, Member{ id: 2i32, voting: true,
+        active: true, voting_committed: true,
+        addition_committed: true });
+    drop list_push(@boot, Member{ id: 3i32, voting: true,
+        active: true, voting_committed: true,
+        addition_committed: true });
+    Config:ncfg = Config{ id: 0i32, election_ms: 100i64,
+        request_ms: 10i64, seed: 0i64,
+        limits: Limits{ max_batch: 32i32, max_payload: 1048576i64,
+                        max_snapshot: 16777216i64, max_nodes: 64i32 },
+        bootstrap: move(boot) };
+    SimConfig:scfg = SimConfig{ nodes: 3i32, seed: 7i64,
+        tick_ms: 10i64, ticks: 3i64, node_cfg: move(ncfg),
+        faults: FaultCfg{ loss_pct: 0i32, dupe_pct: 0i32,
+                          max_delay_ms: 0i64, reorder: false,
+                          link_queue_max: 33554432i64 },
+        stall_limit: 100i64 };
+    SimReport:rep = await run_cluster(move(scfg)) ?! BadConfig;
+    if (rep.ok) { exit 42i32; }
+    exit 44i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig)        { exit 11i32; },
+        (OverLimit)        { exit 12i32; },
+        (StoreFailed)      { exit 13i32; },
+        (LogRange)         { exit 14i32; },
+        (ChannelClosed)    { exit 15i32; },
+        (DeadlineExceeded) { exit 16i32; },
+        (StaleHandle)      { exit 17i32; },
+        (IntOverflow)      { exit 21i32; },
+        (DivByZero)        { exit 22i32; },
+        (DivOverflow)      { exit 23i32; },
+        (OutOfBounds)      { exit 24i32; },
+        (HeapOom)          { exit 25i32; },
+        (HeapBadRequest)   { exit 26i32; },
+        (WildLeak)         { exit 27i32; },
+        (StackExhausted)   { exit 28i32; },
+        (MachineFault)     { exit 29i32; },
+        (Unreachable)      { exit 30i32; },
+        (DecreasesViolated) { exit 31i32; },
+        (LimitViolated)    { exit 32i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};

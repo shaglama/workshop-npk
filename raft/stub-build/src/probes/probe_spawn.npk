@@ -1,0 +1,56 @@
+// probe_spawn.npk — OPEN item (c): List<Channel<...>> as a move
+// parameter across a spawn (net_run's mailboxes shape). Exit 42 means
+// the list crossed, the task sent on both endpoints, and the values
+// arrived.
+mod:probe_spawn;
+error:E9;
+
+async func:worker = NIL(move List<Channel<int32, 2i32, 4i64>>:boxes,
+                        Channel<int32, 3i32, 4i64>:done) {
+    int64:i = 0i64;
+    while (i < boxes.count) decreases boxes.count - i {
+        await boxes[i].send(5i32, raw duration_ms(500i64)) ?! E9;
+        i = i + 1i64;
+    }
+    await done.send(1i32, raw duration_ms(500i64)) ?! E9;
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    List<Channel<int32, 2i32, 4i64>>:boxes =
+        raw list_init::<Channel<int32, 2i32, 4i64>>(2i64);
+    Channel<int32, 2i32, 4i64>:a = channel() ?! Unreachable;
+    Channel<int32, 2i32, 4i64>:b = channel() ?! Unreachable;
+    drop list_push(@boxes, a);
+    drop list_push(@boxes, b);
+    Channel<int32, 3i32, 4i64>:done = channel() ?! Unreachable;
+    {
+        drop worker(move(boxes), done);
+    }
+    int32:d = await done.recv(raw duration_ms(2000i64)) ?! E9;
+    int32:x = await a.recv(raw duration_ms(500i64)) ?! E9;
+    int32:y = await b.recv(raw duration_ms(500i64)) ?! E9;
+    if (d == 1i32 && x == 5i32 && y == 5i32) { exit 42i32; }
+    exit 10i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

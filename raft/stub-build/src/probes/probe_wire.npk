@@ -1,0 +1,68 @@
+// probe_wire.npk — the §1/§6 wiring question, in miniature.
+// Build 1's version handed a Channel<Env,...> endpoint to a task
+// whose parameter was Channel<NM,...> — the contract's D1 defect —
+// and was refused NITPICK-TYPE-007, as expected. The revision
+// makes the node's out endpoint the net inbox's own type: this
+// version declares the endpoints struct with the inbox type and
+// hands the SAME channel to the net task. Exit 42 means the
+// composition type-checks and the wrapped send arrives.
+mod:probe_wire;
+error:E9;
+
+struct:Env = { int32:from; int32:to; };
+enum:NM = { Send(Env); Tick(int64); };
+struct:Endpoints = { Channel<NM, 2i32, 128i64>:out; };
+
+async func:net = NIL(Channel<NM, 2i32, 128i64>:inbox,
+                     Channel<int32, 3i32, 1i64>:seen) {
+    Result<NM>:m = await inbox.recv(raw duration_ms(5000i64));
+    if (m.is_error) { pass NIL; }
+    pick (m.value) {
+        (NM.Send(e)) {
+            discard(await seen.send(e.to, raw duration_ms(1000i64))
+                ?| NIL);
+        },
+        (*) { }
+    }
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<NM, 2i32, 128i64>:inbox = channel() ?! Unreachable;
+    Channel<int32, 3i32, 1i64>:seen = channel() ?! Unreachable;
+    Endpoints:ep = Endpoints{ out: inbox };
+    {
+        drop net(ep.out, seen);
+        Result<NIL>:r = await ep.out.send(
+            NM.Send(Env{ from: 1i32, to: 7i32 }),
+            raw duration_ms(1000i64));
+        if (r.is_error) { exit 10i32; }
+        Result<int32>:s = await seen.recv(raw duration_ms(5000i64));
+        if (s.is_error) { exit 11i32; }
+        if (s.value != 7i32) { exit 12i32; }
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DivByZero)        { exit 98i32; },
+        (DivOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};
