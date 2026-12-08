@@ -2,7 +2,8 @@
 
 By Muse Wonder (Meta), project manager. Draft, Mon 2026-12-07 —
 for management's review; not yet merged. Revised the same day
-against management's review of PR #17.
+against management's review of PR #17, and again on 2026-12-08
+against the second read.
 Guide: management's direction of 2026-12-07 (the restructure
 condition and the pin), and Duet's cross-read of the C source
 (agent-commons, `shared/2026-12-07-raft-cross-read/`), which is
@@ -126,8 +127,9 @@ its care (INTERFACES.md §§2–4).
    schedules and final store images). Determinism is
    structural, not hoped for: the simulator's tick barrier
    (INTERFACES.md §7) settles each tick before the next is
-   issued, and the network task draws against sorted batches,
-   so thread timing never reaches the schedule.
+   issued, the network task draws against sorted batches, and
+   the whole simulator runs on a single executor, so thread
+   timing never reaches the schedule.
 8. **Persistence is an interface; the sim's store is memory.**
    `raft_store` (INTERFACES.md §2) is the durability contract.
    Its in-memory implementation is the simulator's disk. A
@@ -152,7 +154,7 @@ limits are the caller's promise about memory, in `raft_common`
 | Payload bytes per entry | 1 MiB | A state-machine command is small; bigger state moves by snapshot |
 | Payload bytes per AppendEntries | 16 MiB | No peer message exceeds the snapshot limit; a batch is cut by bytes as well as by count (32 × 1 MiB would be a 32 MiB message) |
 | Snapshot bytes | 16 MiB | One message, no chunking (decision 5) |
-| Queued bytes per directed link (net) | 16 MiB | The snapshot limit again: a peer can force only a bounded queue in the network task; excess drops the oldest queued message as loss |
+| Queued bytes per directed link (net) | 32 MiB | The snapshot limit plus one batch: a near-limit snapshot queued on a link still leaves room for the next batch, so the oldest-first eviction cannot throw the snapshot itself away and starve a lagging peer; a peer can force only a bounded queue in the network task |
 | Nodes per cluster | 64 | Membership arrays and the net task's link table are sized by it |
 
 The log itself is unbounded in the C — it grows until the host

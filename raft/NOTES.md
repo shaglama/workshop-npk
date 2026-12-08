@@ -48,6 +48,41 @@ set itself.
   raft_node.c, raft_server_properties.c, the headers,
   virtraft2.py.
 
+## The second revision (2026-12-08)
+
+Management's second read of PR #17 confirmed seven of the
+nine first-round fixes and found two of them still wrong in
+their mechanics (items 2 and 4), plus seven findings
+(F1–F7) in the revision's own text. The choices this round
+made, for the record:
+
+- **The snapshot compaction is ONE atomic store call** —
+  the review's first alternative. A positional mirror cannot
+  be re-based with deletions outstanding, and per-entry
+  polls cannot be made indivisible; the atomic call can.
+  `store_poll`/`store_clear` and the log's per-entry
+  compaction firings are gone; the log's half is the no-fire
+  `log_drop_to`/`log_drop_all` pair.
+- **The link cap is raised** (snapshot plus one batch,
+  32 MiB) rather than switching the net's eviction to
+  newest-first: oldest-first eviction is loss the protocol
+  already speaks, and the cap was the defect, not the
+  eviction order.
+- **Leader claims and `Down` ride the never-drop policy**
+  the contract already had for `TickAck`, rather than
+  failing the run on a drop: the run's evidence should be
+  hard to lose, not easy to fail.
+- **The determinism repairs are stated as mechanisms, not
+  promises**: advisory effects now precede the ack they
+  belong to; the net's per-tick delivery quota is computed
+  from the barrier's guarantees; the Tick broadcast is
+  never-drop; and the promise is scoped to a single
+  executor, which is what makes "the mailbox held only the
+  script's messages" an exact statement.
+- The AppendEntries-with-prev-below-base answer is grounded
+  in the C: raft_server.c l.434–453 answers success = 0 when
+  its get-entry finds nothing at prev_log_idx.
+
 ## Spec citations for the load-bearing claims
 
 | Claim the contract stands on | Where |
@@ -63,7 +98,7 @@ set itself.
 | Borrows cannot cross a spawn; Mutex/RwLock/etc. cross spawns by pointer, lent | CONCURRENCY §5.1, §5.2, D-180. D-180 as decided (DECISIONS l.13353) **narrows the ban to borrow-across-spawn** — the across-`await` half is withdrawn, though §5.1's first paragraph still carries the older wording; the contract relies only on the spawn half |
 | A callee that keeps or changes an owning value takes it as `move T:p`; a plain by-value owning parameter is a read-only loan | MEMORY_REFERENCE (D-004, D-266; TYPE-085); TYPE_REFERENCE §23 for `buffer`; at a spawn, an owner crosses only into a `move` parameter (CONCURRENCY §5.1, else BORROW-004) |
 | A consuming `pick (move(...))` binds owned payloads; under a lending pick, sending on a bound channel is a stateful operation on a view and refused | CONTROL_REFERENCE, the pick rules (D-266; TYPE-066) |
-| Integer `/` or `%` with a zero divisor traps `DivByZero` — named in the simulator's failsafe census for `rng_below` | DECISIONS l.10567 (the −4097 row, D-007) |
+| Integer `/` or `%` traps `DivByZero`, and a division or remainder asks REACH-002 for `DivOverflow` beside it — both named in the simulator's failsafe census for `rng_below` | DECISIONS l.10567 (the −4097 row, D-007); DECISIONS l.15083–15084 (INT_MIN/−1 traps DivOverflow); lib/nsys.npk l.240 (a `%` in a widely-imported module asked every importer for both arms) |
 | A trap is a whole-program event; failsafe may not be async | CONCURRENCY §10, D-063 |
 | `buffer`: move-only owning byte cell; rides a channel whole under send's move; scope-exit drop; `buffer_new` never fails (OOM traps) | TYPE_REFERENCE §23, D-200 |
 | Enums may carry payloads; payload variants take no `= value`; an enum values every variant or none | TYPE_REFERENCE §9.3 |
