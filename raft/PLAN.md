@@ -207,6 +207,23 @@ seam.
    passes the checker's lock analysis, and a stub cluster of
    tick-only nodes runs at -O0 and -O2. The stub build, not
    this draft, settles the level numbers (§1's convention).
+   **Done, twice (2026-12-08).** The first build found the
+   contract unbuildable as written — a `List` cannot be a
+   channel element at the pin (DEF-454), the node-out endpoint
+   and the net inbox were different channel types, `cfg` is a
+   reserved word, and the never-drop retry had no spelling for
+   owned payloads — and management ruled on all four the same
+   day (route around DEF-454 with buffer encodings; the retry
+   spelled with a copy per attempt; the endpoint made the
+   inbox's own type; `cfg` renamed `conf`), with the build's
+   seven settled items adopted into the contract. The second
+   build at the same pin compiles all eight files and runs
+   the driver at -O0 and -O2 (exit 42 at both); the level
+   numbers stand as §1 states them. One new defect came out
+   of the second build: `.clone()` does not exist at this pin
+   for buffer-carrying types (the ruling's road was measured
+   on main), so the stub spells the retry's copy by hand —
+   recorded as D5 in the build-2 report.
 3. Parts proceed by `QUEUE.md` (format: the workshop's generic
    `QUEUE_FORMAT.md`; classes: `CLASS_TABLE.md` — both are
    workshop machinery, reused unchanged). Foundation first:
@@ -297,10 +314,10 @@ tests, so a pause loses nothing.
    makes the compiler refuse more, in patterns a Raft
    implementation is unlikely to touch, so planning proceeds
    on 3e566d30 either way.
-2. **Channel lock levels.** INTERFACES.md §1 states a level
-   scheme and the ordering rules behind it; the contract stub
-   build (step 2) is where the checker confirms or moves the
-   numbers. If it moves them, the topology does not change.
+2. **Channel lock levels — settled.** INTERFACES.md §1 states
+   a level scheme and the ordering rules behind it; the
+   contract stub builds (step 2) confirmed the numbers over
+   the whole topology. The topology did not change.
 3. **A file-backed store** is out of scope (decision 8) — if
    management wants one in this project, it is a new part and
    a contract addition, not a change to `raft_store`'s
@@ -310,12 +327,9 @@ tests, so a pause loses nothing.
    RedisLabs one). A short read of the fork's fixes would
    cheaply confirm or complicate R1–R5 before the core is
    written; proposed as an early queue line, not a blocker.
-5. **Reply-channel construction.** INTERFACES.md §7 creates
-   one reply channel per driver Submit in `run_cluster`'s
-   own scope. Whether a script-sized number of channels can
-   be created in one scope — under chan_loop's per-scope
-   reclaim they may need a fixed count, or a constructor
-   that hands them up (chan_levels.npk's `gives`) — is OPEN
-   for the contract stub build (step 2), like the lock
-   levels in question 2. The contract's claim is only that
-   none is created in a loop body.
+5. **Reply-channel construction — settled.** INTERFACES.md
+   §7 creates one reply channel per driver Submit through a
+   `gives` factory called from `run_cluster`'s own scope: the
+   stub build showed a script-sized number can be created
+   that way and kept, where a channel created directly in a
+   loop body is reclaimed at the iteration's end.

@@ -7,7 +7,14 @@ against the second read (items 2 and 4 corrected in their
 mechanics; findings F1–F7 answered), and a third time that day
 against the third read (six short edits in the snapshot,
 restart, teardown and error-policy text; see the replies on
-the PR for the item-by-item record). Companion to `PLAN.md`.
+the PR for the item-by-item record), and a fourth time Tue
+2026-12-08 against management's ruling on the contract stub
+build (PR #18): the DEF-454 route-around for the two
+list-carrying message fields (D3), the clone-spelled
+never-drop sends (D4), the endpoint type fix (D1), the
+`cfg` → `conf` rename (D2), and the stub build's seven
+settled items adopted in place of the OPENs they stood
+behind. Companion to `PLAN.md`.
 Compiler pin `3e566d30`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
@@ -61,7 +68,12 @@ Conventions:
   contract contains one. Messages always carry owned copies of
   entries; the log's stored payload is never lent into a
   message (the C does exactly that with its ring pointers —
-  cross-read §3, callback 2 — and the port does not).
+  cross-read §3, callback 2 — and the port does not). Two
+  message fields would naturally carry a `List` (a batch of
+  entries, a member list); at this pin a `List` cannot be a
+  channel element (DEF-454), so those fields are encoded
+  `buffer`s — §1 states the encodings where the fields are
+  declared, and `List` itself stays inside the nodes.
 - **Channels** are `Channel<T, LEVEL, CAP>` (CONCURRENCY §6):
   `send`/`recv` are `await`ed with a mandatory relative
   deadline, written `raw duration_ms(...)`; `CAP 0` is a
@@ -76,10 +88,13 @@ Conventions:
   and lifecycle channels are level **3**. The ordering rule the
   scheme encodes: nothing is ever held across a wait except the
   store guard, and the guard is held only across synchronous
-  core calls, which wait for nothing. If the checker refuses
-  any of these numbers, the numbers move — the topology does
-  not. The contract stub build (PLAN.md, order of work step 2)
-  is where this is settled, before the freeze.
+  core calls, which wait for nothing. The stub build settled
+  the numbers: they were refused nowhere the compiler could
+  judge them, the incarnation's pattern at these numbers
+  passes the lock check, and the second stub build confirms
+  them over the whole topology. If a future checker refuses
+  any of these numbers, the numbers move — the topology
+  does not.
 - **Time is virtual.** Protocol time enters a node only as a
   `Tick` message carrying elapsed milliseconds (the C's
   `raft_periodic(msec)`). Real channel deadlines are a
@@ -177,12 +192,12 @@ pub struct:RequestVoteResp   = { int64:term; bool:granted; };
 pub struct:AppendEntries     = { int64:term; int32:leader;
                                  int64:prev_idx; int64:prev_term;
                                  int64:leader_commit;
-                                 List<Entry>:entries; };
+                                 buffer:entries; };
 pub struct:AppendEntriesResp = { int64:term; bool:success;
                                  int64:current_idx; int64:first_idx; };
 pub struct:InstallSnapshot   = { int64:term; int32:leader;
                                  int64:last_idx; int64:last_term;
-                                 List<Member>:members; buffer:data; };
+                                 buffer:members; buffer:data; };
 pub struct:InstallSnapshotResp = { int64:term; bool:success;
                                    int64:last_idx; };
     // last_idx is the snapshot point the responder now holds:
@@ -205,6 +220,30 @@ pub enum:PeerMsg = {
 
 pub struct:Envelope = { int32:from; int32:to; PeerMsg:msg; };
 ```
+
+The encodings. Two fields above would naturally carry a
+`List` — `AppendEntries.entries` and `InstallSnapshot.members`
+(and `SnapReq.members` below) — and at this pin they cannot:
+the compiler reads `List`'s owning internal pointer as a
+borrow and refuses any `List` in a channel element
+(DEF-454, widened; stub build 1, D3). So the fields are
+`buffer`s holding packed records, and `List` stays inside
+the nodes — the sender packs from its list, the receiver
+unpacks into its own:
+
+- `AppendEntries.entries`: the batch's entries in log
+  order, each as a length-prefixed record — term (i64),
+  id (i64), kind (one byte), node (i32), payload length
+  (i64), then the payload bytes. Integers are big-endian.
+- `InstallSnapshot.members` and `SnapReq.members`: the
+  members as fixed 8-byte records — id (i32, big-endian),
+  then voting, active, voting_committed and
+  addition_committed as one byte each (1 = true).
+
+This encoding is the DEF-454 route-around, not a design
+preference: when the compiler row lands, the three fields
+go back to `List<Entry>` / `List<Member>` in one revision,
+and nothing else in this contract changes.
 
 Client submission. `Submit` replaces `raft_recv_entry` plus the
 host's polling of `raft_msg_entry_response_committed`: the
@@ -242,7 +281,14 @@ pub struct:Submit = {
 The node mailbox. One channel per node, carrying everything
 the node consumes — the language has no `select`
 (CONCURRENCY §6.4), so fan-in is one channel with a tagged
-union, never several channels polled.
+union, never several channels polled. A channel is
+reclaimed at its creating scope's exit — function, block
+or loop-body iteration; an endpoint kept past that scope
+answers `StaleHandle`, and a `gives` factory moves the
+reclaim to the caller's scope. (Settled by the stub build
+against the compiler as built; CONCURRENCY §6.5's text
+says otherwise and is stale — the compiler manager has
+the note.)
 
 ```
 pub struct:SnapCmd = { Channel<bool, 3i32, 1i64>:reply; };
@@ -264,9 +310,37 @@ pub enum:NodeMsg = {
 
 pub struct:NodeEndpoints = {
     Channel<NodeMsg, 2i32, 64i64>:inbox;
-    Channel<Envelope, 2i32, 64i64>:out;
+    Channel<NetMsg, 2i32, 128i64>:out;
     Channel<SmIn, 2i32, 64i64>:sm;
     Channel<EventIn, 2i32, 64i64>:events;
+};
+```
+
+The network's types, declared here with the other shared
+types: the `out` endpoint above is the net task's inbox
+(§6) — one channel type, `Channel<NetMsg, 2i32, 128i64>`,
+named in both places, so the wiring agrees by construction.
+(The first draft typed `out` as a channel of bare
+`Envelope`s and the inbox as a channel of `NetMsg`, and no
+spelling joined the two — stub build 1, D1.) The node wraps
+each peer message it sends as `NetMsg.Send(env)`.
+
+```
+pub struct:FaultCfg = {
+    int32:loss_pct;       // 0..100 per message
+    int32:dupe_pct;       // 0..100; a delivered message is duplicated
+    int64:max_delay_ms;   // delivery delay is drawn in [0, max_delay_ms]
+    bool:reorder;         // shuffle each tick's due set before delivery
+    int64:link_queue_max; // bytes queued per directed link (§6)
+};
+
+pub enum:NetMsg = {
+    Send(Envelope);
+    Tick(int64);                    // elapsed virtual milliseconds
+    LinkDown(int32, int32);         // (from, to): one-way, as in virtraft2
+    LinkUp(int32, int32);
+    DropPeer(int32);                // a node has left the cluster (§7)
+    SetFaults(FaultCfg);
 };
 ```
 
@@ -285,7 +359,7 @@ pub struct:ApplyItem = { int64:idx; Entry:entry; };
 pub struct:SnapReq = {
     int64:last_idx;
     int64:last_term;
-    List<Member>:members;
+    buffer:members;
     Channel<SnapData, 3i32, 1i64>:reply;
 };
 
@@ -424,6 +498,10 @@ pub func:store_image = Store(Store->:s) never fails;
     // and the snapshot data are fresh buffers holding the same
     // bytes. This copy is the restart boundary (§5): an
     // incarnation is built from an image and from nothing else.
+    // The copies are made byte by byte into fresh buffers
+    // through the whole-body view — the pin has no bulk buffer
+    // copy (stub build, item (d)); the log's owned copies (§3)
+    // are made the same way.
 
 pub func:persist_term = NIL(Store->:s, int64:term);
     // Sets the term and clears the vote to -1, durably and
@@ -535,7 +613,9 @@ pub func:log_batch_copy = List<Entry>(Log->:l, int64:from_idx,
                                       int32:max);
     // Owned copies of up to max entries starting at from_idx
     // (fewer at the log's end). This is how AppendEntries
-    // batches are built; a batch is cut by count (max_batch)
+    // batches are built — the core packs the batch into the
+    // §1 buffer encoding before it enters an Envelope; a batch
+    // is cut by count (max_batch)
     // AND by bytes: the total payload in one batch never
     // exceeds max_snapshot, so no peer message — batch or
     // snapshot — is larger than the snapshot limit (32 entries
@@ -651,7 +731,7 @@ pub struct:Node = {
     Rng:rng;
 };
 
-pub func:node_new = Node(Config:cfg, move Store:img);
+pub func:node_new = Node(Config:conf, move Store:img);
     // Builds a node from a store image (moved in and consumed):
     // term and vote from the image; the mirrored entries are
     // loaded into the log WITHOUT firing store calls (§2).
@@ -1049,11 +1129,13 @@ else: it holds no protocol state of its own. (Mutex
 acquisition is `async`, CONCURRENCY §9, and the core is
 synchronous — so the guard lives here, held across each
 handler call and across nothing else. The store functions of
-§2 are called by the core through the lent store pointer.)
+§2 are called by the core through the lent store pointer:
+the address of the guard's `.value` place, spelled
+`@g.value` — the spelling the stub build settled (item (b)).)
 
 ```
 pub async func:node_incarnation = NIL(
-    move Config:cfg, int32:gen,
+    move Config:conf, int32:gen,
     NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
     Channel<LifeMsg, 3i32, 4i64>:life);
     // One life of one node. Builds its Node from store_image
@@ -1081,9 +1163,11 @@ pub async func:node_incarnation = NIL(
     //                  the shell creates the SnapReq's reply
     //                  channel itself — the core cannot — in
     //                  the incarnation's own scope, which lives
-    //                  for the node's whole life, so the endpoint
-    //                  cannot go stale the way a channel created
-    //                  inside a loop body does (chan_loop.npk);
+    //                  for the node's whole life: a channel is
+    //                  reclaimed at its creating scope's exit
+    //                  (item (f)), so one created inside the
+    //                  loop body would go stale at the
+    //                  iteration's end (chan_loop.npk);
     //                  it puts that endpoint in the SnapReq
     //                  effect before sending it, awaits one
     //                  SnapData on it, answers it through
@@ -1122,11 +1206,14 @@ pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
     // (generation, and for Down: true = crashed, false = ended)
 
 pub async func:node_supervisor = NIL(
-    move Config:cfg, NodeEndpoints:ep,
+    move Config:conf, NodeEndpoints:ep,
     Mutex<Store, 1i32>->:store,
     Channel<LifeMsg, 3i32, 4i64>:life);
     // Owns the incarnation counter. Spawns node_incarnation
-    // (drop) with a clone of cfg for each generation, and on
+    // (drop) with a hand copy of conf for each generation —
+    // field by field, the bootstrap list rebuilt element by
+    // element: Config holds a List and has no `.clone()` at
+    // this pin (stub build, item (e)) — and on
     // Down(gen, crashed = true) spawns the next generation;
     // on Down(gen, false) it does not. Every Down it receives
     // it also forwards on ep.events as Event.Down(crashed),
@@ -1160,7 +1247,12 @@ never by timing.
 
 - **Peer sends** (ep.out): never dropped by the shell. The
   send is retried across deadlines until it lands or the
-  channel closes, like the state-machine sends. Loss is the
+  channel closes, like the state-machine sends. Each attempt
+  sends a `.clone()` of the envelope, wrapped as `NetMsg`
+  (§6): a failed send consumes the value sent (D-183), so
+  the shell keeps the original and a copy is what an attempt
+  may lose. The cost is one payload copy per attempt, paid
+  only for attempts the channel refuses. Loss is the
   net's job, drawn from its seed (§6): a real deadline
   firing at this hop would be a second, unseeded loss
   source, and whether a protocol message arrived would
@@ -1177,7 +1269,9 @@ never by timing.
   sees — not loss the protocol tolerates — so the send is
   retried across deadlines until it lands or the channel
   closes (`ChannelClosed` is the run ending; §7's teardown).
-  SnapReq and Restore ride under the same rule.
+  Each attempt sends a `.clone()` of the message, at the
+  same per-attempt copy cost as the peer sends. SnapReq and
+  Restore ride under the same rule.
 - **Never-drop events** (ep.events: `LeaderChanged`,
   `Down`): retried across deadlines until they land or the
   channel closes, like the state-machine sends.
@@ -1263,31 +1357,16 @@ tick to the nodes happens *after* the deliveries it paces —
 so within one virtual instant, every delivery for time *t* is
 in its mailbox before any node processes `Tick(t)`.
 
+`FaultCfg` and `NetMsg` are declared in §1, with the other
+shared types — the node's `out` endpoint and this inbox are
+the one channel type by construction (D1, above). The link
+queue bound (§1, `link_queue_max`) is the snapshot limit
+plus one batch — 32 MiB: a near-limit snapshot queued on a
+link must still leave room for the next batch, or the
+oldest-first eviction below throws the snapshot itself away
+and a lagging peer never catches up.
+
 ```
-pub struct:FaultCfg = {
-    int32:loss_pct;       // 0..100 per message
-    int32:dupe_pct;       // 0..100; a delivered message is duplicated
-    int32:max_delay_ms;   // delivery delay is drawn in [0, max_delay_ms]
-    bool:reorder;         // shuffle each tick's due set before delivery
-    int64:link_queue_max; // bytes queued per directed link (PLAN.md:
-                          // 32 MiB — the snapshot limit plus one batch:
-                          // a near-limit snapshot queued on a link must
-                          // still leave room for the next batch, or the
-                          // oldest-first eviction below throws the
-                          // snapshot itself away and a lagging peer
-                          // never catches up)
-};
-
-pub enum:NetMsg = {
-    Send(Envelope);
-    Tick(int64);                    // elapsed virtual milliseconds
-    LinkDown(int32, int32);         // (from, to): one-way, as in virtraft2
-    LinkUp(int32, int32);
-    DropPeer(int32);                // a node has left the cluster (§7):
-                                    // purge its queues, drop its traffic
-    SetFaults(FaultCfg);
-};
-
 pub async func:net_run = NIL(
     Channel<NetMsg, 2i32, 128i64>:inbox,
     move List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes,
@@ -1296,7 +1375,9 @@ pub async func:net_run = NIL(
     // fixed at spawn (nodes are configured, not discovered).
     // The list crosses the spawn into this task, so it moves
     // (CONCURRENCY §5.1; a by-value owner at a spawn is
-    // BORROW-004).
+    // BORROW-004). The stub build confirmed the shape: the
+    // list of channels crosses as a `move` parameter with no
+    // BORROW-004 (item (c)).
     //
     // Delivery runs in windows, one per Tick — this is what
     // makes a run a function of its seed (§7). Messages that
@@ -1409,9 +1490,9 @@ pub struct:CheckMsg = {
     int64:term;
 };
 
-pub async func:run_cluster = SimReport(move SimConfig:cfg);
+pub async func:run_cluster = SimReport(move SimConfig:conf);
     // Builds the cluster, runs it, and returns the report.
-    // cfg moves in: run_cluster is spawned as the run's root
+    // conf moves in: run_cluster is spawned as the run's root
     // task, and an owner crosses a spawn only into a move
     // parameter (CONCURRENCY §5.1).
     // The run is paced by the tick barrier (below): a tick is
@@ -1432,22 +1513,18 @@ pub async func:run_cluster = SimReport(move SimConfig:cfg);
     // from outside for a node that cannot see its own
     // removal, e.g. one that was down when it applied — and
     // announces it to the net with DropPeer (§6).
-    // Reply channels for the driver's submits are created in
-    // run_cluster's own scope, which outlives the whole run —
-    // never inside the tick loop's body, whose channels are
-    // reclaimed per iteration (chan_loop.npk). One per
-    // Submit, never shared (§1); while the driver waits at
-    // the barrier it drains every outstanding reply channel
-    // alongside the events channel, so no node's immediate
-    // outcome can sit in a full reply channel and wedge it
-    // short of its ack. Whether a script-sized number of
-    // channels can be created in that one scope is OPEN for
-    // the stub build: under chan_loop's per-scope reclaim
-    // they may need a fixed count, or a constructor that
-    // hands them up (the `gives` idiom, chan_levels.npk
-    // l.268) — what the contract claims is only that none
-    // is created in a loop body (NOTES.md; PLAN.md, open
-    // questions).
+    // Reply channels for the driver's submits are made by a
+    // `gives` factory (the chan_levels.npk idiom) called from
+    // run_cluster's own scope: the factory's channel is
+    // reclaimed by the caller's scope, not the factory's, so
+    // a script-sized number can be created across the run
+    // and kept (stub build, item (g)) — where one created
+    // directly in the tick loop's body would be reclaimed at
+    // the iteration's end (item (f)). One per Submit, never
+    // shared (§1); while the driver waits at the barrier it
+    // drains every outstanding reply channel alongside the
+    // events channel, so no node's immediate outcome can sit
+    // in a full reply channel and wedge it short of its ack.
     // Teardown, in order — every step is the driver's own
     // act, and no step waits on a scope exit or a join (the
     // first draft's order did: supervisors ended when the

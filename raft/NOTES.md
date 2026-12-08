@@ -297,6 +297,77 @@ supervisor's `gen` mirrors.
   reuses them as they stand; drafting Raft copies would fork
   a shared format for no gain.
 
+## The stub builds and the contract revision (2026-12-08)
+
+The stub build ran twice in one day, and the contract was
+revised between the runs under management's ruling. The full
+records are the two build reports (`raft/stub-build/
+STUB-BUILD.md` and `STUB-BUILD-2.md`); the choices this round
+made, for the record:
+
+- **Build 1 found the contract unbuildable as written.**
+  Four defects: D3, no `List` can be a channel element at
+  the pin (every message type carrying one refused,
+  `NITPICK-TYPE-057`); D1, §1's `out` endpoint and §6's net
+  inbox were different channel types with no spelling
+  joining them; D2, `cfg` is a reserved word; D4, §5's
+  never-drop retry unspellable for owned payloads, because a
+  failed send consumes its value. Four text reads had missed
+  D1 and D3; the compiler caught both on the first try —
+  the stub build earning its place in the order of work.
+- **The ruling** (top_8 on PR #18, with the compiler
+  manager on D3/D4): D3 is a compiler gap, filed as DEF-454
+  widened (LOW, fails closed) — route around it now, don't
+  wait; D4 is by design (D-183) — spell the retry with a
+  `.clone()` before each attempt and state the cost; D1 is
+  the contract's to fix, the endpoint becoming the inbox's
+  own type; D2 is a rename. The seven settled items were
+  accepted as recorded, and the stale CONCURRENCY §6.5 text
+  went to the compiler manager as a spec-text note.
+- **The encodings chosen** (the ruling left the per-field
+  choice to the revision): `AppendEntries.entries` is a
+  buffer of length-prefixed records — the variable-length
+  payload; `InstallSnapshot.members` and `SnapReq.members`
+  are buffers of fixed 8-byte records. Both are stated in
+  §1 where the fields are declared, with the revert path
+  named: when the DEF-454 row lands, the three fields go
+  back to `List<Entry>` / `List<Member>` in one revision.
+- **Build 2 compiles all eight files** and runs the driver
+  at -O0 and -O2 (exit 42 at both), so item (a)'s lock check
+  is now confirmed over the whole topology, not just the
+  legal fragment build 1 could reach. One new defect: **D5
+  — `.clone()` does not exist at this pin** for `buffer`, a
+  buffer-holding struct, or an enum carrying one
+  (`NITPICK-TYPE-019`; the compiler manager measured the
+  clone road on main, not at 3e566d30). The stub spells the
+  retry's copy by hand (`envelope_clone` / `smin_clone`, on
+  the item-(d) primitive), the contract keeps the ruling's
+  wording, and the helpers collapse to `.clone()` when the
+  road reaches a pin.
+- **Borrow-analysis shapes** the wiring surfaced (DEF-304
+  family; build-2 report has the details): a removed list
+  element held across further operations on the same list is
+  refused, a borrowed-for-removal list cannot be returned,
+  a partial move invalidates a binding for later field
+  reads, and `.err` reads must sit under an `is_error`
+  guard. The shell's pending table is answered by index and
+  rebuilt; the net delivers a swapped-out batch by index.
+  None of it touches a contract signature; all of it is
+  guidance the real parts now have in writing.
+
+**What remains open** (the list, shrunk): the Limits
+plumbing question from build 1's observations —
+`log_append` and `node_add_peer` may fail `OverLimit`
+against limits neither part is given — awaits a ruling.
+The DEF-454 revert and the D5 clone road both wait on
+compiler rows landing at a future pin. The §6.5 spec-text
+note is with the compiler manager. Everything else the
+drafts carried as OPEN — the level numbers, the guard
+spelling, the channel-list parameter, the payload copy, the
+reclaim rule, the reply channels — is settled above, and
+the actor question (surprise 1) closed by disuse: the
+builds compiled the pattern and never needed a builtin.
+
 ## Small discrepancies on the record
 
 - **Test counts.** Duet counts ~156 C tests (log 18,
