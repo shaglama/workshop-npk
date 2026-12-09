@@ -19,89 +19,19 @@ contract alone and does not wait on the part it tests.
 
 ## Writers' rules (stand until the compiler fixes land)
 
-Six rules from compiler faults that are open on main
-today. They apply to every part, every harness and every
-seam suite.
-
-**Not yet complete (top_8, 12-09 10:1x):** the library
-writers' brief holds older standing rules, numbered from
-63 up. management is checking which of them still apply on
-main 9fab5690 to code that uses no `wild`, `wildx`,
-`extern`, `mcpy`, `mmov` or `memset`. Until that answer is
-added here, stay inside those limits, and keep any write
-through a pointer, a range or a `.ptr` to the plainest
-form that does the job.
-
-1. **The `#size_of` rule (v3.1).** In an array length, a
-   module or local constant, a comptime value, an
-   `assert_static`, or the operand of a same-width cast:
-   write `#size_of` only of a scalar, or of a plain,
-   non-generic struct declared earlier in the same file. An
-   instance of a generic struct counts as a generic, even
-   when the struct is declared first. For anything else (an
-   enum, `List<…>` or any other built-in generic, an
-   Optional, a type parameter, an array type, a type
-   declared later), read the size at run time instead, in a
-   variable or an `if`. Never size a struct's array field by
-   `#size_of` of a type declared after that struct.
-2. **The pointer-parameter rule (DEF-348).** Don't re-point
-   a pointer parameter, and don't take the address of a
-   pointer parameter's own slot (or a copy read back from
-   it), to hand it on to a writer while the caller holds a
-   view into what it reaches: the checker can miss a write
-   made two calls down. Hand on the parameter itself
-   (`W(pp)`); that form is checked.
-3. **Rule 169 (a struct by value).** Don't hand a function a
-   struct by value if it writes through one of the struct's
-   slice or pointer fields while another view of the same
-   storage is live: another field of the struct, or a view
-   the caller holds. With an owning element (a string, a
-   buffer), a replacing store through the element's address
-   frees the old value under the view. **Default road: copy
-   first.** One measured road also holds: hand the view
-   itself as a slice or byte-view parameter (`T[]`, `fixed
-   uint8[]`), and the place written as a pointer parameter
-   (`@root` or `@root[i]`): `f(v, @root)`. The call refuses
-   it when they overlap. Never a struct holding the view,
-   never two pointers, never one slice local passed twice.
-4. **Rule 171 (by-value parameters, DEF-926).** Don't write
-   through a range of a parameter you take by value, or
-   through a `pick` binding of one (or of a `fixed`
-   binding): the language gives the function no write there,
-   but the compiler doesn't yet stop it, and a replacing
-   write there can free memory the caller still holds a view
-   of (DEF-926). To write, take the parameter by pointer
-   (`T->`) and say so in the signature. Don't cross a `pick`
-   binding's `.ptr` with `=>!`.
-5. **Rule 172 (one place, two parameters, DEF-418).** Don't
-   hand one place to two parameters of one call when the
-   function writes through one of them (a replacing store, a
-   growth) while it reads or holds a view through the other:
-   two pointers (`f(@s, @s)`, `f(@arr, @arr[i])`), or one
-   slice or view local passed twice (`f(v, v)`). The
-   compiler doesn't relate them, so the old value can be
-   freed under the view. Pass the place once, or copy first.
-6. **Rule 173 (a slice parameter copied to a local,
-   DEF-930).** Don't copy a slice parameter to a slice
-   local and then write through a pointer to the local's
-   element (`string[]:t = sl; string->:p = @t[i]; <-p =
-   …`). The compiler doesn't trace the local back to the
-   parameter on that road, so the caller's view can be
-   freed under it (DEF-930). Write through the parameter
-   itself (`sl[i] = …`, or a pointer `@sl[i]`), which the
-   compiler checks.
+The complete set lives in `WRITERS-RULES.md`, beside this
+file: the two general rules, the numbered rules, the three
+that apply only to a verified (`--elide`) build, and the
+two known false refusals — the whole set, copied verbatim
+from the master copy in outside-exchange. Read it whole
+before writing anything new. The rules apply to every
+part, every harness and every seam suite, and they assume
+code with no `wild`, `wildx`, `extern`, `mcpy`, `mmov` or
+`memset`.
 
 **Standing close, for every rule:** if you meet one, stop
 that program and report the minimal repro. Don't probe it.
 No fault numbers: report a POSSIBLE FAULT.
-
-## Known false refusals (safe: the compiler refuses wrongly; use the road)
-
-- `list_remove` and `list_swap_remove` over a `List` of
-  payload-carrying enums are refused (BORROW-015). Use
-  `list_pop`.
-- String `+` with a view operand is refused (BORROW-002).
-  Use `string_concat(a, b)`; stay under 84 nested calls.
 
 ## Planning
 
