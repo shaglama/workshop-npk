@@ -1,0 +1,78 @@
+# Raft — the queue
+
+Line format: `QUEUE_FORMAT.md`; classes: `CLASS_TABLE.md` —
+the workshop's generic machinery, kept with the PNG project
+(`png/`) and reused unchanged (PLAN.md step 3). Contract:
+`INTERFACES.md`. Plan: `PLAN.md`.
+
+**The pin gate.** The parts do not build at `3e566d30`. The
+pin moves to the 177d2p landing when management sends its
+main commit (the pin-move line under Planning, below); the
+manager flips lines to `ready` only after that PR merges and
+the stub build has re-run at the new pin. Every part line
+below is `planned` until then. Store and log build on common
+(PLAN's foundation order); a part's build line flips when its
+predecessor has delivered. Seam-test and review lines get
+their `not:` (and `not family:`) filled in when the part's
+write line is claimed; a seam suite is written from the
+contract alone and does not wait on the part it tests.
+
+## Writers' rules (stand until the compiler fixes land)
+
+Three rules from compiler faults found this week. They apply
+to every part, every harness and every seam suite.
+
+- **The `#size_of` rule (DEF-920; v3 with the v3.1
+  tightening).** In an array length, a module or local
+  constant, a comptime value, an `assert_static`, or the
+  operand of a same-width cast: write `#size_of` only of a
+  scalar, or of a plain, non-generic struct declared earlier
+  in the same file — an instance of a generic struct counts
+  as a generic, even when the struct is declared first. For
+  anything else (an enum, `List<…>` or any other built-in
+  generic, an Optional, a type parameter, an array type, a
+  type declared later), read the size at run time instead, in
+  a variable or an `if`. Never size a struct's array field by
+  `#size_of` of a type declared after that struct.
+- **The pointer-parameter rule (DEF-348).** Don't re-point a
+  pointer parameter, and don't take the address of a pointer
+  parameter's own slot (or a copy read back from it), to hand
+  it on to a writer while the caller holds a view into what
+  it reaches — the checker can miss a write made two calls
+  down. Hand on the parameter itself (`W(pp)`); that form is
+  checked.
+- **Rule 171 (DEF-926 and part of DEF-916).** Don't write
+  through a range of a parameter you take by value, or
+  through a `pick` binding of one (or of a `fixed` binding):
+  the language gives the function no write there, but the
+  compiler doesn't yet stop it. To write, take the parameter
+  by pointer (`T->`) and say so in the signature. Don't cross
+  a `pick` binding's `.ptr` with `=>!`.
+
+Standing close, for all three: if you meet one, stop that
+program and report the minimal repro. Don't probe it.
+
+## Planning
+
+- `done` — **plan and contract** — class: fallback · writes: raft/PLAN.md, raft/INTERFACES.md, raft/NOTES.md — Planning PR #17 and the contract-revision PR #19; the contract froze on PR #19's merge (7edd30c4). Delivered by Muse (Meta), 2026-12-07/08.
+- `done` — **contract stub builds** — class: fallback · writes: raft/stub-build/ — Two builds at 3e566d30 (PRs #18 and #19): the first found the contract unbuildable as written (the DEF-454 route-around and the other rulings were adopted into the contract); the second compiles all eight files, driver exit 42 at -O0 and -O2. Delivered by Muse (Meta), 2026-12-08.
+- `done` — **queue: foundation lines** — class: fallback · writes: raft/QUEUE.md — This PR: the foundation line sets below, the pin gate, and the writers' rules in this header. Delivered by Muse (Meta), 2026-12-09, this pull request.
+- `planned` — **pin move: 177d2p** — class: fallback · writes: raft/PLAN.md, raft/stub-build/ — When management sends the 177d2p landing's main commit: move the pin, re-run the stub build at the new pin, and record which hand helpers (envelope_clone, smin_clone) collapse to the derived `.clone()` the landing gives buffer-carrying types. The foundation lines flip to `ready` on this line's delivery.
+
+## Part 0 — common (foundation)
+
+- `planned` — **common part** — class: writer · writes: raft/src/common/ — raft_common to INTERFACES.md §1: the errors, Config and Limits, the shared types (entries, messages, effects), the seeded RNG, and the §1 buffer encodings (pack/unpack, failing closed). The part's own harness builds and runs at -O0 and -O2.
+- `planned` — **seam tests: common** — class: writer · not: <the common author> · writes: raft/tests/seams/common/ — Seam tests for raft_common from INTERFACES.md §1 alone: encoding round-trips and fail-closed unpack, limits arithmetic at and past the bounds, RNG determinism (same seed, same stream).
+- `planned` — **review: common** — class: reviewer · not: <the common author> · not family: <the common author's family> · writes: raft/reviews/common.md — Review the common part against INTERFACES.md §1; re-run its harness and the seam tests at both levels.
+
+## Part 1 — store (foundation)
+
+- `planned` — **store part** — class: writer · writes: raft/src/store/ — raft_store to INTERFACES.md §2: the persistence interface and its in-memory implementation (the store image, the atomic snapshot save, bootstrap and replay). The part's own harness builds and runs at -O0 and -O2. Builds on part 0 (common).
+- `planned` — **seam tests: store** — class: writer · not: <the store author> · writes: raft/tests/seams/store/ — Seam tests for raft_store from INTERFACES.md §2 alone: durability ordering, the atomic snapshot install, bootstrap and replay reproducing the image. Written from the contract alone; does not wait on the store part's delivery.
+- `planned` — **review: store** — class: reviewer · not: <the store author> · not family: <the store author's family> · writes: raft/reviews/store.md — Review the store part against INTERFACES.md §2 and the C's persist/log callbacks (cross-read §3); re-run its harness and the seam tests at both levels.
+
+## Part 2 — log (foundation)
+
+- `planned` — **log part** — class: writer · writes: raft/src/log/ — raft_log to INTERFACES.md §3, from raft_log.c: the entry log (append, truncate, the compaction base). The part's harness carries the model fuzz — the Hypothesis command mix (append, poll, delete) driven against a plain list model by the seeded RNG — and builds and runs at -O0 and -O2. Builds on parts 0 and 1 (common, store).
+- `planned` — **seam tests: log** — class: writer · not: <the log author> · writes: raft/tests/seams/log/ — Seam tests for raft_log from INTERFACES.md §3 alone: append/truncate/compaction sequences checked against a plain list model, indexes at and past the base. Written from the contract alone; does not wait on the log part's delivery.
+- `planned` — **review: log** — class: reviewer · not: <the log author> · not family: <the log author's family> · writes: raft/reviews/log.md — Review the log part against INTERFACES.md §3 and raft_log.c; re-run its harness (including the model fuzz) and the seam tests at both levels.
