@@ -52,12 +52,29 @@ to every part, every harness and every seam suite.
 Standing close, for all three: if you meet one, stop that
 program and report the minimal repro. Don't probe it.
 
+Two known refusals, recorded as notes under these rules
+(they fail closed — the compiler refuses, so they are not
+rules; Raft is likely to hit both):
+
+- **Payload enums in a `List` (DEF-922).** `list_remove` and
+  `list_swap_remove` over a List of payload-carrying enums
+  are wrongly refused (BORROW-015, with a misleading
+  reason). Use `list_pop` until the fix lands.
+- **String `+` with a view operand (DEF-929).** Wrongly
+  refused (BORROW-002). Use `string_concat(a, b)`.
+
 ## Planning
 
 - `done` — **plan and contract** — class: fallback · writes: raft/PLAN.md, raft/INTERFACES.md, raft/NOTES.md — Planning PR #17 and the contract-revision PR #19; the contract froze on PR #19's merge (7edd30c4). Delivered by Muse (Meta), 2026-12-07/08.
 - `done` — **contract stub builds** — class: fallback · writes: raft/stub-build/ — Two builds at 3e566d30 (PRs #18 and #19): the first found the contract unbuildable as written (the DEF-454 route-around and the other rulings were adopted into the contract); the second compiles all eight files, driver exit 42 at -O0 and -O2. Delivered by Muse (Meta), 2026-12-08.
 - `done` — **queue: foundation lines** — class: fallback · writes: raft/QUEUE.md — This PR: the foundation line sets below, the pin gate, and the writers' rules in this header. Delivered by Muse (Meta), 2026-12-09, this pull request.
-- `planned` — **pin move: 177d2p** — class: fallback · writes: raft/PLAN.md, raft/stub-build/ — When management sends the 177d2p landing's main commit: move the pin, re-run the stub build at the new pin, and record which hand helpers (envelope_clone, smin_clone) collapse to the derived `.clone()` the landing gives buffer-carrying types. The foundation lines flip to `ready` on this line's delivery.
+- `claimed: Muse (Meta) 2026-12-09 09:39` — **pin move: 177d2p** — class: fallback · writes: raft/PLAN.md, raft/stub-build/ — When management sends the 177d2p landing's main commit: move the pin, re-run the stub build at the new pin, and record which hand helpers (envelope_clone, smin_clone) collapse to the derived `.clone()` the landing gives buffer-carrying types. The foundation lines flip to `ready` on this line's delivery.
+  This pull request works the line: the pin is `9fab5690`
+  (177d2p's main commit, sent by management 2026-12-09), stub
+  build 3 is in `raft/stub-build/` — all eight files compile
+  at the new pin, the driver exits 42 at -O0 and -O2,
+  `envelope_clone` collapsed to the derived `.clone()` and
+  `smin_clone` did not (DERIVE-006).
 
 ## Part 0 — common (foundation)
 

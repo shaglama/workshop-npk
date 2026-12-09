@@ -38,12 +38,14 @@ corrected rule in INTERFACES.md §4 and will be noted in
 oracle: libspng could be trusted byte for byte, and this
 original cannot (see "Fix, don't copy").
 
-**Compiler pin: `3e566d30`** (compiler main, 2026-12-06),
-built on cloud3 at `/opt/nitpick-pin-3e566d30`. The language
-reference is that pin's `meta/specs/`. A successor commit
-(the 177d2n landing) may appear before any code is written;
-management sends it, and moving up is a planning-PR decision
-recorded here when it happens (see Open questions).
+**Compiler pin: `9fab5690`** (compiler main
+`9fab569036381c02683ecfc3f42877abb821b92e`, the 177d2p
+landing, 2026-12-09). The toolchain was built on cloud3 from
+the pin's own tree (no pre-built pin was published for this
+commit); the language reference is that pin's `meta/specs/`.
+The pin moved here from `3e566d30` before any part was
+written, on management's sending the landing's commit — the
+move is recorded in step 2 and Open question 1.
 
 ## Why this shape
 
@@ -223,7 +225,16 @@ seam.
    of the second build: `.clone()` does not exist at this pin
    for buffer-carrying types (the ruling's road was measured
    on main), so the stub spells the retry's copy by hand —
-   recorded as D5 in the build-2 report.
+   recorded as D5 in the build-2 report. A third build
+   (2026-12-09) re-ran the stub at the new pin `9fab5690`
+   (landing 177d2p): all eight files compile, the driver
+   exits 42 at -O0 and -O2, and the landing's derived
+   `Clone` for buffer-carrying types (D-384) settles D5 in
+   part — `envelope_clone` collapses to the derived
+   `.clone()` (proven; the stub sources carry it), while
+   `smin_clone` stays hand-written, `SmIn` being refused a
+   derived `Clone` (DERIVE-006 over `SnapReq`'s reply
+   channel). The build-3 report is in `raft/stub-build/`.
 3. Parts proceed by `QUEUE.md` (format: the workshop's generic
    `QUEUE_FORMAT.md`; classes: `CLASS_TABLE.md` — both are
    workshop machinery, reused unchanged). Foundation first:
@@ -308,12 +319,15 @@ tests, so a pause loses nothing.
 
 ## Open questions
 
-1. **The pin may move.** If the 177d2n landing produces a new
-   main before the parts start, management sends the commit
-   and the manager decides the move then; the landing only
-   makes the compiler refuse more, in patterns a Raft
-   implementation is unlikely to touch, so planning proceeds
-   on 3e566d30 either way.
+1. **The pin may move — moved.** The landing arrived as
+   177d2p; management sent its main commit (`9fab5690`) on
+   2026-12-09, before any part was written, and the pin moved
+   to it (see the pin paragraph and step 2's third build).
+   The landing also settled one thing the contract foresaw:
+   buffer-carrying types gained a derived `Clone` (D-384),
+   so `envelope_clone` collapsed to `.clone()` and
+   `smin_clone` did not (DERIVE-006) — both recorded in the
+   build-3 report.
 2. **Channel lock levels — settled.** INTERFACES.md §1 states
    a level scheme and the ordering rules behind it; the
    contract stub builds (step 2) confirmed the numbers over

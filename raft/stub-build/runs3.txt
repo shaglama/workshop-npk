@@ -1,0 +1,154 @@
+=== pin ===
+Wed Dec  9 15:32:57 CET 2026
+nitpick main 9fab569036381c02683ecfc3f42877abb821b92e (177d2p)
+toolchain built on cloud3 per INSTALL.md s3 from the pin tree
+ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd  /home/muse/raft-pin-move/pin/npkc
+9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13  /home/muse/raft-pin-move/pin/npkrt.o
+Ubuntu LLVM version 20.1.8
+
+=== contract modules: npkc ===
+--- raft_common ---
+raft_common: npkc OK
+--- raft_store ---
+raft_store: npkc OK
+--- raft_log ---
+raft_log: npkc OK
+--- raft_core ---
+raft_core: npkc OK
+--- raft_node ---
+raft_node: npkc OK
+--- raft_net ---
+raft_net: npkc OK
+--- raft_sim ---
+raft_sim: npkc OK
+--- stub_main ---
+stub_main: npkc OK
+
+=== driver: link and run at -O0 and -O2 ===
+stub_main -O0 exit: 42
+stub_main -O2 exit: 42
+
+=== probes: npkc + build -O0 + run ===
+(probe_send, probe_elem, probe_elem2, probe_clone2 and the
+ probe_cl_* trio recorded D5 at 3e566d30; their verdicts at
+ this pin are part of the build-3 record.)
+--- probe_guard ---
+probe_guard: npkc OK
+probe_guard: exit 42
+--- probe_spawn ---
+probe_spawn: npkc OK
+probe_spawn: exit 42
+--- probe_clone ---
+probe_clone: npkc OK
+probe_clone: exit 42
+--- probe_copy ---
+probe_copy: npkc OK
+probe_copy: exit 42
+--- probe_reclaim ---
+probe_reclaim: npkc OK
+probe_reclaim: exit 42
+--- probe_reply ---
+probe_reply: npkc OK
+probe_reply: exit 42
+--- probe_loopspawn ---
+probe_loopspawn: npkc OK
+probe_loopspawn: exit 94
+--- probe_levels ---
+probe_levels: npkc OK
+probe_levels: exit 42
+--- probe_decl ---
+probe_decl: npkc OK
+probe_decl: exit 42
+--- probe_wire ---
+probe_wire: npkc OK
+probe_wire: exit 42
+--- probe_pack ---
+probe_pack: npkc OK
+probe_pack: exit 42
+--- probe_clone_send ---
+probe_clone_send: npkc OK
+probe_clone_send: exit 42
+--- probe_send ---
+probe_send: npkc REFUSED
+NITPICK-MOVE-001 probe_send.npk:20:41: this binding was moved out of and is invalid until it is assigned again (D-065)
+--- probe_elem ---
+probe_elem: npkc REFUSED
+NITPICK-TYPE-057 probe_elem.npk:19:5: `HasList` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+NITPICK-TYPE-057 probe_elem.npk:20:5: `HasListEnt` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+--- probe_elem2 ---
+probe_elem2: npkc REFUSED
+NITPICK-TYPE-057 probe_elem2.npk:9:5: `List<int64>` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+NITPICK-TYPE-057 probe_elem2.npk:10:5: `List<Ent>` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+--- probe_clone2 ---
+probe_clone2: npkc REFUSED
+NITPICK-TYPE-019 probe_clone2.npk:16:18: `Cfg` has no method `clone`
+--- probe_cl_buf ---
+probe_cl_buf: npkc REFUSED
+NITPICK-TYPE-007 probe_cl_buf.npk:9:5: expected `buffer`, found `Result<buffer>`
+--- probe_cl_struct ---
+probe_cl_struct: npkc REFUSED
+NITPICK-TYPE-019 probe_cl_struct.npk:11:17: `HasBuf` has no method `clone`
+--- probe_cl_enum ---
+probe_cl_enum: npkc REFUSED
+NITPICK-TYPE-019 probe_cl_enum.npk:13:14: `Env` has no method `clone`
+Wed Dec  9 15:33:15 CET 2026
+
+=== final pass: shipped sources, envelope_clone collapsed ===
+Wed Dec  9 15:37:10 CET 2026
+ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd  /home/muse/raft-pin-move/pin/npkc
+9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13  /home/muse/raft-pin-move/pin/npkrt.o
+
+=== contract modules: npkc ===
+--- raft_common ---
+raft_common: npkc OK
+--- raft_store ---
+raft_store: npkc OK
+--- raft_log ---
+raft_log: npkc OK
+--- raft_core ---
+raft_core: npkc OK
+--- raft_node ---
+raft_node: npkc OK
+--- raft_net ---
+raft_net: npkc OK
+--- raft_sim ---
+raft_sim: npkc OK
+--- stub_main ---
+stub_main: npkc OK
+
+=== driver: link and run at -O0 and -O2 ===
+stub_main -O0 exit: 42
+stub_main -O2 exit: 42
+
+=== the clone probes at the new pin ===
+--- probe_clone_env ---
+probe_clone_env: npkc OK
+probe_clone_env: exit 42
+--- probe_clone_send ---
+probe_clone_send: npkc OK
+probe_clone_send: exit 42
+--- probe_pack ---
+probe_pack: npkc OK
+probe_pack: exit 42
+--- probe_copy ---
+probe_copy: npkc OK
+probe_copy: exit 42
+--- probe_clone ---
+probe_clone: npkc OK
+probe_clone: exit 42
+Wed Dec  9 15:37:19 CET 2026
+
+=== the smin_clone collapse attempt (copy of raft_common) ===
+In a copy of raft_common, #[derive(Clone)] was added to
+ApplyItem, SnapReq, SnapRestore, SmMsg and SmIn (the Entry
+derive from the envelope chain already present), and npkc run
+on the copy. Refused at the first channel-carrying member:
+
+NITPICK-DERIVE-006 raft_common.npk:142:1: `Clone` cannot be derived over the field `reply` of `Channel` (D-258): no derived copy can be written for that spelling -- a derived `Clone` copies an owning builtin only through the prelude's `Clone` of a `string` or a `buffer`, and any other owning or erased type is copied by a rule only its author can choose; write the impl and say what the copy means
+
+Verdict: smin_clone does NOT collapse; the hand helper stays.
+(envelope_clone DOES collapse: the clone-tree pass — derives
+on the Envelope chain, .clone() at both call sites — compiled
+all eight modules and the driver exited 42 at -O0 and -O2;
+the final pass above is that same change in the shipped
+sources, plus probe_clone_env's second-owner check, exit 42.)
