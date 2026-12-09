@@ -19,9 +19,18 @@ contract alone and does not wait on the part it tests.
 
 ## Writers' rules (stand until the compiler fixes land)
 
-Five rules from compiler faults that are open on main
+Six rules from compiler faults that are open on main
 today. They apply to every part, every harness and every
 seam suite.
+
+**Not yet complete (top_8, 12-09 10:1x):** the library
+writers' brief holds older standing rules, numbered from
+63 up. management is checking which of them still apply on
+main 9fab5690 to code that uses no `wild`, `wildx`,
+`extern`, `mcpy`, `mmov` or `memset`. Until that answer is
+added here, stay inside those limits, and keep any write
+through a pointer, a range or a `.ptr` to the plainest
+form that does the job.
 
 1. **The `#size_of` rule (v3.1).** In an array length, a
    module or local constant, a comptime value, an
@@ -72,6 +81,15 @@ seam suite.
    slice or view local passed twice (`f(v, v)`). The
    compiler doesn't relate them, so the old value can be
    freed under the view. Pass the place once, or copy first.
+6. **Rule 173 (a slice parameter copied to a local,
+   DEF-930).** Don't copy a slice parameter to a slice
+   local and then write through a pointer to the local's
+   element (`string[]:t = sl; string->:p = @t[i]; <-p =
+   …`). The compiler doesn't trace the local back to the
+   parameter on that road, so the caller's view can be
+   freed under it (DEF-930). Write through the parameter
+   itself (`sl[i] = …`, or a pointer `@sl[i]`), which the
+   compiler checks.
 
 **Standing close, for every rule:** if you meet one, stop
 that program and report the minimal repro. Don't probe it.
