@@ -165,7 +165,7 @@ These rules apply to every program, harness and seam suite written by outside he
 
 **Rule 173** (DEF-930). Don't copy a slice parameter to a slice local and then write through a pointer to the local's element (`string[]:t = sl; string->:p = @t[i]; <-p = …`). The compiler doesn't trace the local back to the parameter on that road, so the caller's view can be freed under it (DEF-930). Write through the parameter itself (`sl[i] = …`, or a pointer `@sl[i]`), which the compiler checks.
 
-**Rule 174** (DEF-932). Don't widen a bare `~` of an unsigned constant (`~0u16 => uint32`, `~0u32 => uint64`, `~0u32 => int64`, `~0u64 => int128` or `uint128`). The compiler folds it and the widening sign-extends it, so the high bits come out set, with no report (DEF-932). Widen a value computed at run time, or spell the wide constant at the wide type and check it once against a run-time value.
+**Rule 174** (a precedence note; DEF-932 was withdrawn: not a fault). A cast binds tighter than a prefix `~` (OP_REFERENCE §0: Cast is level 4, Unary level 5). `~K => T` is `~(K => T)`: the complement is taken at the wide type, so `~0u32 => uint64` is all ones in 64 bits. To widen a narrow complement, write `(~K) => T`. Rust reads `!x as T` the other way, so take care when porting.
 
 ## If you build with `--elide` (a verified build)
 
