@@ -10,7 +10,7 @@ use "../html/cm_html.npk".{render_html};
 
 error:InputError;
 
-func:write_bytes = NIL(fd:dest, string:bytes) {
+func:write_bytes = NIL(fd:dest, string->:bytes) {
     pass (relay nio_write_all(dest, bytes.ptr =>! wild int8->, bytes.len));
 };
 
@@ -22,7 +22,7 @@ func:convert = NIL(string:input, Options:opts) {
     int64:root = raw doc_root(document);
     drop consolidate_text_nodes(@document, root);
     string:html = relay render_html(document, root, opts);
-    pass (relay write_bytes(raw nio_stdout_fd(), html));
+    pass (relay write_bytes(raw nio_stdout_fd(), @html));
 };
 
 func:convert_file = NIL(cstring:path, Options:opts) {
@@ -30,9 +30,11 @@ func:convert_file = NIL(cstring:path, Options:opts) {
     if (input.is_error) {
         string:name = string_from_bytes(path.ptr, path.len);
         fd:err = raw nio_stderr_fd();
-        discard(relay write_bytes(err, "cannot read "));
-        discard(relay write_bytes(err, name));
-        discard(relay write_bytes(err, "\n"));
+        string:m1 = "cannot read ";
+        string:m2 = "\n";
+        discard(relay write_bytes(err, @m1));
+        discard(relay write_bytes(err, @name));
+        discard(relay write_bytes(err, @m2));
         fail InputError;
     }
     pass (relay convert(input.value, opts));
