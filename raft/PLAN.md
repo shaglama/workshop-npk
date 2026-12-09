@@ -330,6 +330,7 @@ tests, so a pause loses nothing.
 5. **Reply-channel construction — settled.** INTERFACES.md
    §7 creates one reply channel per driver Submit through a
    `gives` factory called from `run_cluster`'s own scope: the
+   channel lives to the caller function's exit, and the
    stub build showed a script-sized number can be created
    that way and kept, where a channel created directly in a
    loop body is reclaimed at the iteration's end.

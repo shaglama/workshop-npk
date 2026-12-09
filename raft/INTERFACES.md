@@ -10,11 +10,13 @@ restart, teardown and error-policy text; see the replies on
 the PR for the item-by-item record), and a fourth time Tue
 2026-12-08 against management's ruling on the contract stub
 build (PR #18): the DEF-454 route-around for the two
-list-carrying message fields (D3), the clone-spelled
+peer-message fields plus `SnapReq.members` that would
+carry a `List` (D3), the clone-spelled
 never-drop sends (D4), the endpoint type fix (D1), the
-`cfg` → `conf` rename (D2), and the stub build's seven
-settled items adopted in place of the OPENs they stood
-behind. Companion to `PLAN.md`.
+`cfg` → `conf` rename (D2), FaultCfg.max_delay_ms widened
+from int32 to int64 in the move to §1, and the stub
+build's seven settled items adopted in place of the
+OPENs they stood behind. Companion to `PLAN.md`.
 Compiler pin `3e566d30`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
@@ -69,8 +71,9 @@ Conventions:
   entries; the log's stored payload is never lent into a
   message (the C does exactly that with its ring pointers —
   cross-read §3, callback 2 — and the port does not). Two
-  message fields would naturally carry a `List` (a batch of
-  entries, a member list); at this pin a `List` cannot be a
+  peer-message fields plus `SnapReq.members` would
+  naturally carry a `List` (a batch of entries, member
+  lists); at this pin a `List` cannot be a
   channel element (DEF-454), so those fields are encoded
   `buffer`s — §1 states the encodings where the fields are
   declared, and `List` itself stays inside the nodes.
@@ -221,7 +224,8 @@ pub enum:PeerMsg = {
 pub struct:Envelope = { int32:from; int32:to; PeerMsg:msg; };
 ```
 
-The encodings. Two fields above would naturally carry a
+The encodings. Two peer-message fields plus
+`SnapReq.members` would naturally carry a
 `List` — `AppendEntries.entries` and `InstallSnapshot.members`
 (and `SnapReq.members` below) — and at this pin they cannot:
 the compiler reads `List`'s owning internal pointer as a
@@ -232,18 +236,32 @@ the nodes — the sender packs from its list, the receiver
 unpacks into its own:
 
 - `AppendEntries.entries`: the batch's entries in log
-  order, each as a length-prefixed record — term (i64),
-  id (i64), kind (one byte), node (i32), payload length
-  (i64), then the payload bytes. Integers are big-endian.
+  order, each as a 29-byte header — term (i64, bytes
+  0–7), id (i64, bytes 8–15), kind (one byte, byte 16),
+  node (i32, bytes 17–20), payload length (i64, bytes
+  21–28) — then the payload bytes, from byte 29.
+  Integers are big-endian. The kind byte names the
+  entry's `EntryKind` variant in declaration order:
+  0 = Normal, 1 = NoOp, 2 = AddNonVoting, 3 = AddVoting,
+  4 = Demote, 5 = Remove.
 - `InstallSnapshot.members` and `SnapReq.members`: the
   members as fixed 8-byte records — id (i32, big-endian),
   then voting, active, voting_committed and
-  addition_committed as one byte each (1 = true).
+  addition_committed as one byte each (1 = true,
+  0 = false; a byte above 1 is a malformed buffer).
+
+Unpack fails closed: only the port's own pack produces
+these buffers, so a malformed one — a length field that
+runs past the buffer's end, a bool byte above 1 — is a
+contract defect, relayed as F5 says.
 
 This encoding is the DEF-454 route-around, not a design
 preference: when the compiler row lands, the three fields
-go back to `List<Entry>` / `List<Member>` in one revision,
-and nothing else in this contract changes.
+go back to `List<Entry>` / `List<Member>` in one revision.
+Message meaning and topology do not change in the
+revert; the revert also removes this encoding section,
+the Conventions paragraph on the encoded fields, the §3
+packing sentence and the hand-clone helpers of §5.
 
 Client submission. `Submit` replaces `raft_recv_entry` plus the
 host's polling of `raft_msg_entry_response_committed`: the
@@ -285,10 +303,12 @@ union, never several channels polled. A channel is
 reclaimed at its creating scope's exit — function, block
 or loop-body iteration; an endpoint kept past that scope
 answers `StaleHandle`, and a `gives` factory moves the
-reclaim to the caller's scope. (Settled by the stub build
-against the compiler as built; CONCURRENCY §6.5's text
-says otherwise and is stale — the compiler manager has
-the note.)
+reclaim to the caller function's exit — a channel the
+factory makes inside a loop lives to the caller
+function's exit, not to the iteration's end. (Settled
+by the stub build against the compiler as built;
+CONCURRENCY §6.5's text says otherwise and is stale —
+the compiler manager has the note.)
 
 ```
 pub struct:SnapCmd = { Channel<bool, 3i32, 1i64>:reply; };
@@ -616,12 +636,14 @@ pub func:log_batch_copy = List<Entry>(Log->:l, int64:from_idx,
     // batches are built — the core packs the batch into the
     // §1 buffer encoding before it enters an Envelope; a batch
     // is cut by count (max_batch)
-    // AND by bytes: the total payload in one batch never
-    // exceeds max_snapshot, so no peer message — batch or
+    // AND by encoded size: payload plus 29 bytes per entry
+    // never exceeds max_snapshot, so no peer message — batch or
     // snapshot — is larger than the snapshot limit (32 entries
     // at the 1 MiB payload limit would otherwise make a
-    // 32 MiB message). May fail: LogRange (from_idx outside
-    // base+1 .. current_idx+1).
+    // 32 MiB message). A snapshot is held to the same bound
+    // with its members counted in: its data plus 8 bytes per
+    // member never exceeds max_snapshot. May fail: LogRange
+    // (from_idx outside base+1 .. current_idx+1).
 
 pub func:log_term_at = int64(Log->:l, int64:idx);
     // The term of the entry at idx, for idx in base .. current.
@@ -1248,11 +1270,18 @@ never by timing.
 - **Peer sends** (ep.out): never dropped by the shell. The
   send is retried across deadlines until it lands or the
   channel closes, like the state-machine sends. Each attempt
-  sends a `.clone()` of the envelope, wrapped as `NetMsg`
-  (§6): a failed send consumes the value sent (D-183), so
-  the shell keeps the original and a copy is what an attempt
-  may lose. The cost is one payload copy per attempt, paid
-  only for attempts the channel refuses. Loss is the
+  sends a deep copy of the envelope, wrapped as
+  `NetMsg.Send` (§1): a failed send consumes the value
+  sent (D-183), so the shell keeps the original and a copy
+  is what an attempt may lose. At this pin the copy is
+  spelled by the hand helper `envelope_clone`, on the
+  item (d) primitive — there is no `.clone()` for `buffer`
+  or anything holding one (DEF-921) — and the helpers
+  collapse to `.clone()` when it exists for
+  buffer-carrying types. The cost is one payload copy per
+  attempt: a copy is made before every attempt, the
+  successful one included, and only a refused attempt's
+  copy is wasted. Loss is the
   net's job, drawn from its seed (§6): a real deadline
   firing at this hop would be a second, unseeded loss
   source, and whether a protocol message arrived would
@@ -1269,8 +1298,11 @@ never by timing.
   sees — not loss the protocol tolerates — so the send is
   retried across deadlines until it lands or the channel
   closes (`ChannelClosed` is the run ending; §7's teardown).
-  Each attempt sends a `.clone()` of the message, at the
-  same per-attempt copy cost as the peer sends. SnapReq and
+  Each attempt sends a deep copy of the message — at this
+  pin the hand helper `smin_clone`, on the item (d)
+  primitive, collapsing to `.clone()` when it exists for
+  buffer-carrying types (DEF-921) — at the same
+  per-attempt copy cost as the peer sends. SnapReq and
   Restore ride under the same rule.
 - **Never-drop events** (ep.events: `LeaderChanged`,
   `Down`): retried across deadlines until they land or the
@@ -1434,7 +1466,8 @@ pub async func:net_run = NIL(
     // a link holding link_queue_max bytes drops its OLDEST
     // queued message to make room (counted as loss) — a peer
     // can force only a bounded queue, never an unbounded one.
-    // On DropPeer(id): every queue to or from id is purged,
+    // On DropPeer(id): purge its queues, drop its traffic —
+    // every queue to or from id is purged,
     // later traffic for id is dropped on arrival, and the
     // Tick broadcast skips id's mailbox from then on
     // (above); a delivery that fails ChannelClosed (the
@@ -1516,8 +1549,10 @@ pub async func:run_cluster = SimReport(move SimConfig:conf);
     // Reply channels for the driver's submits are made by a
     // `gives` factory (the chan_levels.npk idiom) called from
     // run_cluster's own scope: the factory's channel is
-    // reclaimed by the caller's scope, not the factory's, so
-    // a script-sized number can be created across the run
+    // reclaimed at the caller function's exit, not the
+    // factory's and not at the end of the loop iteration
+    // that called it, so a script-sized number can be
+    // created across the run
     // and kept (stub build, item (g)) — where one created
     // directly in the tick loop's body would be reclaimed at
     // the iteration's end (item (f)). One per Submit, never

@@ -326,8 +326,9 @@ made, for the record:
   went to the compiler manager as a spec-text note.
 - **The encodings chosen** (the ruling left the per-field
   choice to the revision): `AppendEntries.entries` is a
-  buffer of length-prefixed records — the variable-length
-  payload; `InstallSnapshot.members` and `SnapReq.members`
+  buffer of records under a 29-byte header — the
+  variable-length payload; `InstallSnapshot.members` and
+  `SnapReq.members`
   are buffers of fixed 8-byte records. Both are stated in
   §1 where the fields are declared, with the revert path
   named: when the DEF-454 row lands, the three fields go
@@ -339,11 +340,13 @@ made, for the record:
   — `.clone()` does not exist at this pin** for `buffer`, a
   buffer-holding struct, or an enum carrying one
   (`NITPICK-TYPE-019`; the compiler manager measured the
-  clone road on main, not at 3e566d30). The stub spells the
+  clone road on main, not at 3e566d30; since registered as
+  DEF-921). The stub spells the
   retry's copy by hand (`envelope_clone` / `smin_clone`, on
-  the item-(d) primitive), the contract keeps the ruling's
-  wording, and the helpers collapse to `.clone()` when the
-  road reaches a pin.
+  the item-(d) primitive), and the contract now names the
+  hand helpers, citing DEF-921, collapsing to `.clone()`
+  when the road reaches a pin (management's read of
+  PR #19).
 - **Borrow-analysis shapes** the wiring surfaced (DEF-304
   family; build-2 report has the details): a removed list
   element held across further operations on the same list is
