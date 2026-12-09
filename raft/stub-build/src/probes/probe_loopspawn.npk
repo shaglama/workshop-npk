@@ -1,0 +1,54 @@
+// probe_loopspawn.npk — does a task spawned inside a loop body
+// join at that iteration's end, or live until the enclosing block
+// exits? Each worker parks on `go`, which main sends only AFTER
+// the loop. Per-iteration join = worker 1 parks forever inside
+// the join and the program hangs (the runner's timeout is the
+// evidence). Block-scope join = both workers complete, exit 42.
+mod:probe_loopspawn;
+error:E9;
+
+async func:worker = NIL(Channel<int32, 2i32, 1i64>:go,
+                        Channel<int32, 3i32, 4i64>:done) {
+    int32:g = await go.recv(raw duration_ms(30000i64)) ?! E9;
+    await done.send(g, raw duration_ms(500i64)) ?! E9;
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<int32, 2i32, 1i64>:go = channel() ?! Unreachable;
+    Channel<int32, 3i32, 4i64>:done = channel() ?! Unreachable;
+    {
+        int32:i = 0i32;
+        while (i < 2i32) decreases 2i32 - i {
+            drop worker(go, done);
+            i = i + 1i32;
+        }
+        await go.send(1i32, raw duration_ms(500i64)) ?! E9;
+        await go.send(1i32, raw duration_ms(500i64)) ?! E9;
+        int32:a = await done.recv(raw duration_ms(5000i64)) ?! E9;
+        int32:b = await done.recv(raw duration_ms(5000i64)) ?! E9;
+        if (a != 1i32 || b != 1i32) { exit 10i32; }
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

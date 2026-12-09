@@ -1,0 +1,42 @@
+// probe_decl.npk — two declaration questions the shell's shape
+// depends on: (1) may a binding be declared without an initializer
+// and assigned inside an inner block before use? (2) may a struct
+// carry an Error field? Exit 42 = both work.
+mod:probe_decl;
+error:E9;
+
+struct:Out = { int32:code; Error:err; };
+
+func:failer = NIL(bool:bad) {
+    if (bad) { fail E9; }
+    pass NIL;
+};
+
+func:main = int32(cstring[]:argv) {
+    Result<NIL>:r;
+    {
+        r = failer(true);
+    }
+    if (!r.is_error) { exit 10i32; }
+    Out:o = Out{ code: 1i32, err: r.err };
+    if (o.err != E9) { exit 11i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

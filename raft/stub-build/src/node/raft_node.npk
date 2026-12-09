@@ -1,0 +1,514 @@
+// raft_node — contract §5: the task shell and the supervisor.
+// Stub build at pin 3e566d30, revised for build 2 under
+// management's ruling on build 1 (PR #18). The shell is
+// structurally the contract's: the store guard is held across
+// each synchronous handler call and nothing else (the store is
+// lent as @g.value — probe_guard's spelling); effects are
+// executed in the contract's order after the handler returns;
+// handler errors follow §5's policy. The never-drop sends of
+// owned payloads follow the ruling's D4 spelling: a failed send
+// consumes its value (probe_send, NITPICK-MOVE-001; D-183), so
+// each attempt sends a copy of the payload and the original is
+// re-issued until one attempt lands. The contract names the
+// copy `.clone()`; at this pin that method is refused for
+// buffer-carrying types (NITPICK-TYPE-019, defect D5 in
+// STUB-BUILD-2.md), so the copies are the hand clones of
+// raft_common (envelope_clone / smin_clone). Peer sends ride
+// ep.out wrapped as NetMsg.Send — ep.out IS the net's inbox
+// (D1).
+mod:raft_node;
+use "../common/raft_common.npk".*;
+use "../core/raft_core.npk".*;
+use "../store/raft_store.npk".*;
+
+pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
+
+struct:Pending = { int64:idx; Channel<SubmitResp, 3i32, 2i64>:reply; };
+
+struct:Built = { Node:node; int64:snap_idx; int64:snap_term;
+                 buffer:snap_data; };
+
+func:fx_new = Effects() never fails {
+    pass Effects{ send: raw list_init::<Envelope>(4i64),
+                  sm: raw list_init::<SmIn>(4i64),
+                  events: raw list_init::<EventIn>(4i64),
+                  committed: raw list_init::<int64>(4i64),
+                  overwritten: raw list_init::<int64>(4i64) };
+};
+
+// Build the Node from the store image, under the guard.
+async func:build_node = Built(move Config:config,
+                              Mutex<Store, 1i32>->:store) {
+    Guard<Store>:g = relay await store.acquire(raw duration_ms(5000i64));
+    Store:img = raw store_image(@g.value);
+    int64:si = 0i64;
+    int64:st = 0i64;
+    buffer:sd = buffer_new(0i64);
+    if (img.has_snapshot) {
+        si = img.snap_idx;
+        st = img.snap_term;
+        sd = raw store_copy_buffer(img.snap_data);
+    }
+    Node:nd = relay node_new(config, move(img));
+    pass Built{ node: move(nd), snap_idx: si, snap_term: st,
+                snap_data: move(sd) };
+};
+
+// Never-drop sends. EventIn and SubmitResp are copyable, so
+// those retry the same value across deadlines; the owned
+// payloads (SmIn, Envelope) retry per attempt on copies, below.
+async func:send_event = NIL(Channel<EventIn, 2i32, 64i64>:ch,
+                            EventIn:ev) {
+    bool:sent = false;
+    while (!sent) unbounded {
+        Result<NIL>:r = await ch.send(ev, raw duration_ms(1000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { sent = true; }
+            if (r.err == StaleHandle) { sent = true; }
+        } else { sent = true; }
+    }
+    pass NIL;
+};
+
+async func:send_reply = NIL(Channel<SubmitResp, 3i32, 2i64>:ch,
+                            SubmitResp:resp) {
+    bool:sent = false;
+    while (!sent) unbounded {
+        Result<NIL>:r = await ch.send(resp, raw duration_ms(1000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { sent = true; }
+            if (r.err == StaleHandle) { sent = true; }
+        } else { sent = true; }
+    }
+    pass NIL;
+};
+
+// Never-drop sends of owned payloads: one copy per attempt
+// (see the header note). ChannelClosed / StaleHandle end the
+// retry — that is teardown, and the send's Result is discarded.
+async func:send_sm = NIL(Channel<SmIn, 2i32, 64i64>:ch,
+                         move SmIn:m) {
+    bool:sent = false;
+    while (!sent) unbounded {
+        SmIn:c = raw smin_clone(@m);
+        Result<NIL>:r = await ch.send(move(c),
+                                      raw duration_ms(1000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { sent = true; }
+            if (r.err == StaleHandle) { sent = true; }
+        } else { sent = true; }
+    }
+    pass NIL;
+};
+
+async func:send_out = NIL(Channel<NetMsg, 2i32, 128i64>:ch,
+                          move Envelope:env) {
+    bool:sent = false;
+    while (!sent) unbounded {
+        Envelope:c = raw envelope_clone(@env);
+        Result<NIL>:r = await ch.send(NetMsg.Send(move(c)),
+                                      raw duration_ms(1000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { sent = true; }
+            if (r.err == StaleHandle) { sent = true; }
+        } else { sent = true; }
+    }
+    pass NIL;
+};
+
+// §5's handler-error policy. Answers 0 = continue (OverLimit:
+// reported, fx discarded), 1 = end the incarnation as a crash
+// (StoreFailed: Down already sent), 2 = relay the error.
+async func:handler_error = int32(NodeEndpoints:ep,
+                                 Channel<LifeMsg, 3i32, 4i64>:life,
+                                 int32:self_id, int32:gen, Error:err) {
+    pick (err) {
+        (OverLimit) {
+            relay await send_event(ep.events,
+                EventIn{ from: self_id, event: Event.Log(1i32) });
+            pass 0i32;
+        },
+        (StoreFailed) {
+            discard(await life.send(LifeMsg.Down(gen, true),
+                                    raw duration_ms(1000i64)) ?| NIL);
+            pass 1i32;
+        },
+        (*) { pass 2i32; }
+    }
+    pass 2i32;
+};
+
+func:fx_self_removed = bool(Effects->:fx, int32:self_id) never fails {
+    int64:i = 0i64;
+    while (i < fx.events.count) decreases fx.events.count - i {
+        if (fx.events[i].from == self_id) {
+            pick (fx.events[i].event) {
+                (Event.Membership(id, added)) {
+                    if (id == self_id && !added) { pass true; }
+                },
+                (*) { }
+            }
+        }
+        i = i + 1i64;
+    }
+    pass false;
+};
+
+// The pending table is searched by index reads and only then
+// removed from — a removed element held across the next list
+// operation is the DEF-304 shape (BORROW-015), so find and
+// remove are separate steps.
+func:idx_listed = bool(List<int64>:xs, int64:v) never fails {
+    int64:i = 0i64;
+    while (i < xs.count) decreases xs.count - i {
+        if (xs[i] == v) { pass true; }
+        i = i + 1i64;
+    }
+    pass false;
+};
+
+func:pending_find = int64(List<Pending>:pending, int64:idx)
+    never fails {
+    int64:i = 0i64;
+    while (i < pending.count) decreases pending.count - i {
+        if (pending[i].idx == idx) { pass i; }
+        i = i + 1i64;
+    }
+    pass -1i64;
+};
+
+// Execute one handler's effects in the contract's order: peer
+// sends, state-machine sends, events, then the pending table.
+async func:fx_exec = List<Pending>(NodeEndpoints:ep,
+                                   move Effects:fx,
+                                   move List<Pending>:pending) {
+    while (fx.send.count > 0i64) decreases fx.send.count {
+        Envelope:env = raw list_remove(@fx.send, 0i64);
+        relay await send_out(ep.out, move(env));
+    }
+    while (fx.sm.count > 0i64) decreases fx.sm.count {
+        SmIn:m = raw list_remove(@fx.sm, 0i64);
+        relay await send_sm(ep.sm, move(m));
+    }
+    while (fx.events.count > 0i64) decreases fx.events.count {
+        EventIn:ev = raw list_remove(@fx.events, 0i64);
+        relay await send_event(ep.events, ev);
+    }
+    // The pending table is answered by index reads and then
+    // rebuilt: the entries an outcome consumed are dropped by
+    // omission from the new table. Removing an element from the
+    // table in place — and returning the table afterwards —
+    // trips the borrow analyses twice over (the removed
+    // element's provenance freezes the list, BORROW-015; a
+    // borrowed binding cannot travel up, BORROW-001), where a
+    // table built by pushes of index copies is the shape the
+    // pin's own log code uses (log_batch_copy).
+    List<int64>:done = raw list_init::<int64>(4i64);
+    while (fx.committed.count > 0i64) decreases fx.committed.count {
+        int64:idx = raw list_remove(@fx.committed, 0i64);
+        int64:j = raw pending_find(pending, idx);
+        if (j >= 0i64) {
+            relay await send_reply(pending[j].reply,
+                                   SubmitResp.Committed(idx));
+            drop list_push(@done, j);
+        }
+    }
+    while (fx.overwritten.count > 0i64) decreases fx.overwritten.count {
+        int64:idx = raw list_remove(@fx.overwritten, 0i64);
+        int64:j = raw pending_find(pending, idx);
+        if (j >= 0i64) {
+            relay await send_reply(pending[j].reply,
+                                   SubmitResp.Overwritten(idx));
+            drop list_push(@done, j);
+        }
+    }
+    List<Pending>:kept = raw list_init::<Pending>(4i64);
+    int64:i = 0i64;
+    while (i < pending.count) decreases pending.count - i {
+        if (!raw idx_listed(done, i)) {
+            drop list_push(@kept, pending[i]);
+        }
+        i = i + 1i64;
+    }
+    pass kept;
+};
+
+pub async func:node_incarnation = NIL(
+    move Config:config, int32:gen,
+    NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
+    Channel<LifeMsg, 3i32, 4i64>:life) {
+    int32:self_id = config.id;
+    Built:b = relay await build_node(move(config), store);
+    int64:si = b.snap_idx;
+    int64:st = b.snap_term;
+    buffer:sd = raw store_copy_buffer(b.snap_data);
+    Node:node = move(b.node);
+    // Resynchronise the state machine from the image's snapshot.
+    SmIn:rs = SmIn{ from: self_id,
+        msg: SmMsg.Restore(SnapRestore{ last_idx: si,
+            last_term: st, data: move(sd) }) };
+    relay await send_sm(ep.sm, move(rs));
+    discard(await life.send(LifeMsg.Up(gen),
+                            raw duration_ms(5000i64)) ?| NIL);
+    // The snapshot reply channel: created once, in this frame,
+    // which lives for the node's whole life — never in the loop
+    // body, whose channels are reclaimed per iteration.
+    Channel<SnapData, 3i32, 1i64>:snap_reply = channel() ?! Unreachable;
+    List<Pending>:pending = raw list_init::<Pending>(4i64);
+    bool:running = true;
+    while (running) unbounded {
+        Result<NodeMsg>:m = await ep.inbox.recv(raw duration_ms(60000i64));
+        if (m.is_error) {
+            if (m.err == ChannelClosed) { running = false; }
+            // DeadlineExceeded is the backstop: loop and wait again.
+        } else {
+            NodeMsg:msg = move(m.value);
+            pick (move(msg)) {
+                (NodeMsg.Peer(env)) {
+                    Effects:fx = raw fx_new();
+                    Result<NIL>:r;
+                    {
+                        Guard<Store>:g = relay await store.acquire(
+                            raw duration_ms(5000i64));
+                        r = node_on_peer(@node, @g.value, move(env), @fx);
+                    }
+                    if (r.is_error) {
+                        int32:pol = relay await handler_error(
+                            ep, life, self_id, gen, r.err);
+                        if (pol == 1i32) { pass NIL; }
+                        if (pol == 2i32) { fail r.err; }
+                    } else {
+                        bool:gone = raw fx_self_removed(@fx, self_id);
+                        pending = relay await fx_exec(ep, move(fx),
+                                              move(pending));
+                        if (gone) {
+                            discard(await life.send(
+                                LifeMsg.Down(gen, false),
+                                raw duration_ms(1000i64)) ?| NIL);
+                            pass NIL;
+                        }
+                    }
+                },
+                (NodeMsg.Tick(ms)) {
+                    Effects:fx = raw fx_new();
+                    Result<NIL>:r;
+                    {
+                        Guard<Store>:g = relay await store.acquire(
+                            raw duration_ms(5000i64));
+                        r = node_on_tick(@node, @g.value, ms, @fx);
+                    }
+                    if (r.is_error) {
+                        int32:pol = relay await handler_error(
+                            ep, life, self_id, gen, r.err);
+                        if (pol == 1i32) { pass NIL; }
+                        if (pol == 2i32) { fail r.err; }
+                    } else {
+                        bool:gone = raw fx_self_removed(@fx, self_id);
+                        pending = relay await fx_exec(ep, move(fx),
+                                              move(pending));
+                        if (gone) {
+                            discard(await life.send(
+                                LifeMsg.Down(gen, false),
+                                raw duration_ms(1000i64)) ?| NIL);
+                            pass NIL;
+                        }
+                        relay await send_event(ep.events,
+                            EventIn{ from: self_id,
+                                     event: Event.TickAck });
+                    }
+                },
+                (NodeMsg.Submit(s)) {
+                    Effects:fx = raw fx_new();
+                    // The reply endpoint is read before the entry
+                    // moves out of s: a partial move invalidates
+                    // the binding for later field reads (MOVE-001).
+                    Channel<SubmitResp, 3i32, 2i64>:reply_ch = s.reply;
+                    Result<SubmitResp>:r;
+                    {
+                        Guard<Store>:g = relay await store.acquire(
+                            raw duration_ms(5000i64));
+                        r = node_on_submit(@node, @g.value,
+                                           move(s.entry), @fx);
+                    }
+                    if (r.is_error) {
+                        int32:pol = relay await handler_error(
+                            ep, life, self_id, gen, r.err);
+                        if (pol == 1i32) { pass NIL; }
+                        if (pol == 2i32) { fail r.err; }
+                    } else {
+                        SubmitResp:resp = r.value;
+                        pick (resp) {
+                            (SubmitResp.Appended(idx)) {
+                                drop list_push(@pending,
+                                    Pending{ idx: idx,
+                                             reply: reply_ch });
+                            },
+                            (*) { }
+                        }
+                        relay await send_reply(reply_ch, resp);
+                        pending = relay await fx_exec(ep, move(fx),
+                                              move(pending));
+                    }
+                },
+                (NodeMsg.TakeSnapshot(c)) {
+                    Effects:fx = raw fx_new();
+                    Result<bool>:r;
+                    {
+                        Guard<Store>:g = relay await store.acquire(
+                            raw duration_ms(5000i64));
+                        r = node_on_take_snapshot(@node, @g.value, @fx);
+                    }
+                    if (r.is_error) {
+                        int32:pol = relay await handler_error(
+                            ep, life, self_id, gen, r.err);
+                        if (pol == 1i32) { pass NIL; }
+                        if (pol == 2i32) { fail r.err; }
+                    } else {
+                        if (!r.value) {
+                            discard(await c.reply.send(false,
+                                raw duration_ms(1000i64)) ?| NIL);
+                            pending = relay await fx_exec(ep, move(fx),
+                                              move(pending));
+                        } else {
+                            // Put this frame's snapshot reply endpoint
+                            // into the SnapReq effect before it is
+                            // sent, then await the one SnapData.
+                            // The SnapReq effect is rewritten by
+                            // index: what the pick reads out of the
+                            // view is copied into locals first, the
+                            // pick ends, and only then is the
+                            // element assigned — a removed element
+                            // held across an insert into the same
+                            // list is the BORROW-015 shape.
+                            int64:i = 0i64;
+                            while (i < fx.sm.count)
+                                decreases fx.sm.count - i {
+                                int32:from_i = fx.sm[i].from;
+                                bool:is_req = false;
+                                int64:rq_idx = 0i64;
+                                int64:rq_term = 0i64;
+                                buffer:rq_members = buffer_new(0i64);
+                                pick (fx.sm[i].msg) {
+                                    (SmMsg.SnapReq(req)) {
+                                        is_req = true;
+                                        rq_idx = req.last_idx;
+                                        rq_term = req.last_term;
+                                        rq_members = raw
+                                            store_copy_buffer(
+                                                req.members);
+                                    },
+                                    (*) { }
+                                }
+                                if (is_req) {
+                                    fx.sm[i] = SmIn{ from: from_i,
+                                        msg: SmMsg.SnapReq(SnapReq{
+                                            last_idx: rq_idx,
+                                            last_term: rq_term,
+                                            members: move(rq_members),
+                                            reply: snap_reply }) };
+                                }
+                                i = i + 1i64;
+                            }
+                            pending = relay await fx_exec(ep, move(fx),
+                                              move(pending));
+                            Result<SnapData>:sd = await snap_reply.recv(
+                                raw duration_ms(60000i64));
+                            if (sd.is_error) {
+                                discard(await c.reply.send(false,
+                                    raw duration_ms(1000i64)) ?| NIL);
+                            } else {
+                                Effects:fx2 = raw fx_new();
+                                Result<bool>:r2;
+                                {
+                                    Guard<Store>:g = relay await
+                                        store.acquire(
+                                            raw duration_ms(5000i64));
+                                    r2 = node_on_snapshot_data(@node,
+                                        @g.value, move(sd.value), @fx2);
+                                }
+                                if (r2.is_error) {
+                                    int32:pol = relay await handler_error(
+                                        ep, life, self_id, gen, r2.err);
+                                    if (pol == 1i32) { pass NIL; }
+                                    if (pol == 2i32) { fail r2.err; }
+                                    discard(await c.reply.send(false,
+                                        raw duration_ms(1000i64)) ?| NIL);
+                                } else {
+                                    discard(await c.reply.send(r2.value,
+                                        raw duration_ms(1000i64)) ?| NIL);
+                                    pending = relay await fx_exec(
+                                        ep, move(fx2), move(pending));
+                                }
+                            }
+                        }
+                    }
+                },
+                (NodeMsg.CrashNow) {
+                    discard(await life.send(LifeMsg.Down(gen, true),
+                        raw duration_ms(1000i64)) ?| NIL);
+                    pass NIL;
+                },
+                (NodeMsg.Shutdown) {
+                    discard(await life.send(LifeMsg.Down(gen, false),
+                        raw duration_ms(1000i64)) ?| NIL);
+                    pass NIL;
+                }
+            }
+        }
+    }
+    pass NIL;
+};
+
+pub async func:node_supervisor = NIL(
+    move Config:config, NodeEndpoints:ep,
+    Mutex<Store, 1i32>->:store,
+    Channel<LifeMsg, 3i32, 4i64>:life) {
+    int32:self_id = config.id;
+    int32:gen = 0i32;
+    bool:supervising = true;
+    while (supervising) unbounded {
+        // One generation per block: the block's exit joins the
+        // incarnation, which has already returned by the time its
+        // Down has been read here.
+        bool:crashed = false;
+        bool:ended = false;
+        {
+            Config:clone = raw config_clone(@config);
+            drop node_incarnation(move(clone), gen, ep, store, life);
+            bool:waiting = true;
+            while (waiting) unbounded {
+                Result<LifeMsg>:m = await life.recv(
+                    raw duration_ms(60000i64));
+                if (m.is_error) {
+                    // ChannelClosed: teardown. DeadlineExceeded:
+                    // the backstop — keep waiting.
+                    if (m.err == ChannelClosed) {
+                        waiting = false;
+                        ended = true;
+                        supervising = false;
+                    }
+                } else {
+                    LifeMsg:lm = m.value;
+                    pick (lm) {
+                        (LifeMsg.Up(g)) { },
+                        (LifeMsg.Down(g, was_crash)) {
+                            relay await send_event(ep.events,
+                                EventIn{ from: self_id,
+                                         event: Event.Down(was_crash) });
+                            waiting = false;
+                            if (was_crash) {
+                                crashed = true;
+                            } else {
+                                ended = true;
+                                supervising = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (crashed) { gen = gen + 1i32; }
+        if (ended) { supervising = false; }
+    }
+    pass NIL;
+};

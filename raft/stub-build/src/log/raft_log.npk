@@ -1,0 +1,102 @@
+// raft_log — contract §3: the entry log. Stub build at pin
+// 3e566d30: the log keeps real entries over a List and fires the
+// store mirror's calls as the contract states; range failures are
+// the declared LogRange.
+mod:raft_log;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+
+pub struct:Log = {
+    List<Entry>:entries;
+    int64:base;
+    int64:base_term;
+};
+
+pub func:log_new = Log() never fails {
+    pass Log{ entries: raw list_init::<Entry>(4i64), base: 0i64,
+              base_term: 0i64 };
+};
+
+pub func:log_count = int64(Log->:l) never fails {
+    pass l.entries.count;
+};
+
+pub func:log_current_idx = int64(Log->:l) never fails {
+    pass l.base + l.entries.count;
+};
+
+pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e) {
+    relay store_offer(s, @e, l.base + l.entries.count + 1i64);
+    drop list_push(@l.entries, move(e));
+    pass NIL;
+};
+
+pub func:log_get_copy = Entry(Log->:l, int64:idx) {
+    if (idx <= l.base || idx > l.base + l.entries.count) {
+        fail LogRange;
+    }
+    pass raw store_copy_entry(@l.entries[idx - l.base - 1i64]);
+};
+
+pub func:log_batch_copy = List<Entry>(Log->:l, int64:from_idx,
+                                      int32:max) {
+    if (from_idx <= l.base || from_idx > l.base + l.entries.count + 1i64) {
+        fail LogRange;
+    }
+    int64:avail = l.base + l.entries.count - from_idx + 1i64;
+    int64:total = (max => int64);
+    if (avail < total) { total = avail; }
+    if (total < 0i64) { total = 0i64; }
+    List<Entry>:out = raw list_init::<Entry>(total);
+    int64:n = 0i64;
+    while (n < total) decreases total - n {
+        drop list_push(@out,
+            raw store_copy_entry(@l.entries[from_idx - l.base - 1i64 + n]));
+        n = n + 1i64;
+    }
+    pass out;
+};
+
+pub func:log_term_at = int64(Log->:l, int64:idx) {
+    if (idx == l.base) { pass l.base_term; }
+    if (idx < l.base || idx > l.base + l.entries.count) {
+        fail LogRange;
+    }
+    pass l.entries[idx - l.base - 1i64].term;
+};
+
+pub func:log_delete_from = NIL(Log->:l, Store->:s, int64:idx) {
+    if (idx <= l.base || idx > l.base + l.entries.count + 1i64) {
+        fail LogRange;
+    }
+    while (l.base + l.entries.count >= idx) decreases l.entries.count {
+        relay store_pop(s);
+        discard(raw list_pop(@l.entries));
+    }
+    pass NIL;
+};
+
+pub func:log_drop_to = NIL(Log->:l, int64:idx, int64:term)
+    never fails {
+    int64:drop_n = idx - l.base;
+    if (drop_n > l.entries.count) { drop_n = l.entries.count; }
+    if (drop_n < 0i64) { drop_n = 0i64; }
+    int64:i = 0i64;
+    while (i < drop_n) decreases drop_n - i {
+        discard(raw list_remove(@l.entries, 0i64));
+        i = i + 1i64;
+    }
+    l.base = idx;
+    l.base_term = term;
+    pass NIL;
+};
+
+pub func:log_drop_all = NIL(Log->:l, int64:idx, int64:term)
+    never fails {
+    while (l.entries.count > 0i64) decreases l.entries.count {
+        discard(raw list_pop(@l.entries));
+    }
+    l.base = idx;
+    l.base_term = term;
+    pass NIL;
+};

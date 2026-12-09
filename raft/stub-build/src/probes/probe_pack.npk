@@ -1,0 +1,107 @@
+// probe_pack.npk — the §1 wire encodings of the DEF-454
+// route-around, against the real raft_common helpers: a batch
+// of entries (payloads, kinds, a membership entry) packs into
+// a buffer, the buffer crosses a channel inside an
+// AppendEntries, and the far side unpacks it field for field;
+// the member records round-trip too, a negative id included.
+// Exit 42 means every check passed.
+mod:probe_pack;
+use "../common/raft_common.npk".*;
+
+async func:main = int32(cstring[]:_~argv) {
+    List<Entry>:es = raw list_init::<Entry>(4i64);
+    buffer:p0 = buffer_new(3i64);
+    p0[0i64] = 10u8; p0[1i64] = 11u8; p0[2i64] = 12u8;
+    drop list_push(@es, Entry{ term: 5i64, id: 101i64,
+        kind: EntryKind.Normal, node: 0i32, data: move(p0) });
+    buffer:p1 = buffer_new(0i64);
+    drop list_push(@es, Entry{ term: 5i64, id: 0i64,
+        kind: EntryKind.NoOp, node: 0i32, data: move(p1) });
+    buffer:p2 = buffer_new(1i64);
+    p2[0i64] = 99u8;
+    drop list_push(@es, Entry{ term: -6i64, id: 0i64,
+        kind: EntryKind.AddVoting, node: 4i32, data: move(p2) });
+    buffer:packed = raw entries_pack(@es);
+    // (29+3) + (29+0) + (29+1) = 91 bytes of records.
+    if (packed.len != 91i64) { exit 10i32; }
+    List<Entry>:back = raw entries_unpack(packed);
+    if (back.count != 3i64) { exit 11i32; }
+    Entry->:e0 = @back[0i64];
+    if (e0.term != 5i64 || e0.id != 101i64) { exit 12i32; }
+    if (e0.data.len != 3i64) { exit 13i32; }
+    if (e0.data[0i64] != 10u8 || e0.data[2i64] != 12u8) {
+        exit 14i32;
+    }
+    Entry->:e2 = @back[2i64];
+    if (e2.term != -6i64 || e2.node != 4i32) { exit 15i32; }
+    pick (e2.kind) {
+        (EntryKind.AddVoting) { },
+        (*) { exit 16i32; }
+    }
+    if (e2.data.len != 1i64 || e2.data[0i64] != 99u8) {
+        exit 17i32;
+    }
+    // The packed buffer crosses a channel inside AppendEntries.
+    Channel<AppendEntries, 2i32, 4i64>:ch = channel()
+        ?! Unreachable;
+    AppendEntries:ae = AppendEntries{ term: 6i64, leader: 1i32,
+        prev_idx: 4i64, prev_term: 5i64, leader_commit: 3i64,
+        entries: move(packed) };
+    await ch.send(move(ae), raw duration_ms(1000i64))
+        ?! Unreachable;
+    AppendEntries:got = await ch.recv(raw duration_ms(1000i64))
+        ?! Unreachable;
+    if (got.entries.len != 91i64) { exit 18i32; }
+    List<Entry>:back2 = raw entries_unpack(got.entries);
+    if (back2.count != 3i64) { exit 19i32; }
+    Entry->:g0 = @back2[0i64];
+    if (g0.id != 101i64 || g0.data[1i64] != 11u8) { exit 20i32; }
+    // The member records: fixed 8 bytes each, flags and a
+    // negative id round-trip.
+    List<Member>:ms = raw list_init::<Member>(4i64);
+    drop list_push(@ms, Member{ id: 1i32, voting: true,
+        active: true, voting_committed: true,
+        addition_committed: false });
+    drop list_push(@ms, Member{ id: -2i32, voting: false,
+        active: true, voting_committed: false,
+        addition_committed: true });
+    buffer:mp = raw members_pack(@ms);
+    if (mp.len != 16i64) { exit 30i32; }
+    List<Member>:mb = raw members_unpack(mp);
+    if (mb.count != 2i64) { exit 31i32; }
+    Member->:m0 = @mb[0i64];
+    if (m0.id != 1i32 || !m0.voting || m0.addition_committed) {
+        exit 32i32;
+    }
+    Member->:m1 = @mb[1i64];
+    if (m1.id != -2i32 || m1.voting || !m1.addition_committed) {
+        exit 33i32;
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig)        { exit 11i32; },
+        (OverLimit)        { exit 12i32; },
+        (StoreFailed)      { exit 13i32; },
+        (LogRange)         { exit 14i32; },
+        (ChannelClosed)    { exit 15i32; },
+        (DeadlineExceeded) { exit 16i32; },
+        (StaleHandle)      { exit 17i32; },
+        (IntOverflow)      { exit 21i32; },
+        (DivByZero)        { exit 22i32; },
+        (DivOverflow)      { exit 23i32; },
+        (OutOfBounds)      { exit 24i32; },
+        (HeapOom)          { exit 25i32; },
+        (HeapBadRequest)   { exit 26i32; },
+        (WildLeak)         { exit 27i32; },
+        (StackExhausted)   { exit 28i32; },
+        (MachineFault)     { exit 29i32; },
+        (Unreachable)      { exit 30i32; },
+        (DecreasesViolated) { exit 31i32; },
+        (LimitViolated)    { exit 32i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};

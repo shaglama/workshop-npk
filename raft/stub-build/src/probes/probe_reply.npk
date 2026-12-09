@@ -1,0 +1,55 @@
+// probe_reply.npk — OPEN item (g): a script-sized number of reply
+// channels, one per Submit, created by a `gives` factory called from
+// inside a loop (the shape run_cluster would need at barrier points).
+// Exit 42 means every endpoint handed up is still live after the
+// loop: each accepts a send and returns the value on recv.
+mod:probe_reply;
+error:E9;
+
+async func:make_reply = Channel<int32, 3i32, 2i64>() gives {
+    Channel<int32, 3i32, 2i64>:ch = channel() ?! Unreachable;
+    pass ch;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    List<Channel<int32, 3i32, 2i64>>:rs =
+        raw list_init::<Channel<int32, 3i32, 2i64>>(8i64);
+    int32:i = 0i32;
+    while (i < 8i32) decreases 8i32 - i {
+        Channel<int32, 3i32, 2i64>:c = await make_reply() ?! E9;
+        drop list_push(@rs, c);
+        i = i + 1i32;
+    }
+    int64:j = 0i64;
+    while (j < rs.count) decreases rs.count - j {
+        Result<NIL>:s = await rs[j].send((j =>! int32) + 1i32,
+                                         raw duration_ms(50i64));
+        if (s.is_error) { exit 10i32; }
+        Result<int32>:r = await rs[j].recv(raw duration_ms(50i64));
+        if (r.is_error) { exit 11i32; }
+        if (r.value != ((j =>! int32) + 1i32)) { exit 12i32; }
+        j = j + 1i64;
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

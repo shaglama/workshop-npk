@@ -1,0 +1,51 @@
+// probe_elem.npk — which ingredient trips NITPICK-TYPE-057 for a
+// channel element? Candidates in declaration order: a struct
+// holding a buffer; a struct holding a List of scalars; a struct
+// holding a List of buffer-structs; an enum with an owning
+// payload; a struct holding such an enum. The compiler's error
+// lines name the offenders.
+mod:probe_elem;
+error:E9;
+
+struct:HasBuf = { buffer:d; int64:t; };
+struct:HasList = { List<int64>:xs; };
+struct:Ent = { int64:t; buffer:d; };
+struct:HasListEnt = { List<Ent>:es; };
+enum:MsgE = { A(HasBuf); B(int64); };
+struct:HasEnum = { MsgE:m; int32:from; };
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<HasBuf, 2i32, 4i64>:c1 = channel() ?! Unreachable;
+    Channel<HasList, 2i32, 4i64>:c2 = channel() ?! Unreachable;
+    Channel<HasListEnt, 2i32, 4i64>:c3 = channel() ?! Unreachable;
+    Channel<MsgE, 2i32, 4i64>:c4 = channel() ?! Unreachable;
+    Channel<HasEnum, 2i32, 4i64>:c5 = channel() ?! Unreachable;
+    buffer:b = buffer_new(1i64);
+    b[0i64] = 5u8;
+    await c1.send(HasBuf{ d: move(b), t: 1i64 },
+                  raw duration_ms(50i64)) ?! E9;
+    HasBuf:got = await c1.recv(raw duration_ms(50i64)) ?! E9;
+    if (got.d[0i64] != 5u8) { exit 10i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};
