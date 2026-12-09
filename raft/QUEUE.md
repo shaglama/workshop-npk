@@ -48,18 +48,19 @@ No fault numbers: report a POSSIBLE FAULT.
 
 ## Part 0 — common (foundation)
 
-- `planned` — **common part** — class: writer · writes: raft/src/common/ — raft_common to INTERFACES.md §1: the errors, Config and Limits, the shared types (entries, messages, effects), the seeded RNG, and the §1 buffer encodings (pack/unpack, failing closed). The part's own harness builds and runs at -O0 and -O2.
-- `planned` — **seam tests: common** — class: writer · not: <the common author> · writes: raft/tests/seams/common/ — Seam tests for raft_common from INTERFACES.md §1 alone: encoding round-trips and fail-closed unpack, limits arithmetic at and past the bounds, RNG determinism (same seed, same stream).
+- `ready` — **common part** — class: writer · writes: raft/src/common/ — raft_common to INTERFACES.md §1: the errors, Config and Limits, the shared types (entries, messages, effects), the seeded RNG, and the §1 buffer encodings (pack/unpack, failing closed). The part's own harness builds and runs at -O0 and -O2.
+- `ready` — **seam tests: common** — class: writer · not: <the common author> · writes: raft/tests/seams/common/ — Seam tests for raft_common from INTERFACES.md §1 alone: encoding round-trips and fail-closed unpack, limits arithmetic at and past the bounds, RNG determinism (same seed, same stream).
 - `planned` — **review: common** — class: reviewer · not: <the common author> · not family: <the common author's family> · writes: raft/reviews/common.md — Review the common part against INTERFACES.md §1; re-run its harness and the seam tests at both levels.
 
 ## Part 1 — store (foundation)
 
 - `planned` — **store part** — class: writer · writes: raft/src/store/ — raft_store to INTERFACES.md §2: the persistence interface and its in-memory implementation (the store image, the atomic snapshot save, bootstrap and replay). The part's own harness builds and runs at -O0 and -O2. Builds on part 0 (common).
-- `planned` — **seam tests: store** — class: writer · not: <the store author> · writes: raft/tests/seams/store/ — Seam tests for raft_store from INTERFACES.md §2 alone: durability ordering, the atomic snapshot install, bootstrap and replay reproducing the image. Written from the contract alone; does not wait on the store part's delivery.
+- `ready` — **seam tests: store** — class: writer · not: <the store author> · writes: raft/tests/seams/store/ — Seam tests for raft_store from INTERFACES.md §2 alone: durability ordering, the atomic snapshot install, bootstrap and replay reproducing the image. Written from the contract alone; does not wait on the store part's delivery.
 - `planned` — **review: store** — class: reviewer · not: <the store author> · not family: <the store author's family> · writes: raft/reviews/store.md — Review the store part against INTERFACES.md §2 and the C's persist/log callbacks (cross-read §3); re-run its harness and the seam tests at both levels.
 
 ## Part 2 — log (foundation)
 
 - `planned` — **log part** — class: writer · writes: raft/src/log/ — raft_log to INTERFACES.md §3, from raft_log.c: the entry log (append, truncate, the compaction base). The part's harness carries the model fuzz — the Hypothesis command mix (append, poll, delete) driven against a plain list model by the seeded RNG — and builds and runs at -O0 and -O2. Builds on parts 0 and 1 (common, store).
-- `planned` — **seam tests: log** — class: writer · not: <the log author> · writes: raft/tests/seams/log/ — Seam tests for raft_log from INTERFACES.md §3 alone: append/truncate/compaction sequences checked against a plain list model, indexes at and past the base. Written from the contract alone; does not wait on the log part's delivery.
+- `ready` — **seam tests: log** — class: writer · not: <the log author> · writes: raft/tests/seams/log/ — Seam tests for raft_log from INTERFACES.md §3 alone: append/truncate/compaction sequences checked against a plain list model, indexes at and past the base. Written from the contract alone; does not wait on the log part's delivery.
 - `planned` — **review: log** — class: reviewer · not: <the log author> · not family: <the log author's family> · writes: raft/reviews/log.md — Review the log part against INTERFACES.md §3 and raft_log.c; re-run its harness (including the model fuzz) and the seam tests at both levels.
+
