@@ -77,8 +77,7 @@ pub async func:net_run = NIL(
                         }
                         if (!skip && di >= 0i64
                             && di < mailboxes.count) {
-                            Envelope:env = raw envelope_clone(
-                                @batch[qi]);
+                            Envelope:env = relay batch[qi].clone();
                             discard(await mailboxes[di].send(
                                 NodeMsg.Peer(move(env)),
                                 raw duration_ms(0i64)) ?| NIL);

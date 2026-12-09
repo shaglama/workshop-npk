@@ -5,9 +5,10 @@
 // copy. A clone is sent into a full channel and dropped by the
 // failed send (D-183); the original — cloned again after the
 // failure — then lands intact. Exit 42 means the delivered
-// payload unpacked field for field. The copies here are
-// raft_common's hand clones: `.clone()` itself is refused at
-// this pin for buffer-carrying types (defect D5).
+// payload unpacked field for field. The copies here are the
+// derived `.clone()` (D-384, pin 9fab5690); at 3e566d30 they
+// were raft_common's hand clones, `.clone()` itself being
+// refused there for buffer-carrying types (defect D5).
 mod:probe_clone_send;
 use "../common/raft_common.npk".*;
 
@@ -34,7 +35,7 @@ async func:main = int32(cstring[]:_~argv) {
             leader_commit: 2i64,
             entries: raw entries_pack(@es) }) };
     // Attempt 1: a copy goes into the full channel and is lost.
-    Envelope:c1 = raw envelope_clone(@env);
+    Envelope:c1 = env.clone() ?! Unreachable;
     Result<NIL>:r1 = await ch.send(NetMsg.Send(move(c1)),
                                    raw duration_ms(50i64));
     if (!r1.is_error) { exit 10i32; }
@@ -49,7 +50,7 @@ async func:main = int32(cstring[]:_~argv) {
         },
         (*) { exit 13i32; }
     }
-    Envelope:c2 = raw envelope_clone(@env);
+    Envelope:c2 = env.clone() ?! Unreachable;
     Result<NIL>:r2 = await ch.send(NetMsg.Send(move(c2)),
                                    raw duration_ms(1000i64));
     if (r2.is_error) { exit 14i32; }

@@ -19,45 +19,102 @@ contract alone and does not wait on the part it tests.
 
 ## Writers' rules (stand until the compiler fixes land)
 
-Three rules from compiler faults found this week. They apply
-to every part, every harness and every seam suite.
+Six rules from compiler faults that are open on main
+today. They apply to every part, every harness and every
+seam suite.
 
-- **The `#size_of` rule (DEF-920; v3 with the v3.1
-  tightening).** In an array length, a module or local
-  constant, a comptime value, an `assert_static`, or the
-  operand of a same-width cast: write `#size_of` only of a
-  scalar, or of a plain, non-generic struct declared earlier
-  in the same file — an instance of a generic struct counts
-  as a generic, even when the struct is declared first. For
-  anything else (an enum, `List<…>` or any other built-in
-  generic, an Optional, a type parameter, an array type, a
-  type declared later), read the size at run time instead, in
-  a variable or an `if`. Never size a struct's array field by
-  `#size_of` of a type declared after that struct.
-- **The pointer-parameter rule (DEF-348).** Don't re-point a
-  pointer parameter, and don't take the address of a pointer
-  parameter's own slot (or a copy read back from it), to hand
-  it on to a writer while the caller holds a view into what
-  it reaches — the checker can miss a write made two calls
-  down. Hand on the parameter itself (`W(pp)`); that form is
-  checked.
-- **Rule 171 (DEF-926 and part of DEF-916).** Don't write
-  through a range of a parameter you take by value, or
-  through a `pick` binding of one (or of a `fixed` binding):
-  the language gives the function no write there, but the
-  compiler doesn't yet stop it. To write, take the parameter
-  by pointer (`T->`) and say so in the signature. Don't cross
-  a `pick` binding's `.ptr` with `=>!`.
+**Not yet complete (top_8, 12-09 10:1x):** the library
+writers' brief holds older standing rules, numbered from
+63 up. management is checking which of them still apply on
+main 9fab5690 to code that uses no `wild`, `wildx`,
+`extern`, `mcpy`, `mmov` or `memset`. Until that answer is
+added here, stay inside those limits, and keep any write
+through a pointer, a range or a `.ptr` to the plainest
+form that does the job.
 
-Standing close, for all three: if you meet one, stop that
-program and report the minimal repro. Don't probe it.
+1. **The `#size_of` rule (v3.1).** In an array length, a
+   module or local constant, a comptime value, an
+   `assert_static`, or the operand of a same-width cast:
+   write `#size_of` only of a scalar, or of a plain,
+   non-generic struct declared earlier in the same file. An
+   instance of a generic struct counts as a generic, even
+   when the struct is declared first. For anything else (an
+   enum, `List<…>` or any other built-in generic, an
+   Optional, a type parameter, an array type, a type
+   declared later), read the size at run time instead, in a
+   variable or an `if`. Never size a struct's array field by
+   `#size_of` of a type declared after that struct.
+2. **The pointer-parameter rule (DEF-348).** Don't re-point
+   a pointer parameter, and don't take the address of a
+   pointer parameter's own slot (or a copy read back from
+   it), to hand it on to a writer while the caller holds a
+   view into what it reaches: the checker can miss a write
+   made two calls down. Hand on the parameter itself
+   (`W(pp)`); that form is checked.
+3. **Rule 169 (a struct by value).** Don't hand a function a
+   struct by value if it writes through one of the struct's
+   slice or pointer fields while another view of the same
+   storage is live: another field of the struct, or a view
+   the caller holds. With an owning element (a string, a
+   buffer), a replacing store through the element's address
+   frees the old value under the view. **Default road: copy
+   first.** One measured road also holds: hand the view
+   itself as a slice or byte-view parameter (`T[]`, `fixed
+   uint8[]`), and the place written as a pointer parameter
+   (`@root` or `@root[i]`): `f(v, @root)`. The call refuses
+   it when they overlap. Never a struct holding the view,
+   never two pointers, never one slice local passed twice.
+4. **Rule 171 (by-value parameters, DEF-926).** Don't write
+   through a range of a parameter you take by value, or
+   through a `pick` binding of one (or of a `fixed`
+   binding): the language gives the function no write there,
+   but the compiler doesn't yet stop it, and a replacing
+   write there can free memory the caller still holds a view
+   of (DEF-926). To write, take the parameter by pointer
+   (`T->`) and say so in the signature. Don't cross a `pick`
+   binding's `.ptr` with `=>!`.
+5. **Rule 172 (one place, two parameters, DEF-418).** Don't
+   hand one place to two parameters of one call when the
+   function writes through one of them (a replacing store, a
+   growth) while it reads or holds a view through the other:
+   two pointers (`f(@s, @s)`, `f(@arr, @arr[i])`), or one
+   slice or view local passed twice (`f(v, v)`). The
+   compiler doesn't relate them, so the old value can be
+   freed under the view. Pass the place once, or copy first.
+6. **Rule 173 (a slice parameter copied to a local,
+   DEF-930).** Don't copy a slice parameter to a slice
+   local and then write through a pointer to the local's
+   element (`string[]:t = sl; string->:p = @t[i]; <-p =
+   …`). The compiler doesn't trace the local back to the
+   parameter on that road, so the caller's view can be
+   freed under it (DEF-930). Write through the parameter
+   itself (`sl[i] = …`, or a pointer `@sl[i]`), which the
+   compiler checks.
+
+**Standing close, for every rule:** if you meet one, stop
+that program and report the minimal repro. Don't probe it.
+No fault numbers: report a POSSIBLE FAULT.
+
+## Known false refusals (safe: the compiler refuses wrongly; use the road)
+
+- `list_remove` and `list_swap_remove` over a `List` of
+  payload-carrying enums are refused (BORROW-015). Use
+  `list_pop`.
+- String `+` with a view operand is refused (BORROW-002).
+  Use `string_concat(a, b)`; stay under 84 nested calls.
 
 ## Planning
 
 - `done` — **plan and contract** — class: fallback · writes: raft/PLAN.md, raft/INTERFACES.md, raft/NOTES.md — Planning PR #17 and the contract-revision PR #19; the contract froze on PR #19's merge (7edd30c4). Delivered by Muse (Meta), 2026-12-07/08.
 - `done` — **contract stub builds** — class: fallback · writes: raft/stub-build/ — Two builds at 3e566d30 (PRs #18 and #19): the first found the contract unbuildable as written (the DEF-454 route-around and the other rulings were adopted into the contract); the second compiles all eight files, driver exit 42 at -O0 and -O2. Delivered by Muse (Meta), 2026-12-08.
 - `done` — **queue: foundation lines** — class: fallback · writes: raft/QUEUE.md — This PR: the foundation line sets below, the pin gate, and the writers' rules in this header. Delivered by Muse (Meta), 2026-12-09, this pull request.
-- `planned` — **pin move: 177d2p** — class: fallback · writes: raft/PLAN.md, raft/stub-build/ — When management sends the 177d2p landing's main commit: move the pin, re-run the stub build at the new pin, and record which hand helpers (envelope_clone, smin_clone) collapse to the derived `.clone()` the landing gives buffer-carrying types. The foundation lines flip to `ready` on this line's delivery.
+- `claimed: Muse (Meta) 2026-12-09 09:39` — **pin move: 177d2p** — class: fallback · writes: raft/PLAN.md, raft/stub-build/ — When management sends the 177d2p landing's main commit: move the pin, re-run the stub build at the new pin, and record which hand helpers (envelope_clone, smin_clone) collapse to the derived `.clone()` the landing gives buffer-carrying types. The foundation lines flip to `ready` on this line's delivery.
+  This pull request works the line: the pin is `9fab5690`
+  (177d2p's main commit, sent by management 2026-12-09), stub
+  build 3 is in `raft/stub-build/` — all eight files compile
+  at the new pin, the driver exits 42 at -O0 and -O2,
+  `envelope_clone` collapsed to the derived `.clone()` and
+  `smin_clone` did not (DERIVE-006).
 
 ## Part 0 — common (foundation)
 

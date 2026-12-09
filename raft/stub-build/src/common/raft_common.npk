@@ -33,8 +33,10 @@ pub struct:Config = {
     List<Member>:bootstrap;
 };
 
+#[derive(Clone)]
 pub enum:EntryKind = { Normal; NoOp; AddNonVoting; AddVoting; Demote; Remove; };
 
+#[derive(Clone)]
 pub struct:Entry = {
     int64:term;
     int64:id;
@@ -51,21 +53,28 @@ pub struct:Member = {
     bool:addition_committed;
 };
 
+#[derive(Clone)]
 pub struct:RequestVote       = { int64:term; int32:candidate;
                                  int64:last_idx; int64:last_term; };
+#[derive(Clone)]
 pub struct:RequestVoteResp   = { int64:term; bool:granted; };
+#[derive(Clone)]
 pub struct:AppendEntries     = { int64:term; int32:leader;
                                  int64:prev_idx; int64:prev_term;
                                  int64:leader_commit;
                                  buffer:entries; };
+#[derive(Clone)]
 pub struct:AppendEntriesResp = { int64:term; bool:success;
                                  int64:current_idx; int64:first_idx; };
+#[derive(Clone)]
 pub struct:InstallSnapshot   = { int64:term; int32:leader;
                                  int64:last_idx; int64:last_term;
                                  buffer:members; buffer:data; };
+#[derive(Clone)]
 pub struct:InstallSnapshotResp = { int64:term; bool:success;
                                    int64:last_idx; };
 
+#[derive(Clone)]
 pub enum:PeerMsg = {
     RequestVote(RequestVote);
     RequestVoteResp(RequestVoteResp);
@@ -75,6 +84,7 @@ pub enum:PeerMsg = {
     InstallSnapshotResp(InstallSnapshotResp);
 };
 
+#[derive(Clone)]
 pub struct:Envelope = { int32:from; int32:to; PeerMsg:msg; };
 
 pub enum:SubmitResp = {
@@ -370,12 +380,18 @@ pub func:members_unpack = List<Member>(buffer:packed) never fails {
 
 // Stub-build helpers (not contract signatures): the deep copies
 // the §5 never-drop sends make before each attempt. The contract
-// spells the mechanism `.clone()` (management's ruling on D4);
-// at this pin `.clone()` is refused for every type carrying a
+// spells the mechanism `.clone()` (management's ruling on D4).
+// At 3e566d30 `.clone()` was refused for every type carrying a
 // buffer (NITPICK-TYPE-019 — probe_cl_buf / probe_cl_struct /
-// probe_cl_enum), so the stub spells the same copy by hand, on
-// the item-(d) primitive. When the clone road reaches a pin,
-// these collapse to `.clone()`.
+// probe_cl_enum), so the stub spelled both copies by hand, on
+// the item-(d) primitive. At 9fab5690 (build 3, D-384) the
+// Envelope chain derives `Clone` above and its sends ride
+// `.clone()`; `smin_clone` below stays hand-written, because
+// `SmIn` cannot derive: `SnapReq.reply` is a `Channel`, and
+// NITPICK-DERIVE-006 refuses a derived copy over it — what a
+// second owner of a reply endpoint means is the author's
+// choice, and the hand copy makes it (the handle names the
+// same channel; the buffers are deep-copied).
 pub func:entry_clone = Entry(Entry->:e) never fails {
     pass Entry{ term: e.term, id: e.id, kind: e.kind, node: e.node,
                 data: raw buffer_copy(e.data) };
@@ -387,44 +403,6 @@ pub func:entry_clone = Entry(Entry->:e) never fails {
 func:entry_clone_v = Entry(Entry:e) never fails {
     pass Entry{ term: e.term, id: e.id, kind: e.kind, node: e.node,
                 data: raw buffer_copy(e.data) };
-};
-
-func:peer_clone = PeerMsg(PeerMsg->:m) never fails {
-    pick ((<-m)) {
-        (PeerMsg.RequestVote(v)) {
-            pass PeerMsg.RequestVote(v);
-        },
-        (PeerMsg.RequestVoteResp(v)) {
-            pass PeerMsg.RequestVoteResp(v);
-        },
-        (PeerMsg.AppendEntries(a)) {
-            pass PeerMsg.AppendEntries(AppendEntries{
-                term: a.term, leader: a.leader,
-                prev_idx: a.prev_idx, prev_term: a.prev_term,
-                leader_commit: a.leader_commit,
-                entries: raw buffer_copy(a.entries) });
-        },
-        (PeerMsg.AppendEntriesResp(v)) {
-            pass PeerMsg.AppendEntriesResp(v);
-        },
-        (PeerMsg.InstallSnapshot(s)) {
-            pass PeerMsg.InstallSnapshot(InstallSnapshot{
-                term: s.term, leader: s.leader,
-                last_idx: s.last_idx, last_term: s.last_term,
-                members: raw buffer_copy(s.members),
-                data: raw buffer_copy(s.data) });
-        },
-        (PeerMsg.InstallSnapshotResp(v)) {
-            pass PeerMsg.InstallSnapshotResp(v);
-        }
-    }
-    pass PeerMsg.RequestVote(RequestVote{ term: 0i64,
-        candidate: 0i32, last_idx: 0i64, last_term: 0i64 });
-};
-
-pub func:envelope_clone = Envelope(Envelope->:e) never fails {
-    pass Envelope{ from: e.from, to: e.to,
-                   msg: raw peer_clone(@e.msg) };
 };
 
 pub func:smin_clone = SmIn(SmIn->:m) never fails {

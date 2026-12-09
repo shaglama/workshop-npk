@@ -1,0 +1,69 @@
+// probe_clone_env.npk — the derived Clone of the Envelope
+// chain at pin 9fab5690 (D-384, DEF-921's fix): an Envelope
+// carrying an AppendEntries payload clones through the
+// derive, and the clone is a second owner — the original
+// drops at its block's end, and the clone's payload bytes
+// still read back exactly. Exit 42 = every check passed.
+mod:probe_clone_env;
+use "../common/raft_common.npk".*;
+
+async func:main = int32(cstring[]:_~argv) {
+    List<Entry>:es = raw list_init::<Entry>(2i64);
+    buffer:p0 = buffer_new(3i64);
+    p0[0i64] = 10u8; p0[1i64] = 11u8; p0[2i64] = 12u8;
+    drop list_push(@es, Entry{ term: 5i64, id: 101i64,
+        kind: EntryKind.Normal, node: 0i32, data: move(p0) });
+    buffer:packed = raw entries_pack(@es);
+    if (packed.len != 32i64) { exit 10i32; }
+    Envelope:c = Envelope{ from: 0i32, to: 0i32,
+        msg: PeerMsg.RequestVote(RequestVote{ term: 0i64,
+            candidate: 0i32, last_idx: 0i64, last_term: 0i64 }) };
+    {
+        Envelope:e = Envelope{ from: 2i32, to: 3i32,
+            msg: PeerMsg.AppendEntries(AppendEntries{
+                term: 6i64, leader: 2i32, prev_idx: 4i64,
+                prev_term: 5i64, leader_commit: 3i64,
+                entries: move(packed) }) };
+        c = e.clone() ?! Unreachable;
+    }
+    if (c.from != 2i32 || c.to != 3i32) { exit 11i32; }
+    pick (c.msg) {
+        (PeerMsg.AppendEntries(ae)) {
+            if (ae.term != 6i64 || ae.leader != 2i32) {
+                exit 12i32;
+            }
+            if (ae.entries.len != 32i64) { exit 13i32; }
+            if (ae.entries[29i64] != 10u8
+                || ae.entries[30i64] != 11u8
+                || ae.entries[31i64] != 12u8) { exit 14i32; }
+        },
+        (*) { exit 17i32; }
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig)        { exit 11i32; },
+        (OverLimit)        { exit 12i32; },
+        (StoreFailed)      { exit 13i32; },
+        (LogRange)         { exit 14i32; },
+        (ChannelClosed)    { exit 15i32; },
+        (DeadlineExceeded) { exit 16i32; },
+        (StaleHandle)      { exit 17i32; },
+        (IntOverflow)      { exit 21i32; },
+        (DivByZero)        { exit 22i32; },
+        (DivOverflow)      { exit 23i32; },
+        (OutOfBounds)      { exit 24i32; },
+        (HeapOom)          { exit 25i32; },
+        (HeapBadRequest)   { exit 26i32; },
+        (WildLeak)         { exit 27i32; },
+        (StackExhausted)   { exit 28i32; },
+        (MachineFault)     { exit 29i32; },
+        (Unreachable)      { exit 30i32; },
+        (DecreasesViolated) { exit 31i32; },
+        (LimitViolated)    { exit 32i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};

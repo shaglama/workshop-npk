@@ -10,10 +10,14 @@
 // consumes its value (probe_send, NITPICK-MOVE-001; D-183), so
 // each attempt sends a copy of the payload and the original is
 // re-issued until one attempt lands. The contract names the
-// copy `.clone()`; at this pin that method is refused for
+// copy `.clone()`. At 3e566d30 that method was refused for
 // buffer-carrying types (NITPICK-TYPE-019, defect D5 in
-// STUB-BUILD-2.md), so the copies are the hand clones of
-// raft_common (envelope_clone / smin_clone). Peer sends ride
+// STUB-BUILD-2.md) and the copies were hand clones; at
+// 9fab5690 (build 3, D-384) the Envelope copy rides the
+// derived `.clone()`, and the SmIn copy stays raft_common's
+// hand `smin_clone` — `SmIn` cannot derive `Clone`
+// (NITPICK-DERIVE-006 over `SnapReq`'s reply channel).
+// Peer sends ride
 // ep.out wrapped as NetMsg.Send — ep.out IS the net's inbox
 // (D1).
 mod:raft_node;
@@ -105,7 +109,7 @@ async func:send_out = NIL(Channel<NetMsg, 2i32, 128i64>:ch,
                           move Envelope:env) {
     bool:sent = false;
     while (!sent) unbounded {
-        Envelope:c = raw envelope_clone(@env);
+        Envelope:c = relay env.clone();
         Result<NIL>:r = await ch.send(NetMsg.Send(move(c)),
                                       raw duration_ms(1000i64));
         if (r.is_error) {
