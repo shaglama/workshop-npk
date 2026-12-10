@@ -1,0 +1,61 @@
+mod:rng_seam;
+use "./raft_common.npk".{Rng, rng_new, rng_below};
+
+error:TraceWrite;
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len > 2i64) { exit 99i32; }
+    bool:control = argv.len == 2i64;
+
+    int64[5]:seeds = [0i64, 7i64, -7i64,
+        -9223372036854775807i64 - 1i64, 9223372036854775807i64];
+    int64[8]:bounds = [1i64, 2i64, 3i64, 17i64, 256i64, 65537i64,
+        4294967311i64, 9223372036854775807i64];
+    int64:draw_count = 64i64;
+    buffer:trace = buffer_new(5i64 * draw_count * 8i64);
+
+    for (int64:s in 0i64...5i64) {
+        Rng:first = raw rng_new(seeds[s]);
+        int64[64]:draws = [];
+        for (int64:i in 0i64...draw_count) {
+            int64:bound = bounds[i % 8i64];
+            int64:value = raw rng_below(@first, bound);
+            if (value < 0i64 || value >= bound) { exit 10i32; }
+            // CONTROL: the first bound is 1, so the draw cannot equal 1.
+            if (control && i == 0i64 && value != 1i64) { exit 90i32; }
+            draws[i] = value;
+
+            // Send each complete value to the runner for cross-build comparison.
+            uint64:bits = value =>! uint64;
+            int64:offset = (s * draw_count + i) * 8i64;
+            for (int64:b in 0i64...8i64) {
+                uint64:byte = bits & 255u64;
+                if (byte > 255u64) { exit 99i32; }
+                trace[offset + b] = byte =>! uint8;
+                bits = bits >> 8u64;
+            }
+        }
+
+        Rng:replay = raw rng_new(seeds[s]);
+        for (int64:i in 0i64...draw_count) {
+            int64:bound = bounds[i % 8i64];
+            int64:value = raw rng_below(@replay, bound);
+            if (value != draws[i]) { exit 11i32; }
+        }
+    }
+
+    int64:written = write(1i32 =>! fd, trace.ptr, trace.len) ?! TraceWrite;
+    if (written != trace.len) { exit 12i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (TraceWrite) { exit 200i32; },
+        (IntOverflow, DivByZero, DivOverflow, ShiftRange, OutOfBounds,
+         HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         Unreachable, DecreasesViolated, LimitViolated) { exit 201i32; },
+        (*) { exit 207i32; }
+    }
+    exit 207i32;
+};
