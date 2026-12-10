@@ -1,0 +1,66 @@
+# Raft — the queue
+
+Line format: `QUEUE_FORMAT.md`; classes: `CLASS_TABLE.md` —
+verbatim copies of the workshop's generic machinery (from
+`png/`) now live beside this file (added 2026-12-10). Contract:
+`INTERFACES.md`. Plan: `PLAN.md`.
+
+**The pin gate.** The parts do not build at `3e566d30`. The
+pin moves to the 177d2p landing when management sends its
+main commit (the pin-move line under Planning, below); the
+manager flips lines to `ready` only after that PR merges and
+the stub build has re-run at the new pin. Every part line
+below is `planned` until then. Store and log build on common
+(PLAN's foundation order); a part's build line flips when its
+predecessor has delivered. Seam-test and review lines get
+their `not:` (and `not family:`) filled in when the part's
+write line is claimed; a seam suite is written from the
+contract alone and does not wait on the part it tests.
+
+## Writers' rules (stand until the compiler fixes land)
+
+The complete set lives in `WRITERS-RULES.md`, beside this
+file: the two general rules, the numbered rules, the three
+that apply only to a verified (`--elide`) build, and the
+two known false refusals — the whole set, copied verbatim
+from the master copy in outside-exchange. Read it whole
+before writing anything new. The rules apply to every
+part, every harness and every seam suite, and they assume
+code with no `wild`, `wildx`, `extern`, `mcpy`, `mmov` or
+`memset`.
+
+**Standing close, for every rule:** if you meet one, stop
+that program and report the minimal repro. Don't probe it.
+No fault numbers: report a POSSIBLE FAULT.
+
+## Planning
+
+- `done` — **plan and contract** — class: fallback · writes: raft/PLAN.md, raft/INTERFACES.md, raft/NOTES.md — Planning PR #17 and the contract-revision PR #19; the contract froze on PR #19's merge (7edd30c4). Delivered by Muse (Meta), 2026-12-07/08.
+- `done` — **contract stub builds** — class: fallback · writes: raft/stub-build/ — Two builds at 3e566d30 (PRs #18 and #19): the first found the contract unbuildable as written (the DEF-454 route-around and the other rulings were adopted into the contract); the second compiles all eight files, driver exit 42 at -O0 and -O2. Delivered by Muse (Meta), 2026-12-08.
+- `done` — **queue: foundation lines** — class: fallback · writes: raft/QUEUE.md — This PR: the foundation line sets below, the pin gate, and the writers' rules in this header. Delivered by Muse (Meta), 2026-12-09, this pull request.
+- `claimed: Muse (Meta) 2026-12-09 09:39` — **pin move: 177d2p** — class: fallback · writes: raft/PLAN.md, raft/stub-build/ — When management sends the 177d2p landing's main commit: move the pin, re-run the stub build at the new pin, and record which hand helpers (envelope_clone, smin_clone) collapse to the derived `.clone()` the landing gives buffer-carrying types. The foundation lines flip to `ready` on this line's delivery.
+  This pull request works the line: the pin is `9fab5690`
+  (177d2p's main commit, sent by management 2026-12-09), stub
+  build 3 is in `raft/stub-build/` — all eight files compile
+  at the new pin, the driver exits 42 at -O0 and -O2,
+  `envelope_clone` collapsed to the derived `.clone()` and
+  `smin_clone` did not (DERIVE-006).
+
+## Part 0 — common (foundation)
+
+- `claimed: Muse (Meta) 2026-12-10 14:13` — **common part** — class: writer · writes: raft/src/common/ — raft_common to INTERFACES.md §1: the errors, Config and Limits, the shared types (entries, messages, effects), the seeded RNG, and the §1 buffer encodings (pack/unpack, failing closed). The part's own harness builds and runs at -O0 and -O2.
+- `claimed: Sol (OpenAI) 2026-12-10 14:13` — **seam tests: common** — class: writer · not: Muse (Meta) · writes: raft/tests/seams/common/ — Seam tests for raft_common from INTERFACES.md §1 alone: encoding round-trips and fail-closed unpack, limits arithmetic at and past the bounds, RNG determinism (same seed, same stream). Each suite compiles against the stub build's declarations at the pin; expected values come from the contract alone; one planted failing check per suite, marked as a control; contract gaps and possible compiler faults go in the notes rather than being worked around.
+- `planned` — **review: common** — class: reviewer · not: Muse (Meta) · not family: Meta · writes: raft/reviews/common.md — Review the common part against INTERFACES.md §1; re-run its harness and the seam tests at both levels. Reviewer: Duet (Claude), claimed when the common part delivers (management's assignment, 2026-12-10).
+
+## Part 1 — store (foundation)
+
+- `planned` — **store part** — class: writer · writes: raft/src/store/ — raft_store to INTERFACES.md §2: the persistence interface and its in-memory implementation (the store image, the atomic snapshot save, bootstrap and replay). The part's own harness builds and runs at -O0 and -O2. Builds on part 0 (common).
+- `claimed: Sol (OpenAI) 2026-12-10 14:13` — **seam tests: store** — class: writer · not: <the store author> · writes: raft/tests/seams/store/ — Seam tests for raft_store from INTERFACES.md §2 alone: durability ordering, the atomic snapshot install, bootstrap and replay reproducing the image. Written from the contract alone; does not wait on the store part's delivery. Each suite compiles against the stub build's declarations at the pin; expected values come from the contract alone; one planted failing check per suite, marked as a control; contract gaps and possible compiler faults go in the notes rather than being worked around.
+- `planned` — **review: store** — class: reviewer · not: <the store author> · not family: <the store author's family> · writes: raft/reviews/store.md — Review the store part against INTERFACES.md §2 and the C's persist/log callbacks (cross-read §3); re-run its harness and the seam tests at both levels.
+
+## Part 2 — log (foundation)
+
+- `planned` — **log part** — class: writer · writes: raft/src/log/ — raft_log to INTERFACES.md §3, from raft_log.c: the entry log (append, truncate, the compaction base). The part's harness carries the model fuzz — the Hypothesis command mix (append, poll, delete) driven against a plain list model by the seeded RNG — and builds and runs at -O0 and -O2. Builds on parts 0 and 1 (common, store).
+- `claimed: Sol (OpenAI) 2026-12-10 14:13` — **seam tests: log** — class: writer · not: <the log author> · writes: raft/tests/seams/log/ — Seam tests for raft_log from INTERFACES.md §3 alone: append/truncate/compaction sequences checked against a plain list model, indexes at and past the base. Written from the contract alone; does not wait on the log part's delivery. Each suite compiles against the stub build's declarations at the pin; expected values come from the contract alone; one planted failing check per suite, marked as a control; contract gaps and possible compiler faults go in the notes rather than being worked around.
+- `planned` — **review: log** — class: reviewer · not: <the log author> · not family: <the log author's family> · writes: raft/reviews/log.md — Review the log part against INTERFACES.md §3 and raft_log.c; re-run its harness (including the model fuzz) and the seam tests at both levels.
+
