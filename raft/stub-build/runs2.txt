@@ -1,0 +1,92 @@
+=== pin ===
+Tue Dec  8 18:58:53 CET 2026
+3c4a5794ae17cae8210fa7030d374b9bd562554b243df2851cc2ffdd1c640810  ./npkc
+3c4a5794ae17cae8210fa7030d374b9bd562554b243df2851cc2ffdd1c640810  /opt/nitpick-pin-3e566d30/npkc
+c8e5033ad17c70f838d567157738a6cc046af0ca3140ad92259fa71f0e747b4e  ./npkrt.o
+
+=== contract modules: npkc ===
+--- raft_common ---
+raft_common: npkc OK
+--- raft_store ---
+raft_store: npkc OK
+--- raft_log ---
+raft_log: npkc OK
+--- raft_core ---
+raft_core: npkc OK
+--- raft_node ---
+raft_node: npkc OK
+--- raft_net ---
+raft_net: npkc OK
+--- raft_sim ---
+raft_sim: npkc OK
+--- stub_main ---
+stub_main: npkc OK
+
+=== driver: link and run at -O0 and -O2 ===
+stub_main -O0 exit: 42
+stub_main -O2 exit: 42
+
+=== probes: npkc + build -O0 + run ===
+(probe_send, probe_elem, probe_elem2, probe_clone2 and the
+ probe_cl_* trio are EXPECTED refusals — their compiler
+ output is the evidence they exist to record.)
+--- probe_guard ---
+probe_guard: npkc OK
+probe_guard: exit 42
+--- probe_spawn ---
+probe_spawn: npkc OK
+probe_spawn: exit 42
+--- probe_clone ---
+probe_clone: npkc OK
+probe_clone: exit 42
+--- probe_copy ---
+probe_copy: npkc OK
+probe_copy: exit 42
+--- probe_reclaim ---
+probe_reclaim: npkc OK
+probe_reclaim: exit 42
+--- probe_reply ---
+probe_reply: npkc OK
+probe_reply: exit 42
+--- probe_loopspawn ---
+probe_loopspawn: npkc OK
+probe_loopspawn: exit 94
+--- probe_levels ---
+probe_levels: npkc OK
+probe_levels: exit 42
+--- probe_decl ---
+probe_decl: npkc OK
+probe_decl: exit 42
+--- probe_wire ---
+probe_wire: npkc OK
+probe_wire: exit 42
+--- probe_pack ---
+probe_pack: npkc OK
+probe_pack: exit 42
+--- probe_clone_send ---
+probe_clone_send: npkc OK
+probe_clone_send: exit 42
+--- probe_send ---
+probe_send: npkc REFUSED
+NITPICK-MOVE-001 probe_send.npk:20:41: this binding was moved out of and is invalid until it is assigned again (D-065)
+--- probe_elem ---
+probe_elem: npkc REFUSED
+NITPICK-TYPE-057 probe_elem.npk:19:5: `HasList` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+NITPICK-TYPE-057 probe_elem.npk:20:5: `HasListEnt` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+--- probe_elem2 ---
+probe_elem2: npkc REFUSED
+NITPICK-TYPE-057 probe_elem2.npk:9:5: `List<int64>` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+NITPICK-TYPE-057 probe_elem2.npk:10:5: `List<Ent>` cannot be a channel element: it holds a borrow, a `dyn`, a `Guard` or an `OwnedFd` — a borrow names storage left on the sender's frame (D-072/D-183), an erased value hides that question (D-207), a guard may not outrun its mutex (D-056), a descriptor is scope-bound (D-185); send a type whose every field transfers whole
+--- probe_clone2 ---
+probe_clone2: npkc REFUSED
+NITPICK-TYPE-019 probe_clone2.npk:16:18: `Cfg` has no method `clone`
+--- probe_cl_buf ---
+probe_cl_buf: npkc REFUSED
+NITPICK-TYPE-019 probe_cl_buf.npk:9:17: `buffer` has no method `clone`
+--- probe_cl_struct ---
+probe_cl_struct: npkc REFUSED
+NITPICK-TYPE-019 probe_cl_struct.npk:11:17: `HasBuf` has no method `clone`
+--- probe_cl_enum ---
+probe_cl_enum: npkc REFUSED
+NITPICK-TYPE-019 probe_cl_enum.npk:13:14: `Env` has no method `clone`
+Tue Dec  8 18:59:11 CET 2026

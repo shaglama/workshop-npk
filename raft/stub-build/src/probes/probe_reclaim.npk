@@ -1,0 +1,56 @@
+// probe_reclaim.npk — OPEN item (f): what reclaims a channel at this
+// pin, in my own cases (the pin's chan_loop.npk covers the loop body;
+// channel_reclaim.npk covers the creating function's exit):
+//   case A: created in a loop body, endpoint kept — used after a
+//           later iteration;
+//   case B: created in a plain inner block, endpoint assigned to an
+//           outer variable — used after the block.
+// Exit 42 = both went StaleHandle. Exit 62 = case A unexpectedly
+// still live. Exit 61 = case A stale but case B unexpectedly live.
+mod:probe_reclaim;
+error:E9;
+
+async func:main = int32(cstring[]:_~argv) {
+    // case A: loop body
+    Channel<int32, 2i32, 4i64>:kept_a = channel() ?! Unreachable;
+    int32:i = 0i32;
+    while (i < 2i32) decreases 2i32 - i {
+        Channel<int32, 2i32, 4i64>:c = channel() ?! Unreachable;
+        if (i == 0i32) { kept_a = c; }
+        i = i + 1i32;
+    }
+    Result<NIL>:sa = await kept_a.send(5i32, raw duration_ms(50i64));
+    if (!sa.is_error)          { exit 62i32; }
+    if (sa.err != StaleHandle) { exit 63i32; }
+    // case B: inner block
+    Channel<int32, 2i32, 4i64>:kept_b = channel() ?! Unreachable;
+    {
+        Channel<int32, 2i32, 4i64>:c2 = channel() ?! Unreachable;
+        kept_b = c2;
+    }
+    Result<NIL>:sb = await kept_b.send(5i32, raw duration_ms(50i64));
+    if (!sb.is_error)          { exit 61i32; }
+    if (sb.err != StaleHandle) { exit 64i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,29 @@
+// Does an enum carrying a buffer-struct have .clone() at this pin?
+mod:probe_cl_enum;
+error:E9;
+
+struct:HasBuf = { int64:t; buffer:d; };
+enum:MsgE = { A(HasBuf); B(int64); };
+struct:Env = { int32:from; MsgE:m; };
+
+async func:main = int32(cstring[]:_~argv) {
+    buffer:b = buffer_new(1i64);
+    b[0i64] = 7u8;
+    Env:e = Env{ from: 2i32, m: MsgE.A(HasBuf{ t: 3i64, d: move(b) }) };
+    Env:c = e.clone();
+    pick (move(c.m)) {
+        (MsgE.A(h)) {
+            if (h.d[0i64] != 7u8) { exit 11i32; }
+        },
+        (*) { exit 10i32; }
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,201 @@
+// raft_core — contract §4: the protocol state machine. Stub build
+// at pin 3e566d30: node_new builds a real Node from a store image
+// (term, vote, log, base membership, snapshot point); the handlers
+// are honest stubs — they change nothing and answer with the
+// contract's refusal values where a value is owed. The protocol
+// itself is the real part's work (PLAN.md order of work).
+mod:raft_core;
+use "../common/raft_common.npk".*;
+use "../log/raft_log.npk".*;
+use "../store/raft_store.npk".*;
+
+pub enum:NodeState = { Follower; Candidate; Leader; };
+
+pub struct:Peer = {
+    int32:id;
+    int64:next_idx;
+    int64:match_idx;
+    bool:voting;
+    bool:active;
+    bool:voting_committed;
+    bool:addition_committed;
+    bool:has_sufficient_log;
+    bool:voted_for_me;
+    int64:snap_sent_idx;
+    int64:snap_age_ms;
+};
+
+pub struct:Node = {
+    int64:current_term;
+    int32:voted_for;
+    NodeState:state;
+    int32:leader;
+    Log:log;
+    int64:commit_idx;
+    int64:last_applied;
+    int64:timeout_elapsed;
+    int64:election_timeout;
+    int64:election_rand;
+    int64:request_timeout;
+    List<Peer>:peers;
+    int32:self_id;
+    int64:cfg_change_idx;
+    bool:snapshot_in_progress;
+    int64:snap_idx;
+    int64:snap_term;
+    Rng:rng;
+};
+
+func:zero_peer = Peer() never fails {
+    pass Peer{ id: 0i32, next_idx: 0i64, match_idx: 0i64,
+               voting: false, active: false, voting_committed: false,
+               addition_committed: false, has_sufficient_log: false,
+               voted_for_me: false, snap_sent_idx: 0i64,
+               snap_age_ms: 0i64 };
+};
+
+pub func:node_new = Node(Config:config, move Store:img) {
+    if (config.election_ms <= 0i64 || config.bootstrap.count == 0i64) {
+        fail BadConfig;
+    }
+    int64:term = img.term;
+    int32:vote = img.vote;
+    int64:base = img.base;
+    int64:base_term = 0i64;
+    int64:point = 0i64;
+    if (img.has_snapshot) {
+        base = img.snap_idx;
+        base_term = img.snap_term;
+        point = img.snap_idx;
+    }
+    // The base membership: the snapshot's when the image holds
+    // one, else Config.bootstrap. (The replay of membership
+    // entries above the base is the real part's work; the stub
+    // records the base set only.)
+    List<Peer>:ps = raw list_init::<Peer>(4i64);
+    if (img.has_snapshot) {
+        int64:i = 0i64;
+        while (i < img.snap_members.count)
+            decreases img.snap_members.count - i {
+            Member:m = img.snap_members[i];
+            drop list_push(@ps, Peer{ id: m.id,
+                next_idx: base + img.entries.count + 1i64,
+                match_idx: 0i64, voting: m.voting, active: true,
+                voting_committed: true, addition_committed: true,
+                has_sufficient_log: false, voted_for_me: false,
+                snap_sent_idx: 0i64, snap_age_ms: 0i64 });
+            i = i + 1i64;
+        }
+    } else {
+        int64:i = 0i64;
+        while (i < config.bootstrap.count)
+            decreases config.bootstrap.count - i {
+            Member:m = config.bootstrap[i];
+            drop list_push(@ps, Peer{ id: m.id,
+                next_idx: base + img.entries.count + 1i64,
+                match_idx: 0i64, voting: m.voting, active: true,
+                voting_committed: true, addition_committed: true,
+                has_sufficient_log: false, voted_for_me: false,
+                snap_sent_idx: 0i64, snap_age_ms: 0i64 });
+            i = i + 1i64;
+        }
+    }
+    Log:lg = Log{ entries: move(img.entries), base: base,
+                  base_term: base_term };
+    pass Node{ current_term: term, voted_for: vote,
+               state: NodeState.Follower, leader: 0i32, log: move(lg),
+               commit_idx: point, last_applied: point,
+               timeout_elapsed: 0i64,
+               election_timeout: config.election_ms,
+               election_rand: config.election_ms,
+               request_timeout: config.request_ms, peers: move(ps),
+               self_id: config.id, cfg_change_idx: 0i64,
+               snapshot_in_progress: false, snap_idx: 0i64,
+               snap_term: 0i64, rng: raw rng_new(config.seed) };
+};
+
+pub func:node_add_peer = bool(Node->:n, int32:id, bool:self,
+                              bool:voting) {
+    int64:i = 0i64;
+    while (i < n.peers.count) decreases n.peers.count - i {
+        if (n.peers[i].id == id) {
+            if (!n.peers[i].voting && voting) {
+                n.peers[i].voting = true;
+                pass true;
+            }
+            pass false;
+        }
+        i = i + 1i64;
+    }
+    drop list_push(@n.peers, Peer{ id: id,
+        next_idx: n.log.base + n.log.entries.count + 1i64,
+        match_idx: 0i64, voting: voting, active: true,
+        voting_committed: false, addition_committed: false,
+        has_sufficient_log: false, voted_for_me: false,
+        snap_sent_idx: 0i64, snap_age_ms: 0i64 });
+    pass true;
+};
+
+pub func:node_on_peer = NIL(Node->:n, Store->:s,
+                            move Envelope:env, Effects->:fx) {
+    pass NIL;
+};
+
+pub func:node_on_tick = NIL(Node->:n, Store->:s,
+                            int64:elapsed_ms, Effects->:fx) {
+    pass NIL;
+};
+
+pub func:node_on_submit = SubmitResp(Node->:n, Store->:s,
+                                     move Entry:e, Effects->:fx) {
+    pass SubmitResp.RefusedNotLeader(n.leader);
+};
+
+pub func:node_on_take_snapshot = bool(Node->:n, Store->:s,
+                                      Effects->:fx) {
+    pass false;
+};
+
+pub func:node_on_snapshot_data = bool(Node->:n, Store->:s,
+                                      move SnapData:d,
+                                      Effects->:fx) {
+    pass false;
+};
+
+pub func:node_state = NodeState(Node->:n) never fails {
+    pass n.state;
+};
+
+pub func:node_term = int64(Node->:n) never fails {
+    pass n.current_term;
+};
+
+pub func:node_commit = int64(Node->:n) never fails {
+    pass n.commit_idx;
+};
+
+pub func:node_last_applied = int64(Node->:n) never fails {
+    pass n.last_applied;
+};
+
+pub func:node_leader = int32(Node->:n) never fails {
+    pass n.leader;
+};
+
+pub func:node_peer = Peer(Node->:n, int32:id) never fails {
+    int64:i = 0i64;
+    while (i < n.peers.count) decreases n.peers.count - i {
+        if (n.peers[i].id == id) { pass n.peers[i]; }
+        i = i + 1i64;
+    }
+    pass raw zero_peer();
+};
+
+pub func:node_is_voting = bool(Node->:n) never fails {
+    int64:i = 0i64;
+    while (i < n.peers.count) decreases n.peers.count - i {
+        if (n.peers[i].id == n.self_id) { pass n.peers[i].voting; }
+        i = i + 1i64;
+    }
+    pass false;
+};

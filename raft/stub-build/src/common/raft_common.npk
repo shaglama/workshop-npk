@@ -1,0 +1,429 @@
+// raft_common — contract §1: errors, config, the shared types, the
+// seeded RNG. Stub build at pin 3e566d30, revised for build 2
+// under management's ruling on build 1 (PR #18):
+// - D3 route-around: no List rides in a channel message. The two
+//   list-carrying fields (AppendEntries.entries,
+//   InstallSnapshot.members) and SnapReq.members are buffers
+//   holding the §1 encodings; List stays inside the nodes.
+// - D1: NodeEndpoints.out is the net inbox's own type,
+//   Channel<NetMsg, 2i32, 128i64>; NetMsg and FaultCfg are
+//   declared here so both places name one type.
+// Types and error constants are the contract's own; bodies are
+// minimal but honest.
+mod:raft_common;
+
+pub error:BadConfig;
+pub error:OverLimit;
+pub error:StoreFailed;
+pub error:LogRange;
+
+pub struct:Limits = {
+    int32:max_batch;
+    int64:max_payload;
+    int64:max_snapshot;
+    int32:max_nodes;
+};
+
+pub struct:Config = {
+    int32:id;
+    int64:election_ms;
+    int64:request_ms;
+    int64:seed;
+    Limits:limits;
+    List<Member>:bootstrap;
+};
+
+#[derive(Clone)]
+pub enum:EntryKind = { Normal; NoOp; AddNonVoting; AddVoting; Demote; Remove; };
+
+#[derive(Clone)]
+pub struct:Entry = {
+    int64:term;
+    int64:id;
+    EntryKind:kind;
+    int32:node;
+    buffer:data;
+};
+
+pub struct:Member = {
+    int32:id;
+    bool:voting;
+    bool:active;
+    bool:voting_committed;
+    bool:addition_committed;
+};
+
+#[derive(Clone)]
+pub struct:RequestVote       = { int64:term; int32:candidate;
+                                 int64:last_idx; int64:last_term; };
+#[derive(Clone)]
+pub struct:RequestVoteResp   = { int64:term; bool:granted; };
+#[derive(Clone)]
+pub struct:AppendEntries     = { int64:term; int32:leader;
+                                 int64:prev_idx; int64:prev_term;
+                                 int64:leader_commit;
+                                 buffer:entries; };
+#[derive(Clone)]
+pub struct:AppendEntriesResp = { int64:term; bool:success;
+                                 int64:current_idx; int64:first_idx; };
+#[derive(Clone)]
+pub struct:InstallSnapshot   = { int64:term; int32:leader;
+                                 int64:last_idx; int64:last_term;
+                                 buffer:members; buffer:data; };
+#[derive(Clone)]
+pub struct:InstallSnapshotResp = { int64:term; bool:success;
+                                   int64:last_idx; };
+
+#[derive(Clone)]
+pub enum:PeerMsg = {
+    RequestVote(RequestVote);
+    RequestVoteResp(RequestVoteResp);
+    AppendEntries(AppendEntries);
+    AppendEntriesResp(AppendEntriesResp);
+    InstallSnapshot(InstallSnapshot);
+    InstallSnapshotResp(InstallSnapshotResp);
+};
+
+#[derive(Clone)]
+pub struct:Envelope = { int32:from; int32:to; PeerMsg:msg; };
+
+pub enum:SubmitResp = {
+    Appended(int64);
+    RefusedNotLeader(int32);
+    RefusedCfgBusy;
+    RefusedBadCfg;
+    Committed(int64);
+    Overwritten(int64);
+};
+
+pub struct:Submit = {
+    Entry:entry;
+    Channel<SubmitResp, 3i32, 2i64>:reply;
+};
+
+pub struct:SnapCmd = { Channel<bool, 3i32, 1i64>:reply; };
+
+pub enum:NodeMsg = {
+    Peer(Envelope);
+    Tick(int64);
+    Submit(Submit);
+    TakeSnapshot(SnapCmd);
+    CrashNow;
+    Shutdown;
+};
+
+pub struct:FaultCfg = {
+    int32:loss_pct;
+    int32:dupe_pct;
+    int64:max_delay_ms;
+    bool:reorder;
+    int64:link_queue_max;
+};
+
+pub enum:NetMsg = {
+    Send(Envelope);
+    Tick(int64);
+    LinkDown(int32, int32);
+    LinkUp(int32, int32);
+    DropPeer(int32);
+    SetFaults(FaultCfg);
+};
+
+pub struct:NodeEndpoints = {
+    Channel<NodeMsg, 2i32, 64i64>:inbox;
+    Channel<NetMsg, 2i32, 128i64>:out;
+    Channel<SmIn, 2i32, 64i64>:sm;
+    Channel<EventIn, 2i32, 64i64>:events;
+};
+
+pub struct:ApplyItem = { int64:idx; Entry:entry; };
+
+pub struct:SnapReq = {
+    int64:last_idx;
+    int64:last_term;
+    buffer:members;
+    Channel<SnapData, 3i32, 1i64>:reply;
+};
+
+pub struct:SnapData = { buffer:data; };
+
+pub struct:SnapRestore = {
+    int64:last_idx;
+    int64:last_term;
+    buffer:data;
+};
+
+pub enum:SmMsg = { Apply(ApplyItem); SnapReq(SnapReq); Restore(SnapRestore); };
+pub struct:SmIn  = { int32:from; SmMsg:msg; };
+
+pub enum:Event = {
+    Membership(int32, bool);
+    SufficientLogs(int32);
+    LeaderChanged(int32, int64);
+    Down(bool);
+    TickAck;
+    Log(int32);
+};
+
+pub struct:EventIn = { int32:from; Event:event; };
+
+pub struct:Effects = {
+    List<Envelope>:send;
+    List<SmIn>:sm;
+    List<EventIn>:events;
+    List<int64>:committed;
+    List<int64>:overwritten;
+};
+
+pub struct:Rng = { int64:state; };
+
+pub func:rng_new = Rng(int64:seed) never fails {
+    int64:s = seed % 2147483648i64;
+    if (s < 0i64) { s = s + 2147483648i64; }
+    if (s == 0i64) { s = 1i64; }
+    pass Rng{ state: s };
+};
+
+pub func:rng_below = int64(Rng->:r, int64:bound) never fails {
+    r.state = (r.state * 1103515245i64 + 12345i64) % 2147483648i64;
+    pass r.state % bound;
+};
+
+// Stub-build helper (not a contract signature): the deep copy of a
+// Config that §5's supervisor and §7's per-node derivation both
+// need. A Config holds a List<Member>, so the copy is field by
+// field with the list rebuilt element by element — probe_clone
+// showed .clone() does not exist for such a struct at this pin
+// (NITPICK-TYPE-019) and the hand copy is deep.
+pub func:config_clone = Config(Config->:config) never fails {
+    List<Member>:b = raw list_init::<Member>(config.bootstrap.count);
+    int64:i = 0i64;
+    while (i < config.bootstrap.count) decreases config.bootstrap.count - i {
+        drop list_push(@b, config.bootstrap[i]);
+        i = i + 1i64;
+    }
+    pass Config{ id: config.id, election_ms: config.election_ms,
+                 request_ms: config.request_ms, seed: config.seed,
+                 limits: config.limits, bootstrap: move(b) };
+};
+
+// Stub-build helper (not a contract signature): the payload copy
+// of item (d) — a fresh buffer_new filled byte by byte through
+// the whole-body view; the pin has no bulk buffer copy.
+pub func:buffer_copy = buffer(buffer:src) never fails {
+    uint8[]:v = src[0i64...src.len];
+    buffer:dst = buffer_new(v.len);
+    int64:i = 0i64;
+    while (i < v.len) decreases v.len - i {
+        dst[i] = v[i];
+        i = i + 1i64;
+    }
+    pass dst;
+};
+
+// Stub-build helpers (not contract signatures): the §1 wire
+// encodings of the DEF-454 route-around. Integers are big-endian;
+// an entry record is term (i64), id (i64), kind (one byte),
+// node (i32), payload length (i64), then the payload bytes —
+// 29 header bytes per entry. A member record is a fixed 8 bytes:
+// id (i32), then the four flags as one byte each.
+func:put_i64 = NIL(buffer->:b, int64:off, int64:v) never fails {
+    uint64:u = v =>! uint64;
+    int64:k = 7i64;
+    while (k >= 0i64) decreases k + 1i64 {
+        (<-b)[off + k] = (u % 256u64) =>! uint8;
+        u = u / 256u64;
+        k = k - 1i64;
+    }
+    pass NIL;
+};
+
+func:get_i64 = int64(buffer:b, int64:off) never fails {
+    uint64:u = 0u64;
+    int64:k = 0i64;
+    while (k < 8i64) decreases 8i64 - k {
+        u = u * 256u64 + (b[off + k] => uint64);
+        k = k + 1i64;
+    }
+    pass u =>! int64;
+};
+
+func:put_i32 = NIL(buffer->:b, int64:off, int32:v) never fails {
+    uint32:u = v =>! uint32;
+    int64:k = 3i64;
+    while (k >= 0i64) decreases k + 1i64 {
+        (<-b)[off + k] = (u % 256u32) =>! uint8;
+        u = u / 256u32;
+        k = k - 1i64;
+    }
+    pass NIL;
+};
+
+func:get_i32 = int32(buffer:b, int64:off) never fails {
+    uint32:u = 0u32;
+    int64:k = 0i64;
+    while (k < 4i64) decreases 4i64 - k {
+        u = u * 256u32 + (b[off + k] => uint32);
+        k = k + 1i64;
+    }
+    pass u =>! int32;
+};
+
+func:kind_byte = uint8(EntryKind:k) never fails {
+    pick (k) {
+        (EntryKind.NoOp)         { pass 1u8; },
+        (EntryKind.AddNonVoting) { pass 2u8; },
+        (EntryKind.AddVoting)    { pass 3u8; },
+        (EntryKind.Demote)       { pass 4u8; },
+        (EntryKind.Remove)       { pass 5u8; },
+        (*)                      { pass 0u8; }
+    }
+    pass 0u8;
+};
+
+func:kind_of = EntryKind(uint8:b) never fails {
+    if (b == 1u8) { pass EntryKind.NoOp; }
+    if (b == 2u8) { pass EntryKind.AddNonVoting; }
+    if (b == 3u8) { pass EntryKind.AddVoting; }
+    if (b == 4u8) { pass EntryKind.Demote; }
+    if (b == 5u8) { pass EntryKind.Remove; }
+    pass EntryKind.Normal;
+};
+
+func:flag_byte = uint8(bool:f) never fails {
+    if (f) { pass 1u8; }
+    pass 0u8;
+};
+
+pub func:entries_pack = buffer(List<Entry>->:es) never fails {
+    int64:total = 0i64;
+    int64:i = 0i64;
+    while (i < es.count) decreases es.count - i {
+        total = total + 29i64 + (<-es)[i].data.len;
+        i = i + 1i64;
+    }
+    buffer:b = buffer_new(total);
+    int64:off = 0i64;
+    i = 0i64;
+    while (i < es.count) decreases es.count - i {
+        Entry->:e = @(<-es)[i];
+        drop put_i64(@b, off, e.term);
+        drop put_i64(@b, off + 8i64, e.id);
+        b[off + 16i64] = raw kind_byte(e.kind);
+        drop put_i32(@b, off + 17i64, e.node);
+        drop put_i64(@b, off + 21i64, e.data.len);
+        uint8[]:v = e.data[0i64...e.data.len];
+        int64:j = 0i64;
+        while (j < v.len) decreases v.len - j {
+            b[off + 29i64 + j] = v[j];
+            j = j + 1i64;
+        }
+        off = off + 29i64 + e.data.len;
+        i = i + 1i64;
+    }
+    pass b;
+};
+
+pub func:entries_unpack = List<Entry>(buffer:packed) never fails {
+    List<Entry>:out = raw list_init::<Entry>(4i64);
+    int64:off = 0i64;
+    while (off + 29i64 <= packed.len) decreases packed.len - off {
+        int64:term = raw get_i64(packed, off);
+        int64:id = raw get_i64(packed, off + 8i64);
+        EntryKind:kind = raw kind_of(packed[off + 16i64]);
+        int32:node = raw get_i32(packed, off + 17i64);
+        int64:plen = raw get_i64(packed, off + 21i64);
+        buffer:data = buffer_new(plen);
+        uint8[]:v = packed[off + 29i64...off + 29i64 + plen];
+        int64:j = 0i64;
+        while (j < v.len) decreases v.len - j {
+            data[j] = v[j];
+            j = j + 1i64;
+        }
+        drop list_push(@out, Entry{ term: term, id: id, kind: kind,
+                                    node: node, data: move(data) });
+        off = off + 29i64 + plen;
+    }
+    pass out;
+};
+
+pub func:members_pack = buffer(List<Member>->:ms) never fails {
+    buffer:b = buffer_new(ms.count * 8i64);
+    int64:i = 0i64;
+    while (i < ms.count) decreases ms.count - i {
+        Member->:m = @(<-ms)[i];
+        int64:off = i * 8i64;
+        drop put_i32(@b, off, m.id);
+        b[off + 4i64] = raw flag_byte(m.voting);
+        b[off + 5i64] = raw flag_byte(m.active);
+        b[off + 6i64] = raw flag_byte(m.voting_committed);
+        b[off + 7i64] = raw flag_byte(m.addition_committed);
+        i = i + 1i64;
+    }
+    pass b;
+};
+
+pub func:members_unpack = List<Member>(buffer:packed) never fails {
+    List<Member>:out = raw list_init::<Member>(4i64);
+    int64:off = 0i64;
+    while (off + 8i64 <= packed.len) decreases packed.len - off {
+        drop list_push(@out, Member{
+            id: raw get_i32(packed, off),
+            voting: packed[off + 4i64] != 0u8,
+            active: packed[off + 5i64] != 0u8,
+            voting_committed: packed[off + 6i64] != 0u8,
+            addition_committed: packed[off + 7i64] != 0u8 });
+        off = off + 8i64;
+    }
+    pass out;
+};
+
+// Stub-build helpers (not contract signatures): the deep copies
+// the §5 never-drop sends make before each attempt. The contract
+// spells the mechanism `.clone()` (management's ruling on D4).
+// At 3e566d30 `.clone()` was refused for every type carrying a
+// buffer (NITPICK-TYPE-019 — probe_cl_buf / probe_cl_struct /
+// probe_cl_enum), so the stub spelled both copies by hand, on
+// the item-(d) primitive. At 9fab5690 (build 3, D-384) the
+// Envelope chain derives `Clone` above and its sends ride
+// `.clone()`; `smin_clone` below stays hand-written, because
+// `SmIn` cannot derive: `SnapReq.reply` is a `Channel`, and
+// NITPICK-DERIVE-006 refuses a derived copy over it — what a
+// second owner of a reply endpoint means is the author's
+// choice, and the hand copy makes it (the handle names the
+// same channel; the buffers are deep-copied).
+pub func:entry_clone = Entry(Entry->:e) never fails {
+    pass Entry{ term: e.term, id: e.id, kind: e.kind, node: e.node,
+                data: raw buffer_copy(e.data) };
+};
+
+// The same copy from a lent value rather than a pointer — a
+// lending pick's payload view cannot have its fields addressed
+// (NITPICK-TYPE-066), so the SmIn clone below goes through this.
+func:entry_clone_v = Entry(Entry:e) never fails {
+    pass Entry{ term: e.term, id: e.id, kind: e.kind, node: e.node,
+                data: raw buffer_copy(e.data) };
+};
+
+pub func:smin_clone = SmIn(SmIn->:m) never fails {
+    pick ((<-m).msg) {
+        (SmMsg.Apply(ai)) {
+            pass SmIn{ from: m.from, msg: SmMsg.Apply(ApplyItem{
+                idx: ai.idx,
+                entry: raw entry_clone_v(ai.entry) }) };
+        },
+        (SmMsg.SnapReq(rq)) {
+            pass SmIn{ from: m.from, msg: SmMsg.SnapReq(SnapReq{
+                last_idx: rq.last_idx, last_term: rq.last_term,
+                members: raw buffer_copy(rq.members),
+                reply: rq.reply }) };
+        },
+        (SmMsg.Restore(rst)) {
+            pass SmIn{ from: m.from, msg: SmMsg.Restore(SnapRestore{
+                last_idx: rst.last_idx, last_term: rst.last_term,
+                data: raw buffer_copy(rst.data) }) };
+        }
+    }
+    pass SmIn{ from: m.from, msg: SmMsg.Restore(SnapRestore{
+        last_idx: 0i64, last_term: 0i64, data: buffer_new(0i64) }) };
+};

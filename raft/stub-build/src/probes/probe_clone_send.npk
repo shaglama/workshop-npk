@@ -1,0 +1,110 @@
+// probe_clone_send.npk — the ruling's D4 spelling, end to end:
+// a never-drop send of an owned payload (an Envelope carrying a
+// packed AppendEntries) retries across deadlines, and each
+// attempt sends a copy, so the failed attempt loses only the
+// copy. A clone is sent into a full channel and dropped by the
+// failed send (D-183); the original — cloned again after the
+// failure — then lands intact. Exit 42 means the delivered
+// payload unpacked field for field. The copies here are the
+// derived `.clone()` (D-384, pin 9fab5690); at 3e566d30 they
+// were raft_common's hand clones, `.clone()` itself being
+// refused there for buffer-carrying types (defect D5).
+mod:probe_clone_send;
+use "../common/raft_common.npk".*;
+
+async func:main = int32(cstring[]:_~argv) {
+    Channel<NetMsg, 2i32, 1i64>:ch = channel() ?! Unreachable;
+    // Fill the channel's one slot with a dummy.
+    buffer:d0 = buffer_new(1i64);
+    d0[0i64] = 1u8;
+    Envelope:dummy = Envelope{ from: 9i32, to: 9i32,
+        msg: PeerMsg.AppendEntries(AppendEntries{ term: 1i64,
+            leader: 9i32, prev_idx: 0i64, prev_term: 0i64,
+            leader_commit: 0i64, entries: move(d0) }) };
+    await ch.send(NetMsg.Send(move(dummy)),
+                  raw duration_ms(1000i64)) ?! Unreachable;
+    // The payload that has to get through.
+    List<Entry>:es = raw list_init::<Entry>(2i64);
+    buffer:p = buffer_new(2i64);
+    p[0i64] = 42u8; p[1i64] = 43u8;
+    drop list_push(@es, Entry{ term: 7i64, id: 55i64,
+        kind: EntryKind.Normal, node: 0i32, data: move(p) });
+    Envelope:env = Envelope{ from: 1i32, to: 2i32,
+        msg: PeerMsg.AppendEntries(AppendEntries{ term: 7i64,
+            leader: 1i32, prev_idx: 3i64, prev_term: 6i64,
+            leader_commit: 2i64,
+            entries: raw entries_pack(@es) }) };
+    // Attempt 1: a copy goes into the full channel and is lost.
+    Envelope:c1 = env.clone() ?! Unreachable;
+    Result<NIL>:r1 = await ch.send(NetMsg.Send(move(c1)),
+                                   raw duration_ms(50i64));
+    if (!r1.is_error) { exit 10i32; }
+    if (r1.err != DeadlineExceeded) { exit 11i32; }
+    // Drain the dummy; attempt 2 (a fresh copy of the surviving
+    // original) lands.
+    NetMsg:drained = await ch.recv(raw duration_ms(1000i64))
+        ?! Unreachable;
+    pick (move(drained)) {
+        (NetMsg.Send(d)) {
+            if (d.from != 9i32) { exit 12i32; }
+        },
+        (*) { exit 13i32; }
+    }
+    Envelope:c2 = env.clone() ?! Unreachable;
+    Result<NIL>:r2 = await ch.send(NetMsg.Send(move(c2)),
+                                   raw duration_ms(1000i64));
+    if (r2.is_error) { exit 14i32; }
+    NetMsg:got = await ch.recv(raw duration_ms(1000i64))
+        ?! Unreachable;
+    pick (move(got)) {
+        (NetMsg.Send(e2)) {
+            if (e2.from != 1i32 || e2.to != 2i32) { exit 15i32; }
+            pick (move(e2.msg)) {
+                (PeerMsg.AppendEntries(ae)) {
+                    if (ae.term != 7i64 || ae.prev_idx != 3i64) {
+                        exit 16i32;
+                    }
+                    List<Entry>:back = raw entries_unpack(
+                        ae.entries);
+                    if (back.count != 1i64) { exit 17i32; }
+                    Entry->:be = @back[0i64];
+                    if (be.term != 7i64 || be.id != 55i64) {
+                        exit 18i32;
+                    }
+                    if (be.data.len != 2i64) { exit 19i32; }
+                    if (be.data[0i64] != 42u8
+                        || be.data[1i64] != 43u8) { exit 20i32; }
+                },
+                (*) { exit 21i32; }
+            }
+        },
+        (*) { exit 22i32; }
+    }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig)        { exit 11i32; },
+        (OverLimit)        { exit 12i32; },
+        (StoreFailed)      { exit 13i32; },
+        (LogRange)         { exit 14i32; },
+        (ChannelClosed)    { exit 15i32; },
+        (DeadlineExceeded) { exit 16i32; },
+        (StaleHandle)      { exit 17i32; },
+        (IntOverflow)      { exit 21i32; },
+        (DivByZero)        { exit 22i32; },
+        (DivOverflow)      { exit 23i32; },
+        (OutOfBounds)      { exit 24i32; },
+        (HeapOom)          { exit 25i32; },
+        (HeapBadRequest)   { exit 26i32; },
+        (WildLeak)         { exit 27i32; },
+        (StackExhausted)   { exit 28i32; },
+        (MachineFault)     { exit 29i32; },
+        (Unreachable)      { exit 30i32; },
+        (DecreasesViolated) { exit 31i32; },
+        (LimitViolated)    { exit 32i32; },
+        (*)                { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,80 @@
+// probe_levels.npk — OPEN item (a) on the legal fragment of the
+// topology: the contract's level numbers (store mutex 1, working
+// channels 2, reply/life 3) in the incarnation's own pattern —
+// guard held across a synchronous handler call and nothing else;
+// sends at 2 and 3 with nothing held; a level-2 recv; the task
+// spawned with nothing held across the spawn. Exit 42 means the
+// pattern passed the lock checker and every value arrived.
+mod:probe_levels;
+error:E9;
+
+struct:St = { int64:term; };
+
+func:handler = NIL(St->:s, int64:t) {
+    s.term = t;
+    pass NIL;
+};
+
+async func:node_like = NIL(Mutex<St, 1i32>->:store,
+    Channel<int32, 2i32, 64i64>:inbox,
+    Channel<int32, 2i32, 64i64>:out,
+    Channel<int32, 3i32, 2i64>:reply,
+    Channel<int32, 3i32, 4i64>:life) {
+    {
+        Guard<St>:g = relay await store.acquire(raw duration_ms(500i64));
+        relay handler(@g.value, 1i64);
+    }
+    await out.send(1i32, raw duration_ms(500i64)) ?! E9;
+    await reply.send(2i32, raw duration_ms(500i64)) ?! E9;
+    await life.send(3i32, raw duration_ms(500i64)) ?! E9;
+    Result<int32>:m = await inbox.recv(raw duration_ms(2000i64));
+    if (m.is_error) { fail E9; }
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:_~argv) {
+    Mutex<St, 1i32>:mx = mutex(St{ term: 0i64 }) ?! Unreachable;
+    Channel<int32, 2i32, 64i64>:inbox = channel() ?! Unreachable;
+    Channel<int32, 2i32, 64i64>:out = channel() ?! Unreachable;
+    Channel<int32, 3i32, 2i64>:reply = channel() ?! Unreachable;
+    Channel<int32, 3i32, 4i64>:life = channel() ?! Unreachable;
+    int32:a = 0i32;
+    int32:b = 0i32;
+    int32:c = 0i32;
+    {
+        drop node_like(@mx, inbox, out, reply, life);
+        await inbox.send(9i32, raw duration_ms(500i64)) ?! E9;
+        a = await out.recv(raw duration_ms(2000i64)) ?! E9;
+        b = await reply.recv(raw duration_ms(2000i64)) ?! E9;
+        c = await life.recv(raw duration_ms(2000i64)) ?! E9;
+    }
+    if (a != 1i32 || b != 2i32 || c != 3i32) { exit 10i32; }
+    int64:t = 0i64;
+    {
+        Guard<St>:g = await mx.acquire(raw duration_ms(500i64)) ?! E9;
+        t = g.value.term;
+    }
+    if (t != 1i64) { exit 11i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (StaleHandle)      { exit 92i32; },
+        (ChannelClosed)    { exit 93i32; },
+        (DeadlineExceeded) { exit 94i32; },
+        (HeapBadRequest)   { exit 95i32; },
+        (HeapOom)          { exit 95i32; },
+        (OutOfBounds)      { exit 95i32; },
+        (Unreachable)      { exit 96i32; },
+        (WildLeak)         { exit 97i32; },
+        (StackExhausted)   { exit 98i32; },
+        (MachineFault)     { exit 98i32; },
+        (IntOverflow)      { exit 98i32; },
+        (DecreasesViolated) { exit 98i32; },
+        (LimitViolated)    { exit 98i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};

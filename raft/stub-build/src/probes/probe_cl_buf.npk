@@ -1,0 +1,23 @@
+// Does buffer have .clone() at this pin?
+mod:probe_cl_buf;
+error:E9;
+
+async func:main = int32(cstring[]:_~argv) {
+    buffer:b = buffer_new(2i64);
+    b[0i64] = 7u8;
+    b[1i64] = 8u8;
+    buffer:c = b.clone();
+    b[0i64] = 1u8;
+    if (c[0i64] != 7u8) { exit 10i32; }
+    if (c[1i64] != 8u8) { exit 11i32; }
+    if (c.len != 2i64)  { exit 12i32; }
+    exit 42i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)               { exit 91i32; },
+        (*)                { exit 98i32; }
+    }
+    exit 99i32;
+};
