@@ -257,7 +257,7 @@ func:match_open = int64(Parser->:p, string:s, Cursor->:c) {
 func:setext = int64(Parser->:p, int64:n, int64:level) {
     string:text = relay paragraph_text(p);
     if (!(raw has_text(text))) { pass n; }
-    discard(relay buffer_puts(@p.content[0i64], text));
+    discard(relay slot_puts(@p.content, text));
     NodeInfo:i = raw node_info(p.doc, n);
     int64:h = raw node_new(@p.doc, NodeKind.Heading);
     if (!(raw node_replace(@p.doc, n, h))) { #unreachable(); }
@@ -364,11 +364,11 @@ func:blank_flags = NIL(Parser->:p, int64:n, bool:blank) never fails {
 func:add_line = NIL(Parser->:p, string:s, Cursor:c, int64:end_pos) {
     if (c.partial) {
         int64:spaces = 4i64 - c.column % 4i64;
-        for (int64:i in 0i64...spaces) { discard(relay buffer_putc(@p.content[0i64], 32i64)); }
+        for (int64:i in 0i64...spaces) { discard(relay slot_putc(@p.content, 32i64)); }
         c.off += 1i64;
     }
     if (end_pos > c.off) {
-        discard(relay buffer_put(@p.content[0i64], s, Chunk{ off: c.off, len: end_pos - c.off }));
+        discard(relay slot_put(@p.content, s, Chunk{ off: c.off, len: end_pos - c.off }));
     }
     pass NIL;
 };
@@ -434,13 +434,13 @@ pub func:parser_feed = NIL(Parser->:p, string:bytes) {
             if (b == 10i64) { start = i + 1i64; continue; }
         }
         if (b == 0i64 || b == 10i64 || b == 13i64) {
-            discard(relay buffer_put(@p.pending[0i64], bytes, Chunk{ off: start, len: i - start }));
-            if (b == 0i64) { discard(relay buffer_puts(@p.pending[0i64], "�")); }
+            discard(relay slot_put(@p.pending, bytes, Chunk{ off: start, len: i - start }));
+            if (b == 0i64) { discard(relay slot_puts(@p.pending, "�")); }
             else { discard(relay flush_line(p, false)); p.after_cr = b == 13i64; }
             start = i + 1i64;
         }
     }
-    pass (relay buffer_put(@p.pending[0i64], bytes, Chunk{ off: start, len: bytes.len - start }));
+    pass (relay slot_put(@p.pending, bytes, Chunk{ off: start, len: bytes.len - start }));
 };
 pub func:parser_finish = Document(move Parser:p) {
     if ((raw buffer_len(p.pending[0i64])) > 0i64) { discard(relay flush_line(@p, true)); }

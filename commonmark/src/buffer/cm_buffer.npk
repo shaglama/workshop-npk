@@ -71,6 +71,44 @@ pub func:buffer_putc = NIL(Buffer->:buf, int64:b) {
     pass NIL;
 };
 
+// The Parser holds its content and pending buffers as element 0 of a
+// List<Buffer>. Callers used to hand buffer_put the address of that element
+// (@p.content[0i64]); the callee then wrote through the slice the element
+// holds while the List sat below a pointer parameter (Parser->). The next
+// compiler refuses that shape (BORROW-015) even though it is safe here. The
+// slot_* writers take the List itself instead: each takes the address of
+// element 0 inside its own frame and writes there, so no caller hands an
+// element's address across a call. slot_put is buffer_put on the Buffer at
+// element 0 of slot.
+pub func:slot_put = NIL(List<Buffer>->:slot, string:base, Chunk:c) {
+    if (c.len == 0i64) { pass NIL; }
+    Buffer->:buf = @((<-slot)[0i64]);
+    drop reserve(buf, buf.used + c.len);
+    fixed uint8[]:bytes = string_bytes(base);
+    int64:i = 0i64;
+    while (i < c.len) decreases c.len - i {
+        buf.storage[buf.used + i] = bytes[c.off + i];
+        i = i + 1i64;
+    }
+    buf.used = buf.used + c.len;
+    pass NIL;
+};
+
+// slot_puts is buffer_puts on the Buffer at element 0 of slot.
+pub func:slot_puts = NIL(List<Buffer>->:slot, string:s) {
+    Chunk:c = raw chunk_all(s);
+    pass (relay slot_put(slot, s, c));
+};
+
+// slot_putc is buffer_putc on the Buffer at element 0 of slot.
+pub func:slot_putc = NIL(List<Buffer>->:slot, int64:b) {
+    Buffer->:buf = @((<-slot)[0i64]);
+    drop reserve(buf, buf.used + 1i64);
+    buf.storage[buf.used] = b =>! uint8;
+    buf.used = buf.used + 1i64;
+    pass NIL;
+};
+
 pub func:buffer_len = int64(Buffer:buf) never fails { pass buf.used; };
 
 pub func:buffer_clear = NIL(Buffer->:buf) never fails {
