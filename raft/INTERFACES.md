@@ -16,7 +16,11 @@ never-drop sends (D4), the endpoint type fix (D1), the
 `cfg` → `conf` rename (D2), FaultCfg.max_delay_ms widened
 from int32 to int64 in the move to §1, and the stub
 build's seven settled items adopted in place of the
-OPENs they stood behind. Companion to `PLAN.md`.
+OPENs they stood behind. Revised Fri 2026-12-11 with the
+common part's delivery: the encodings gain their signatures
+and their error identity, and Limits gains its callable
+boundary — the two gaps the seam tests' cold read named,
+left with this part to settle (the settlement note in §1). Companion to `PLAN.md`.
 Compiler pin `3e566d30`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
@@ -120,10 +124,15 @@ the seeded RNG, so no part imports another part for them.
 mod:raft_common;
 
 pub error:BadConfig;      // a Config/Limits value is unusable (election timeout 0,
-                          // cluster of 0, a limit of 0 where 0 is meaningless)
-pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before allocation
+                          // cluster of 0, a limit of 0 where 0 is meaningless,
+                          // a repeated bootstrap id, no voting member)
+pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before the
+                          // data is stored or acted on; where a size is known
+                          // without parsing, before unpacking
 pub error:StoreFailed;    // the store refused a durability operation
 pub error:LogRange;       // a log index outside the live range reached raft_log
+pub error:Malformed;      // a packed buffer (the encodings below) is not
+                          // well-formed — the settlement note at the encodings
 
 pub struct:Limits = {
     int32:max_batch;      // entries per AppendEntries        (PLAN.md: 32)
@@ -139,7 +148,8 @@ pub struct:Config = {
     int64:seed;           // this node's RNG seed (derived from the run seed, §7)
     Limits:limits;
     List<Member>:bootstrap;
-                          // the static initial membership, self included.
+                          // the static initial membership, self included,
+                          // for a founding node.
                           // The base membership whenever the store image
                           // holds no snapshot: node_new starts from it and
                           // replays the log's membership entries on top
@@ -148,6 +158,53 @@ pub struct:Config = {
                           // overrides it. Only id and voting are read; the
                           // flags are set committed.
 };
+```
+
+The Limits boundary (settled with the common part,
+2026-12-11). The declarations above state the limits and
+BadConfig's grounds, but as first written no callable check
+existed — OverLimit's "checked before allocation" had no
+enforcement point. These functions are that boundary; a
+sender runs the batch and payload checks before packing. A
+receiver unpacks first — unpack allocates no more than the
+received buffer it was handed — and runs the batch and
+payload checks on the unpacked list before storing or
+acting on it; where a size is known without parsing (an
+InstallSnapshot's byte count and member count), the
+snapshot check runs before unpacking. (Settled in this
+form on Duet's review, finding 2: an AppendEntries' entry
+count and payload lengths are only known by parsing, so no
+callable check could run on them before unpacking.)
+
+```
+pub func:config_check = NIL(Config->:config);
+    // Fails BadConfig on exactly the grounds the error's
+    // declaration names — an election timeout of 0, a cluster
+    // of 0, a limit of 0 where 0 is meaningless, a repeated
+    // bootstrap id, no voting member — plus the id
+    // range stated above (ids are 1..max_nodes, 0 means
+    // "none"), applied to the node's own id and to every
+    // bootstrap member, and a heartbeat interval of 0,
+    // refused as the port's choice: in the C a 0 request
+    // timeout only means a heartbeat on every periodic call
+    // (wasteful, not broken), and the port refuses it rather
+    // than run such a configuration. A joining node (§4)
+    // legitimately starts outside the founding membership,
+    // so the node's own id NOT being in bootstrap is not a
+    // ground (management's ruling, 2026-12-11).
+
+pub func:limits_check_payload = NIL(Limits:lim, int64:payload_len);
+pub func:limits_check_batch = NIL(Limits:lim, int64:entry_count,
+                                  int64:payload_bytes);
+pub func:limits_check_snapshot = NIL(Limits:lim, int64:snapshot_bytes);
+pub func:limits_check_nodes = NIL(Limits:lim, int64:node_count);
+    // Each fails OverLimit when its size is negative or past
+    // the stated limit, and only then; at the limit passes.
+    // The batch check admits by count and by bytes together:
+    // PLAN.md's limits table cuts a batch by bytes as well as
+    // by count and lets no peer message exceed the snapshot
+    // limit, so the byte cap is max_snapshot — the Limits
+    // struct carries no separate batch-bytes field.
 ```
 
 Entries. The C's `raft_entry_t` is `{term, id, type, data:
@@ -254,6 +311,34 @@ Unpack fails closed: only the port's own pack produces
 these buffers, so a malformed one — a length field that
 runs past the buffer's end, a bool byte above 1 — is a
 contract defect, relayed as F5 says.
+
+The encodings' signatures (settled with the common part,
+2026-12-11 — §1 as first written stated the formats but
+declared no signatures and no malformed-input error
+identity, a gap the seam tests' cold read named):
+
+```
+pub func:entries_pack = buffer(List<Entry>->:es) never fails;
+pub func:entries_unpack = List<Entry>(buffer:packed);
+    // May fail: Malformed.
+pub func:members_pack = buffer(List<Member>->:ms) never fails;
+pub func:members_unpack = List<Member>(buffer:packed);
+    // May fail: Malformed.
+```
+
+Unpack validates the whole buffer before allocating
+anything — a truncated header or record, a payload length
+negative or running past the buffer's end, a kind byte
+above 5, a flag byte above 1, a member buffer whose length
+is not a multiple of 8 — so no allocation is ever sized by
+an unchecked length field. Pack stays `never fails`: the
+sender admits a batch with `limits_check_batch` first (the
+Limits boundary above); the encoding itself carries no
+limit. One consequence at this pin, recorded in the common
+part's notes: the failsafe census (REACH-002) is
+module-granular, so every program importing raft_common
+names BadConfig, OverLimit and Malformed in its failsafe,
+whether or not it calls a fallible function.
 
 This encoding is the DEF-454 route-around, not a design
 preference: when the compiler row lands, the three fields
@@ -826,9 +911,14 @@ pub func:node_on_peer = NIL(Node->:n, Store->:s,
     // the four C recv functions, plus InstallSnapshot and its
     // response. Responses the C builds through out-parameters
     // are appended to fx.send addressed to env.from.
-    // May fail: StoreFailed, OverLimit (an AppendEntries or
-    // InstallSnapshot over the limits is refused before any
-    // allocation, by this failure — there is NO in-protocol
+    // May fail: StoreFailed, OverLimit, Malformed (an
+    // AppendEntries or InstallSnapshot over the limits is
+    // refused by the OverLimit failure before its contents
+    // are stored or acted on — the unpack that precedes the
+    // check allocates no more than the received buffer it
+    // was handed, and an InstallSnapshot's sizes, known
+    // without parsing, are refused before unpacking; there
+    // is NO in-protocol
     // answer to an oversize message: the handler fails, fx
     // is discarded in full (§5), and nothing is sent, the
     // AE success = false included. A stated limit exceeded
@@ -1360,10 +1450,10 @@ incarnation's fate, by kind:
   operation is not trusted with the next one in the same
   life.
 - Any other §1 error reaching the shell (`LogRange`,
-  `BadConfig`) is a contract defect — the handlers' own
-  preconditions exclude it — and the shell relays it: the
-  run ends through the failsafe, where the census (§7)
-  names it.
+  `BadConfig`, `Malformed`) is a contract defect — the
+  handlers' own preconditions exclude it — and the shell
+  relays it: the run ends through the failsafe, where the
+  census (§7) names it.
 
 **The crash model.** A crash is an incarnation returning: its
 frame — the `Node`, the pending table, every volatile field —
@@ -1682,7 +1772,7 @@ failsafe's exit as the evidence.
 
 **The failsafe census.** The driver's `failsafe` names every
 error a run can reach: the §1 constants (`BadConfig`,
-`OverLimit`, `StoreFailed`, `LogRange`), the prelude's channel
+`OverLimit`, `StoreFailed`, `LogRange`, `Malformed`), the prelude's channel
 errors (`ChannelClosed`, `DeadlineExceeded`, `StaleHandle`)
 and the runtime set (`IntOverflow`, `DivByZero`,
 `DivOverflow` — `rng_below`'s `%` is the reachable site, and

@@ -1,5 +1,6 @@
 mod:rng_seam;
-use "./raft_common.npk".{Rng, rng_new, rng_below};
+use "./raft_common.npk".{Rng, rng_new, rng_below, BadConfig, OverLimit,
+    Malformed};
 
 error:TraceWrite;
 
@@ -52,6 +53,7 @@ func:main = int32(cstring[]:argv) {
 func:failsafe = int32(Error:e) {
     pick (e) {
         (TraceWrite) { exit 200i32; },
+        (BadConfig, OverLimit, Malformed) { exit 202i32; },
         (IntOverflow, DivByZero, DivOverflow, ShiftRange, OutOfBounds,
          HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
          Unreachable, DecreasesViolated, LimitViolated) { exit 201i32; },
