@@ -593,10 +593,23 @@ pub struct:Store = {
     int64:snap_term;
     List<Member>:snap_members;
     buffer:snap_data;
+    Limits:limits;            // set once at store_new; the
+                              // store's OverLimit is judged
+                              // against it (below)
+    int64:fail_after;         // the failure-injection arm:
+                              // -1 = disarmed (store_fail_after,
+                              // below)
 };
 
-pub func:store_new = Store() never fails;
+pub func:store_new = Store(Limits:lim) never fails;
     // An empty store: term 0, vote -1, no entries, no snapshot.
+    // The limits are set once, here: the store's OverLimit
+    // (store_save_snapshot's, below) is judged against them,
+    // and no store call takes limits again. The caller passes
+    // limits config_check has passed (§1) — the same values
+    // the node's log is created with (§3) and the message
+    // boundary checks with (§1): one set of numbers, held at
+    // each boundary that enforces it.
 
 pub func:store_image = Store(Store->:s) never fails;
     // A by-value copy of the whole durable image. Entry payloads
@@ -656,7 +669,35 @@ pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx,
     // for the call. The log's own half of the compaction is
     // log_drop_to / log_drop_all (§3), which fire no store
     // calls — this call is the mirror's whole half.
-    // May fail: StoreFailed, OverLimit.
+    // May fail: StoreFailed, OverLimit (data longer than
+    // the store's max_snapshot, set at store_new).
+```
+
+A failed store call changes nothing: whichever of the five
+mutating calls fails — StoreFailed or OverLimit — the image
+afterwards is exactly the image before the call. (The
+snapshot call's atomicity above is the success side of the
+same rule; §3 states the log's half for `log_append`.) To
+make that guarantee testable, the in-memory store can be
+told to fail on a chosen write:
+
+```
+pub func:store_fail_after = NIL(Store->:s, int64:writes)
+    never fails;
+    // Arms the failure injection: after `writes` more
+    // mutating calls (persist_term, persist_vote,
+    // store_offer, store_pop, store_save_snapshot) have
+    // succeeded, the next mutating call fails StoreFailed
+    // and changes nothing; the arm then clears. writes = 0
+    // fails the very next mutating call; a negative count
+    // is a contract defect in the caller. Arming again
+    // replaces a pending arm. store_image and store_new
+    // are not mutating calls and never fail from an arm.
+    // The arm is test machinery, not durable state: it
+    // sits in the struct because the struct is the whole
+    // store, an image copy carries it like everything
+    // else, and nothing in §§4–7 ever arms it — only
+    // tests do.
 ```
 
 Reload does **not** replay through these functions. The C's
@@ -695,9 +736,18 @@ pub struct:Log = {
     List<Entry>:entries;      // entries[i] holds log index base+1+i
     int64:base;               // the last compacted index; 0 = none
     int64:base_term;          // the term of the entry at base; 0 if base == 0
+    Limits:limits;            // set once at log_new; the log's
+                              // OverLimit and batch bounds are
+                              // judged against it
 };
 
-pub func:log_new = Log() never fails;
+pub func:log_new = Log(Limits:lim) never fails;
+    // An empty log. The limits are set once, here: the log's
+    // OverLimit (log_append's payload check) and its batch
+    // bound (log_batch_copy's encoded-size cut) are judged
+    // against them, and no log call takes limits again. The
+    // caller passes the same limits the store was created
+    // with (§2), from a config config_check has passed (§1).
 
 pub func:log_count = int64(Log->:l) never fails;
 pub func:log_current_idx = int64(Log->:l) never fails;
@@ -707,7 +757,8 @@ pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e);
     // Appends e (moved in) at current_idx + 1, firing
     // store_offer. On StoreFailed the entry is not appended and
     // the log is unchanged. May fail: StoreFailed, OverLimit
-    // (payload over Limits.max_payload, checked first).
+    // (payload over the log's max_payload, set at log_new;
+    // checked first).
 
 pub func:log_get_copy = Entry(Log->:l, int64:idx);
     // An owned copy of the entry at idx — payload bytes copied
@@ -722,7 +773,8 @@ pub func:log_batch_copy = List<Entry>(Log->:l, int64:from_idx,
     // §1 buffer encoding before it enters an Envelope; a batch
     // is cut by count (max_batch)
     // AND by encoded size: payload plus 29 bytes per entry
-    // never exceeds max_snapshot, so no peer message — batch or
+    // never exceeds the log's max_snapshot (set at log_new),
+    // so no peer message — batch or
     // snapshot — is larger than the snapshot limit (32 entries
     // at the 1 MiB payload limit would otherwise make a
     // 32 MiB message). A snapshot is held to the same bound
@@ -738,7 +790,12 @@ pub func:log_term_at = int64(Log->:l, int64:idx);
 
 pub func:log_delete_from = NIL(Log->:l, Store->:s, int64:idx);
     // Conflict truncation: drops idx .. current, firing
-    // store_pop per entry, newest first. If a pop fails, the
+    // store_pop per entry, newest first. idx must name a
+    // live entry — base+1 .. current_idx. Unlike
+    // log_batch_copy there is no one-past-the-end case:
+    // deleting from current_idx + 1 names no entry and
+    // fails LogRange, the same as any other index outside
+    // the range. If a pop fails, the
     // entries already popped stay popped (the C's rule) and the
     // failure propagates. May fail: StoreFailed, LogRange.
 

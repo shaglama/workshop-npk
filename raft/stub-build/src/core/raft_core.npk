@@ -101,7 +101,7 @@ pub func:node_new = Node(Config:config, move Store:img) {
         }
     }
     Log:lg = Log{ entries: move(img.entries), base: base,
-                  base_term: base_term };
+                  base_term: base_term, limits: config.limits };
     pass Node{ current_term: term, voted_for: vote,
                state: NodeState.Follower, leader: 0i32, log: move(lg),
                commit_idx: point, last_applied: point,
