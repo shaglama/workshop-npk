@@ -1,7 +1,7 @@
 mod:log_seam;
-use "./src/common/raft_common.npk".{Entry, EntryKind, Member, LogRange,
+use "./src/common/raft_common.npk".{Entry, EntryKind, Member, Limits, LogRange,
     BadConfig, OverLimit, StoreFailed};
-use "./src/store/raft_store.npk".{Store, store_new, store_save_snapshot};
+use "./src/store/raft_store.npk".{Store, store_new, store_save_snapshot, store_fail_after};
 use "./src/log/raft_log.npk".{Log, log_new, log_count, log_current_idx,
     log_append, log_delete_from, log_drop_to, log_drop_all,
     log_get_copy, log_batch_copy, log_term_at};
@@ -98,12 +98,12 @@ func:check_range = int32(Log->:log, Store->:store, Model->:model) never fails {
             Result<List<Entry>>:batch = log_batch_copy(log, idx, 3i32);
             if (!batch.is_error) { pass 34i32; }
             if (batch.err != LogRange) { pass 35i32; }
-            Result<NIL>:del = log_delete_from(log, store, idx);
-            if (!del.is_error) { pass 36i32; }
-            if (del.err != LogRange) { pass 37i32; }
-            int32:status = raw check_state(log, store, model);
-            if (status != 0i32) { pass status; }
         }
+        Result<NIL>:del = log_delete_from(log, store, idx);
+        if (!del.is_error) { pass 36i32; }
+        if (del.err != LogRange) { pass 37i32; }
+        int32:status = raw check_state(log, store, model);
+        if (status != 0i32) { pass status; }
     }
     pass 0i32;
 };
@@ -117,8 +117,11 @@ func:save_snapshot = NIL(Store->:store, int64:idx, int64:term, bool:keep) never 
 };
 
 func:main = int32(cstring[]:argv) {
-    Log:log = raw log_new();
-    Store:store = raw store_new();
+    // Normal fixtures carry exactly eight bytes. A three-entry batch always fits.
+    Limits:lim = Limits{ max_batch: 3i32, max_payload: 8i64,
+                         max_snapshot: 1024i64, max_nodes: 4i32 };
+    Log:log = raw log_new(lim);
+    Store:store = raw store_new(lim);
     Model:model = Model{ live: raw list_init::<int64>(1i64), base: 0i64, base_term: 0i64 };
     int64:serial = 0i64;
     int32:status = raw check_state(@log, @store, @model);
@@ -132,6 +135,26 @@ func:main = int32(cstring[]:argv) {
             Entry:e = raw fixture(serial);
             discard(log_append(@log, @store, move(e)) ?! ValidCall);
             drop list_push(@model.live, serial);
+        } else if (op == ('o' => uint8) && argv[step].len == 1i64) {
+            Entry:oversized = Entry{ term: 23i64, id: 900i64, kind: EntryKind.Normal,
+                                     node: 0i32, data: buffer_new(9i64) };
+            Result<NIL>:over = log_append(@log, @store, move(oversized));
+            if (!over.is_error) { exit 40i32; }
+            if (over.err != OverLimit) { exit 41i32; }
+        } else if (op == ('!' => uint8) && argv[step].len == 1i64) {
+            drop store_fail_after(@store, 0i64);
+        } else if ((op == ('f' => uint8) || op == ('F' => uint8)) && argv[step].len == 1i64) {
+            // Use a distinct payload so overwriting a live fixture is observable.
+            Entry:pending = raw fixture(254i64);
+            Result<NIL>:offer = log_append(@log, @store, move(pending));
+            if (!offer.is_error) { exit 42i32; }
+            if (offer.err != StoreFailed) { exit 43i32; }
+            if (op == ('F' => uint8)) {
+                // CONTROL: deliberately expect the failed offer to advance the tail.
+                if (raw log_current_idx(@log) != model.base + model.live.count + 1i64) {
+                    exit 91i32;
+                }
+            }
         } else if ((op == ('d' => uint8) || op == ('k' => uint8)) && argv[step].len == 2i64) {
             uint8:digit = argv[step].ptr[1i64];
             if (digit < 48u8 || digit > 57u8) { exit 99i32; }

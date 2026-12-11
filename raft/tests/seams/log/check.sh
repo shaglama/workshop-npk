@@ -56,5 +56,10 @@ for level in 0 2; do
     check 0 compacted-ranges a a k2 r
     check 0 installed-ranges a x r a r
     check 90 compacted-term-control a a k2 c
+    check 0 payload-boundary a o r a
+    check 0 failed-first-offer '!' f r a
+    check 0 failed-offer-after-compaction a a a k1 '!' f r a
+    check 0 payload-check-before-offer a a k1 '!' o f a
+    check 91 failed-offer-tail-control a a k1 '!' F
 done
 exit "$failed"
