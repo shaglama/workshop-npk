@@ -274,7 +274,10 @@ func:inflate = int64(IdatSrc->?:idat, uint8[]:data, uint8[]:out) {
 };
 
 pub func:inflate_stream = int64(IdatSrc->:src, uint8[]:out) {
-    pass (relay inflate(src, out[0i64...0i64], out));
+    // The unused data argument is an empty range of a separate one-byte array, not of out: an empty view of out
+    // handed beside out is BORROW-015 from landing 177d2s (DEF-930 S1; the compiler's ws_hold_lit cell).
+    uint8[1]:none = [0u8];
+    pass (relay inflate(src, none[0i64...0i64], out));
 };
 
 pub func:inflate_bytes = int64(uint8[]:data, uint8[]:out) {
