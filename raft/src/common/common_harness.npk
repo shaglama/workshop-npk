@@ -1,0 +1,400 @@
+// common_harness — the common part's own harness (QUEUE.md
+// part 0: "The part's own harness builds and runs at -O0 and
+// -O2"). Exercises raft_common against INTERFACES.md §1:
+//   v  valid round-trips: entries of every kind, members of
+//      every flag combination, empty buffers both ways
+//   b  the wire layout, byte by byte against hand-built bytes
+//   m  malformed entry buffers fail, each with Malformed
+//   n  malformed member buffers fail, each with Malformed
+//   l  the Limits boundary: at the bound passes, past it fails
+//      OverLimit; config_check's grounds fail BadConfig
+//   r  the RNG: same seed replays, bounds hold
+//   c  CONTROL: a planted wrong assertion; must exit 90
+// Every other scenario exits 0 when its checks pass and a
+// distinct nonzero code when one fails. The runner
+// (run_harness.sh) runs each scenario at -O0 and -O2.
+mod:common_harness;
+use "./raft_common.npk".{Entry, EntryKind, Member, Limits, Config, Rng,
+    BadConfig, OverLimit, StoreFailed, LogRange, Malformed,
+    entries_pack, entries_unpack, members_pack, members_unpack,
+    config_check, limits_check_payload, limits_check_batch,
+    limits_check_snapshot, limits_check_nodes, rng_new, rng_below};
+
+func:same_bytes = bool(buffer:a, buffer:b) never fails {
+    if (a.len != b.len) { pass false; }
+    for (int64:i in 0i64...a.len) {
+        if (a[i] != b[i]) { pass false; }
+    }
+    pass true;
+};
+
+func:mk_limits = Limits() never fails {
+    pass Limits{ max_batch: 32i32, max_payload: 1048576i64,
+                 max_snapshot: 16777216i64, max_nodes: 64i32 };
+};
+
+func:mk_config = Config(int32:id, int64:bs) never fails {
+    List<Member>:b = raw list_init::<Member>(bs);
+    for (int64:i in 0i64...bs) {
+        drop list_push(@b, Member{ id: (i + 1i64) =>! int32, voting: true,
+            active: true, voting_committed: true,
+            addition_committed: true });
+    }
+    pass Config{ id: id, election_ms: 150i64, request_ms: 50i64,
+                 seed: 7i64, limits: raw mk_limits(), bootstrap: move(b) };
+};
+
+func:check_valid = int32() never fails {
+    // Entries: every kind, payloads empty and not, extreme ids.
+    List<Entry>:es = raw list_init::<Entry>(7i64);
+    buffer:p = buffer_new(4i64);
+    p[0i64] = 0u8; p[1i64] = 255u8; p[2i64] = 128u8; p[3i64] = 17u8;
+    drop list_push(@es, Entry{ term: 72623859790382856i64,
+        id: -72623859790382856i64, kind: EntryKind.Normal, node: 0i32,
+        data: move(p) });
+    drop list_push(@es, Entry{ term: 9i64, id: 10i64,
+        kind: EntryKind.Normal, node: 0i32, data: buffer_new(0i64) });
+    drop list_push(@es, Entry{ term: 11i64, id: 0i64,
+        kind: EntryKind.NoOp, node: 0i32, data: buffer_new(0i64) });
+    drop list_push(@es, Entry{ term: 12i64, id: 0i64,
+        kind: EntryKind.AddNonVoting, node: 2i32, data: buffer_new(0i64) });
+    drop list_push(@es, Entry{ term: 13i64, id: 0i64,
+        kind: EntryKind.AddVoting, node: 3i32, data: buffer_new(0i64) });
+    drop list_push(@es, Entry{ term: 14i64, id: 0i64,
+        kind: EntryKind.Demote, node: 4i32, data: buffer_new(0i64) });
+    drop list_push(@es, Entry{ term: 15i64, id: 0i64,
+        kind: EntryKind.Remove, node: 5i32, data: buffer_new(0i64) });
+    buffer:wire = raw entries_pack(@es);
+    Result<List<Entry>>:back = entries_unpack(wire);
+    if (back.is_error) { pass 10i32; }
+    List<Entry>:got = move(back.value);
+    if (got.count != es.count) { pass 11i32; }
+    for (int64:i in 0i64...es.count) {
+        Entry->:w = @es[i];
+        Entry->:g = @got[i];
+        if (g.term != w.term || g.id != w.id || g.kind != w.kind ||
+            g.node != w.node) { pass 12i32; }
+        if (!(raw same_bytes(g.data, w.data))) { pass 13i32; }
+    }
+    // Members: every flag combination.
+    List<Member>:ms = raw list_init::<Member>(16i64);
+    for (int64:i in 0i64...16i64) {
+        int32:bits = i =>! int32;
+        drop list_push(@ms, Member{ id: bits + 1i32,
+            voting: bits % 2i32 == 1i32,
+            active: (bits / 2i32) % 2i32 == 1i32,
+            voting_committed: (bits / 4i32) % 2i32 == 1i32,
+            addition_committed: (bits / 8i32) % 2i32 == 1i32 });
+    }
+    buffer:mwire = raw members_pack(@ms);
+    if (mwire.len != 128i64) { pass 14i32; }
+    Result<List<Member>>:mback = members_unpack(mwire);
+    if (mback.is_error) { pass 15i32; }
+    List<Member>:mgot = move(mback.value);
+    if (mgot.count != 16i64) { pass 16i32; }
+    for (int64:i in 0i64...16i64) {
+        Member:w = ms[i];
+        Member:g = mgot[i];
+        if (g.id != w.id || g.voting != w.voting || g.active != w.active ||
+            g.voting_committed != w.voting_committed ||
+            g.addition_committed != w.addition_committed) { pass 17i32; }
+    }
+    // Empty buffers both ways.
+    List<Entry>:no_es = raw list_init::<Entry>(1i64);
+    List<Member>:no_ms = raw list_init::<Member>(1i64);
+    if ((raw entries_pack(@no_es)).len != 0i64) { pass 18i32; }
+    if ((raw members_pack(@no_ms)).len != 0i64) { pass 19i32; }
+    Result<List<Entry>>:e0 = entries_unpack(buffer_new(0i64));
+    if (e0.is_error) { pass 20i32; }
+    if (e0.value.count != 0i64) { pass 21i32; }
+    Result<List<Member>>:m0 = members_unpack(buffer_new(0i64));
+    if (m0.is_error) { pass 22i32; }
+    if (m0.value.count != 0i64) { pass 23i32; }
+    pass 0i32;
+};
+
+func:check_layout = int32() never fails {
+    // One entry, every field a distinct byte pattern; the wire
+    // bytes are checked against hand-built expectations.
+    List<Entry>:es = raw list_init::<Entry>(1i64);
+    buffer:p = buffer_new(1i64);
+    p[0i64] = 170u8;
+    drop list_push(@es, Entry{ term: 72623859790382856i64, id: -2i64,
+        kind: EntryKind.Remove, node: 16909060i32, data: move(p) });
+    buffer:wire = raw entries_pack(@es);
+    if (wire.len != 30i64) { pass 30i32; }
+    for (int64:i in 0i64...8i64) {
+        if (wire[i] != ((i + 1i64) =>! uint8)) { pass 31i32; }
+    }
+    for (int64:i in 8i64...15i64) {
+        if (wire[i] != 255u8) { pass 32i32; }
+    }
+    if (wire[15i64] != 254u8) { pass 33i32; }
+    if (wire[16i64] != 5u8) { pass 34i32; }
+    if (wire[17i64] != 1u8 || wire[18i64] != 2u8 || wire[19i64] != 3u8 ||
+        wire[20i64] != 4u8) { pass 35i32; }
+    for (int64:i in 21i64...28i64) {
+        if (wire[i] != 0u8) { pass 36i32; }
+    }
+    if (wire[28i64] != 1u8) { pass 37i32; }
+    if (wire[29i64] != 170u8) { pass 38i32; }
+    // One member: id big-endian, flags in declaration order.
+    List<Member>:ms = raw list_init::<Member>(1i64);
+    drop list_push(@ms, Member{ id: 16909060i32, voting: true,
+        active: false, voting_committed: true, addition_committed: false });
+    buffer:m = raw members_pack(@ms);
+    if (m.len != 8i64) { pass 39i32; }
+    if (m[0i64] != 1u8 || m[1i64] != 2u8 || m[2i64] != 3u8 ||
+        m[3i64] != 4u8) { pass 40i32; }
+    if (m[4i64] != 1u8 || m[5i64] != 0u8 || m[6i64] != 1u8 ||
+        m[7i64] != 0u8) { pass 41i32; }
+    pass 0i32;
+};
+
+func:bad_entries = int32(buffer:wire) never fails {
+    Result<List<Entry>>:r = entries_unpack(wire);
+    if (!r.is_error) { pass 52i32; }
+    if (r.is_error) {
+        if (r.err != Malformed) { pass 51i32; }
+    }
+    pass 0i32;
+};
+
+func:bad_members = int32(buffer:wire) never fails {
+    Result<List<Member>>:r = members_unpack(wire);
+    if (!r.is_error) { pass 52i32; }
+    if (r.is_error) {
+        if (r.err != Malformed) { pass 51i32; }
+    }
+    pass 0i32;
+};
+
+func:check_malformed_entries = int32() never fails {
+    // A valid one-entry wire to mutate: term 1, payload 3 bytes.
+    List<Entry>:es = raw list_init::<Entry>(1i64);
+    buffer:p = buffer_new(3i64);
+    p[0i64] = 1u8; p[1i64] = 2u8; p[2i64] = 3u8;
+    drop list_push(@es, Entry{ term: 1i64, id: 2i64,
+        kind: EntryKind.Normal, node: 0i32, data: move(p) });
+    buffer:good = raw entries_pack(@es);
+    // (1) a truncated header: 28 of the 32 bytes.
+    buffer:t = buffer_new(28i64);
+    for (int64:i in 0i64...28i64) { t[i] = good[i]; }
+    if ((raw bad_entries(t)) != 0i32) { pass 61i32; }
+    // (2) a valid record plus a partial tail.
+    buffer:t2 = buffer_new(good.len + 10i64);
+    for (int64:i in 0i64...good.len) { t2[i] = good[i]; }
+    if ((raw bad_entries(t2)) != 0i32) { pass 62i32; }
+    // (3) a payload length that runs past the end.
+    buffer:t3 = buffer_new(good.len);
+    for (int64:i in 0i64...good.len) { t3[i] = good[i]; }
+    t3[28i64] = 4u8;
+    if ((raw bad_entries(t3)) != 0i32) { pass 63i32; }
+    // (4) a negative payload length.
+    buffer:t4 = buffer_new(good.len);
+    for (int64:i in 0i64...good.len) { t4[i] = good[i]; }
+    for (int64:i in 21i64...29i64) { t4[i] = 255u8; }
+    if ((raw bad_entries(t4)) != 0i32) { pass 64i32; }
+    // (5) a kind byte above 5.
+    buffer:t5 = buffer_new(good.len);
+    for (int64:i in 0i64...good.len) { t5[i] = good[i]; }
+    t5[16i64] = 6u8;
+    if ((raw bad_entries(t5)) != 0i32) { pass 65i32; }
+    // (6) a valid record followed by a record with a bad kind.
+    buffer:t6 = buffer_new(good.len * 2i64);
+    for (int64:i in 0i64...good.len) {
+        t6[i] = good[i];
+        t6[good.len + i] = good[i];
+    }
+    t6[good.len + 16i64] = 200u8;
+    if ((raw bad_entries(t6)) != 0i32) { pass 66i32; }
+    pass 0i32;
+};
+
+func:check_malformed_members = int32() never fails {
+    List<Member>:ms = raw list_init::<Member>(1i64);
+    drop list_push(@ms, Member{ id: 1i32, voting: true, active: false,
+        voting_committed: false, addition_committed: false });
+    buffer:good = raw members_pack(@ms);
+    // (1) a short record: 7 bytes.
+    buffer:t = buffer_new(7i64);
+    for (int64:i in 0i64...7i64) { t[i] = good[i]; }
+    if ((raw bad_members(t)) != 0i32) { pass 71i32; }
+    // (2) a record and a stray byte: 9 bytes.
+    buffer:t2 = buffer_new(9i64);
+    for (int64:i in 0i64...8i64) { t2[i] = good[i]; }
+    if ((raw bad_members(t2)) != 0i32) { pass 72i32; }
+    // (3) a flag byte above 1.
+    buffer:t3 = buffer_new(8i64);
+    for (int64:i in 0i64...8i64) { t3[i] = good[i]; }
+    t3[5i64] = 2u8;
+    if ((raw bad_members(t3)) != 0i32) { pass 73i32; }
+    pass 0i32;
+};
+
+func:want_error = bool(Result<NIL>:r, Error:want) never fails {
+    if (!r.is_error) { pass false; }
+    if (r.is_error) {
+        if (r.err != want) { pass false; }
+    }
+    pass true;
+};
+
+func:check_limits = int32() never fails {
+    Limits:lim = raw mk_limits();
+    // At the bound passes; past it fails OverLimit.
+    Result<NIL>:r = limits_check_payload(lim, 1048576i64);
+    if (r.is_error) { pass 80i32; }
+    r = limits_check_payload(lim, 1048577i64);
+    if (!(raw want_error(r, OverLimit))) { pass 81i32; }
+    r = limits_check_payload(lim, -1i64);
+    if (!(raw want_error(r, OverLimit))) { pass 83i32; }
+    r = limits_check_batch(lim, 32i64, 16777216i64);
+    if (r.is_error) { pass 84i32; }
+    r = limits_check_batch(lim, 33i64, 0i64);
+    if (!(raw want_error(r, OverLimit))) { pass 85i32; }
+    r = limits_check_batch(lim, 1i64, 16777217i64);
+    if (!(raw want_error(r, OverLimit))) { pass 86i32; }
+    r = limits_check_snapshot(lim, 16777216i64);
+    if (r.is_error) { pass 87i32; }
+    r = limits_check_snapshot(lim, 16777217i64);
+    if (!(raw want_error(r, OverLimit))) { pass 88i32; }
+    r = limits_check_nodes(lim, 64i64);
+    if (r.is_error) { pass 89i32; }
+    r = limits_check_nodes(lim, 65i64);
+    if (!(raw want_error(r, OverLimit))) { pass 90i32; }
+    // config_check: a sound config passes; each ground fails.
+    Config:good = raw mk_config(1i32, 3i64);
+    Result<NIL>:cr = config_check(@good);
+    if (cr.is_error) { pass 91i32; }
+    Config:bad = raw mk_config(1i32, 3i64);
+    bad.election_ms = 0i64;
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 92i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.request_ms = 0i64;
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 93i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.limits.max_batch = 0i32;
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 94i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.limits.max_payload = 0i64;
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 95i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.limits.max_snapshot = 0i64;
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 96i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.limits.max_nodes = 0i32;
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 97i32; }
+    bad = raw mk_config(-1i32, 3i64);
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 98i32; }
+    bad = raw mk_config(65i32, 3i64);
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 99i32; }
+    bad = raw mk_config(1i32, 0i64);
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 100i32; }
+    bad = raw mk_config(1i32, 65i64);
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 101i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.bootstrap[0i64] = Member{ id: 0i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true };
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 102i32; }
+    bad = raw mk_config(1i32, 3i64);
+    bad.bootstrap[0i64] = Member{ id: 65i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true };
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 103i32; }
+    // The node's own id 0 ("none") fails too (Duet finding 1).
+    bad = raw mk_config(0i32, 3i64);
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 104i32; }
+    // A repeated bootstrap id fails (management's ruling, 2026-12-11).
+    bad = raw mk_config(1i32, 3i64);
+    bad.bootstrap[1i64] = Member{ id: 1i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true };
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 105i32; }
+    // A bootstrap with no voting member fails (management's ruling).
+    bad = raw mk_config(1i32, 3i64);
+    bad.bootstrap[0i64] = Member{ id: 1i32, voting: false, active: true,
+        voting_committed: true, addition_committed: true };
+    bad.bootstrap[1i64] = Member{ id: 2i32, voting: false, active: true,
+        voting_committed: true, addition_committed: true };
+    bad.bootstrap[2i64] = Member{ id: 3i32, voting: false, active: true,
+        voting_committed: true, addition_committed: true };
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 106i32; }
+    pass 0i32;
+};
+
+func:check_rng = int32() never fails {
+    Rng:a = raw rng_new(42i64);
+    Rng:b = raw rng_new(42i64);
+    for (int64:i in 0i64...100i64) {
+        int64:bound = (i % 7i64) + 1i64;
+        int64:x = raw rng_below(@a, bound);
+        int64:y = raw rng_below(@b, bound);
+        if (x != y) { pass 110i32; }
+        if (x < 0i64 || x >= bound) { pass 111i32; }
+    }
+    Rng:c = raw rng_new(43i64);
+    Rng:d = raw rng_new(42i64);
+    bool:same = true;
+    for (int64:i in 0i64...100i64) {
+        if ((raw rng_below(@c, 1000000i64)) !=
+            (raw rng_below(@d, 1000000i64))) { same = false; }
+    }
+    if (same) { pass 112i32; }
+    Rng:e = raw rng_new(9i64);
+    for (int64:i in 0i64...10i64) {
+        if ((raw rng_below(@e, 1i64)) != 0i64) { pass 113i32; }
+    }
+    pass 0i32;
+};
+
+func:check_control = int32() never fails {
+    // CONTROL: a NoOp entry's kind byte is 1; asserting 2 must
+    // fail — the runner expects exit 90 from this scenario.
+    List<Entry>:es = raw list_init::<Entry>(1i64);
+    drop list_push(@es, Entry{ term: 1i64, id: 0i64,
+        kind: EntryKind.NoOp, node: 0i32, data: buffer_new(0i64) });
+    buffer:wire = raw entries_pack(@es);
+    if (wire[16i64] != 2u8) { pass 90i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64) { exit 99i32; }
+    if (argv[1i64].len != 1i64) { exit 99i32; }
+    uint8:s = argv[1i64].ptr[0i64];
+    if (s == ('v' => uint8)) { exit (raw check_valid()); }
+    if (s == ('b' => uint8)) { exit (raw check_layout()); }
+    if (s == ('m' => uint8)) { exit (raw check_malformed_entries()); }
+    if (s == ('n' => uint8)) { exit (raw check_malformed_members()); }
+    if (s == ('l' => uint8)) { exit (raw check_limits()); }
+    if (s == ('r' => uint8)) { exit (raw check_rng()); }
+    if (s == ('c' => uint8)) { exit (raw check_control()); }
+    exit 99i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed) {
+            exit 205i32;
+        },
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, ShiftRange,
+         HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         Unreachable, DecreasesViolated, LimitViolated) { exit 206i32; },
+        (*) { exit 207i32; }
+    }
+    exit 207i32;
+};
