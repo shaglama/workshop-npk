@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -21,6 +20,15 @@ CASES = (
     ("restart-from-uncompacted-image", "b", 0),
     ("restart-from-snapshot-image", "s", 0),
     ("fresh-term-control", "c", 90),
+    ("failed-term-preserves-image", "t", 0),
+    ("failed-vote-preserves-image", "v", 0),
+    ("failed-offer-preserves-image", "o", 0),
+    ("failed-pop-preserves-image", "p", 0),
+    ("failed-snapshot-preserves-image", "a", 0),
+    ("arm-counts-successful-writes", "n", 0),
+    ("rearm-replaces-pending-failure", "r", 0),
+    ("snapshot-data-limit", "l", 0),
+    ("failed-term-clears-vote-control", "C", 91),
 )
 
 
@@ -80,7 +88,12 @@ def main():
         (directory / "src").symlink_to(source_root, target_is_directory=True)
         (directory / "lib").symlink_to(PIN / "lib", target_is_directory=True)
         source = directory / "store_seam.npk"
-        shutil.copyfile(HERE / source.name, source)
+        seam = (HERE / source.name).read_text()
+        # REACH-002 also counts the production common module's unpack errors.
+        common = (source_root / "common/raft_common.npk").read_text()
+        if "pub error:Malformed;" in common:
+            seam = seam.replace(", LogRange", ", LogRange, Malformed")
+        source.write_text(seam)
         ir = source.with_suffix(".ll")
         build([PIN / "npkc", source, "-o", ir], directory)
         for level in (0, 2):

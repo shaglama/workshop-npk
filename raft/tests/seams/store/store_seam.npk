@@ -1,10 +1,15 @@
 mod:store_seam;
-use "./src/common/raft_common.npk".{Entry, EntryKind, Member, StoreFailed,
+use "./src/common/raft_common.npk".{Entry, EntryKind, Limits, Member, StoreFailed,
     OverLimit, BadConfig, LogRange};
-use "./src/store/raft_store.npk".{Store, store_new, store_image,
+use "./src/store/raft_store.npk".{Store, store_new, store_image, store_fail_after,
     persist_term, persist_vote, store_offer, store_pop, store_save_snapshot};
 
 error:UnexpectedRefusal;
+
+func:test_limits = Limits(int64:max_snapshot) never fails {
+    pass Limits{ max_batch: 32i32, max_payload: 1048576i64,
+                 max_snapshot: max_snapshot, max_nodes: 64i32 };
+};
 
 func:bytes = buffer(uint8:tag) never fails {
     buffer:data = buffer_new(3i64);
@@ -66,7 +71,7 @@ func:is_fresh = bool(Store->:img) never fails {
 };
 
 func:durability = int32(bool:control) never fails {
-    Store:disk = raw store_new();
+    Store:disk = raw store_new(raw test_limits(16777216i64));
     Store:fresh = raw store_image(@disk);
     if (!(raw is_fresh(@fresh))) { pass 10i32; }
 
@@ -122,7 +127,7 @@ func:durability = int32(bool:control) never fails {
 };
 
 func:keep_tail = int32() never fails {
-    Store:disk = raw store_new();
+    Store:disk = raw store_new(raw test_limits(16777216i64));
     discard(persist_term(@disk, 12i64) ?! UnexpectedRefusal);
     discard(persist_vote(@disk, 3i32) ?! UnexpectedRefusal);
     Entry:first = raw normal(5i64, 201i64, 21u8);
@@ -174,7 +179,7 @@ func:keep_tail = int32() never fails {
 };
 
 func:discard_tail = int32() never fails {
-    Store:disk = raw store_new();
+    Store:disk = raw store_new(raw test_limits(16777216i64));
     discard(persist_term(@disk, 15i64) ?! UnexpectedRefusal);
     discard(persist_vote(@disk, 4i32) ?! UnexpectedRefusal);
     Entry:first = raw normal(6i64, 301i64, 31u8);
@@ -213,8 +218,8 @@ func:discard_tail = int32() never fails {
     pass 0i32;
 };
 
-func:restart_fixture = Store(bool:with_snapshot) never fails {
-    Store:disk = raw store_new();
+func:restart_fixture = Store(bool:with_snapshot, Limits:lim) never fails {
+    Store:disk = raw store_new(lim);
     discard(persist_term(@disk, 10i64) ?! UnexpectedRefusal);
     discard(persist_vote(@disk, 2i32) ?! UnexpectedRefusal);
     Entry:first = raw normal(6i64, 401i64, 61u8);
@@ -271,6 +276,187 @@ func:restart = int32(move Store:recovered, bool:with_snapshot) never fails {
     pass 0i32;
 };
 
+func:same_bytes = bool(buffer:a, buffer:b) never fails {
+    if (a.len != b.len) { pass false; }
+    for (int64:i in 0i64...a.len) {
+        if (a[i] != b[i]) { pass false; }
+    }
+    pass true;
+};
+
+func:same_durable_image = bool(Store->:a, Store->:b) never fails {
+    // The copied fail_after field is test machinery (§2), checked separately.
+    if (a.term != b.term || a.vote != b.vote || a.base != b.base ||
+        a.has_snapshot != b.has_snapshot || a.snap_idx != b.snap_idx ||
+        a.snap_term != b.snap_term || a.entries.count != b.entries.count ||
+        a.snap_members.count != b.snap_members.count ||
+        !(raw same_bytes(a.snap_data, b.snap_data)) ||
+        a.limits.max_batch != b.limits.max_batch ||
+        a.limits.max_payload != b.limits.max_payload ||
+        a.limits.max_snapshot != b.limits.max_snapshot ||
+        a.limits.max_nodes != b.limits.max_nodes) { pass false; }
+
+    for (int64:i in 0i64...a.entries.count) {
+        Entry->:left = @a.entries[i];
+        Entry->:right = @b.entries[i];
+        if (left.term != right.term || left.id != right.id ||
+            left.kind != right.kind || left.node != right.node ||
+            !(raw same_bytes(left.data, right.data))) { pass false; }
+    }
+    for (int64:i in 0i64...a.snap_members.count) {
+        Member:left = a.snap_members[i];
+        Member:right = b.snap_members[i];
+        if (left.id != right.id || left.voting != right.voting ||
+            left.active != right.active || left.voting_committed != right.voting_committed ||
+            left.addition_committed != right.addition_committed) { pass false; }
+    }
+    pass true;
+};
+
+func:has_error = bool(Result<NIL>:reply, Error:expected) never fails {
+    if (reply.is_error) { pass reply.err == expected; }
+    pass false;
+};
+
+enum:Write = { Term; Vote; Offer; Pop; Snapshot; };
+
+func:attempt_write = NIL(Store->:disk, Write:target) {
+    pick (target) {
+        (Write.Term) { discard(relay persist_term(disk, 12i64)); },
+        (Write.Vote) { discard(relay persist_vote(disk, 5i32)); },
+        (Write.Offer) {
+            Entry:next = raw normal(10i64, 405i64, 65u8);
+            discard(relay store_offer(disk, @next, 5i64));
+        },
+        (Write.Pop) { discard(relay store_pop(disk)); },
+        (Write.Snapshot) {
+            List<Member>:new_members = raw members(6i32);
+            buffer:new_data = raw bytes(72u8);
+            discard(relay store_save_snapshot(disk, 3i64, 8i64,
+                move(new_members), move(new_data), true));
+        }
+    }
+    pass NIL;
+};
+
+func:failed_write = int32(Write:target, bool:control) never fails {
+    Store:disk = raw restart_fixture(true, raw test_limits(16777216i64));
+    Store:initial = raw store_image(@disk);
+    if (!(raw has_restart_prefix(@initial, true, 4i64)) ||
+        initial.fail_after != -1i64) { pass 50i32; }
+
+    drop store_fail_after(@disk, 0i64);
+    Store:before = raw store_image(@disk);
+    if (before.fail_after != 0i64 || !(raw same_durable_image(@initial, @before))) {
+        pass 51i32;
+    }
+
+    if (!(raw has_error(attempt_write(@disk, target), StoreFailed))) { pass 52i32; }
+    Store:after = raw store_image(@disk);
+    if (!(raw same_durable_image(@before, @after))) { pass 53i32; }
+    if (after.fail_after != -1i64) { pass 54i32; }
+
+    // Retry the same write with fresh arguments once the arm has cleared.
+    Result<NIL>:retry = attempt_write(@disk, target);
+    if (retry.is_error) { pass 55i32; }
+
+    // CONTROL: deliberately expect the failed term write to have cleared the vote.
+    if (control && after.vote != -1i32) { pass 91i32; }
+    pass 0i32;
+};
+
+func:countdown = int32() never fails {
+    Limits:lim = raw test_limits(16777216i64);
+    Store:disk = raw restart_fixture(true, lim);
+    drop store_fail_after(@disk, 5i64);
+    Store:armed = raw store_image(@disk);
+    Store:other = raw store_new(lim);
+    discard(persist_term(@other, 3i64) ?! UnexpectedRefusal);
+    if (armed.fail_after != 5i64 || !(raw has_restart_prefix(@armed, true, 4i64))) {
+        pass 60i32;
+    }
+
+    discard(attempt_write(@disk, Write.Term) ?! UnexpectedRefusal);
+    if (disk.fail_after != 4i64) { pass 61i32; }
+    discard(attempt_write(@disk, Write.Vote) ?! UnexpectedRefusal);
+    if (disk.fail_after != 3i64) { pass 62i32; }
+    discard(attempt_write(@disk, Write.Offer) ?! UnexpectedRefusal);
+    if (disk.fail_after != 2i64) { pass 63i32; }
+    discard(attempt_write(@disk, Write.Pop) ?! UnexpectedRefusal);
+    if (disk.fail_after != 1i64) { pass 64i32; }
+    discard(attempt_write(@disk, Write.Snapshot) ?! UnexpectedRefusal);
+    Store:before = raw store_image(@disk);
+    if (before.fail_after != 0i64) { pass 65i32; }
+
+    if (!(raw has_error(persist_term(@disk, 13i64), StoreFailed))) { pass 66i32; }
+    Store:after = raw store_image(@disk);
+    if (!(raw same_durable_image(@before, @after))) { pass 67i32; }
+    discard(persist_term(@disk, 13i64) ?! UnexpectedRefusal);
+    pass 0i32;
+};
+
+func:rearm = int32() never fails {
+    Store:disk = raw store_new(raw test_limits(16777216i64));
+    // Re-arm an immediate failure to allow one write first.
+    drop store_fail_after(@disk, 0i64);
+    drop store_fail_after(@disk, 1i64);
+    discard(persist_term(@disk, 7i64) ?! UnexpectedRefusal);
+    Store:before = raw store_image(@disk);
+    if (before.fail_after != 0i64 || before.term != 7i64) { pass 70i32; }
+    if (!(raw has_error(persist_vote(@disk, 2i32), StoreFailed))) { pass 71i32; }
+    Store:after = raw store_image(@disk);
+    if (!(raw same_durable_image(@before, @after))) { pass 72i32; }
+
+    // Replace a pending delayed failure with an immediate one.
+    drop store_fail_after(@disk, 2i64);
+    drop store_fail_after(@disk, 0i64);
+    Store:before_replacement = raw store_image(@disk);
+    if (before_replacement.fail_after != 0i64) { pass 73i32; }
+    if (!(raw has_error(persist_vote(@disk, 2i32), StoreFailed))) { pass 74i32; }
+    Store:after_replacement = raw store_image(@disk);
+    if (!(raw same_durable_image(@before_replacement, @after_replacement))) { pass 75i32; }
+    discard(persist_vote(@disk, 2i32) ?! UnexpectedRefusal);
+    pass 0i32;
+};
+
+func:four_bytes = buffer() never fails {
+    buffer:data = buffer_new(4i64);
+    data[0i64] = 72u8;
+    data[1i64] = 0u8;
+    data[2i64] = 255u8;
+    data[3i64] = 17u8;
+    pass data;
+};
+
+func:snapshot_limit = int32() never fails {
+    // The fixture's existing three-byte snapshot is already at this store's cap.
+    Store:small = raw restart_fixture(true, raw test_limits(3i64));
+    Store:before = raw store_image(@small);
+    if (!(raw has_restart_prefix(@before, true, 4i64)) ||
+        before.limits.max_snapshot != 3i64) { pass 80i32; }
+    List<Member>:small_members = raw members(6i32);
+    buffer:small_data = raw four_bytes();
+    Result<NIL>:rejected = store_save_snapshot(@small, 3i64, 8i64,
+        move(small_members), move(small_data), true);
+    if (!(raw has_error(rejected, OverLimit))) { pass 81i32; }
+    Store:after = raw store_image(@small);
+    if (!(raw same_durable_image(@before, @after))) { pass 82i32; }
+
+    // The same four-byte replacement fits exactly in a store with a larger cap.
+    Store:large = raw restart_fixture(true, raw test_limits(4i64));
+    List<Member>:large_members = raw members(6i32);
+    buffer:large_data = raw four_bytes();
+    discard(store_save_snapshot(@large, 3i64, 8i64, move(large_members), move(large_data), true)
+        ?! UnexpectedRefusal);
+    Store:at_limit = raw store_image(@large);
+    buffer:expected = raw four_bytes();
+    if (!at_limit.has_snapshot || at_limit.base != 3i64 || at_limit.snap_idx != 3i64 ||
+        at_limit.snap_term != 8i64 || at_limit.entries.count != 1i64 ||
+        !(raw is_normal(@at_limit.entries[0i64], 9i64, 404i64, 64u8)) ||
+        !(raw same_bytes(at_limit.snap_data, expected))) { pass 83i32; }
+    pass 0i32;
+};
+
 func:main = int32(cstring[]:argv) {
     if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
     uint8:scenario = argv[1i64].ptr[0i64];
@@ -280,9 +466,18 @@ func:main = int32(cstring[]:argv) {
     if (scenario == ('x' => uint8)) { exit (raw discard_tail()); }
     if (scenario == ('b' => uint8) || scenario == ('s' => uint8)) {
         bool:with_snapshot = scenario == ('s' => uint8);
-        Store:recovered = raw restart_fixture(with_snapshot);
+        Store:recovered = raw restart_fixture(with_snapshot, raw test_limits(16777216i64));
         exit (raw restart(move(recovered), with_snapshot));
     }
+    if (scenario == ('t' => uint8)) { exit (raw failed_write(Write.Term, false)); }
+    if (scenario == ('v' => uint8)) { exit (raw failed_write(Write.Vote, false)); }
+    if (scenario == ('o' => uint8)) { exit (raw failed_write(Write.Offer, false)); }
+    if (scenario == ('p' => uint8)) { exit (raw failed_write(Write.Pop, false)); }
+    if (scenario == ('a' => uint8)) { exit (raw failed_write(Write.Snapshot, false)); }
+    if (scenario == ('C' => uint8)) { exit (raw failed_write(Write.Term, true)); }
+    if (scenario == ('n' => uint8)) { exit (raw countdown()); }
+    if (scenario == ('r' => uint8)) { exit (raw rearm()); }
+    if (scenario == ('l' => uint8)) { exit (raw snapshot_limit()); }
     exit 99i32;
 };
 
