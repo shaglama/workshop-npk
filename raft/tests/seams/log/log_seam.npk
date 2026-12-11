@@ -1,6 +1,6 @@
 mod:log_seam;
 use "./src/common/raft_common.npk".{Entry, EntryKind, Member, Limits, LogRange,
-    BadConfig, OverLimit, StoreFailed};
+    BadConfig, OverLimit, StoreFailed, Malformed};
 use "./src/store/raft_store.npk".{Store, store_new, store_save_snapshot, store_fail_after};
 use "./src/log/raft_log.npk".{Log, log_new, log_count, log_current_idx,
     log_append, log_delete_from, log_drop_to, log_drop_all,
@@ -208,7 +208,7 @@ func:main = int32(cstring[]:argv) {
 func:failsafe = int32(Error:e) {
     pick (e) {
         (ValidCall) { exit 200i32; },
-        (BadConfig, OverLimit, LogRange, StoreFailed) { exit 201i32; },
+        (BadConfig, OverLimit, LogRange, StoreFailed, Malformed) { exit 201i32; },
         (OutOfBounds, IntOverflow, DivByZero, DivOverflow, HeapOom,
          HeapBadRequest, WildLeak, StackExhausted, MachineFault, Unreachable,
          DecreasesViolated, LimitViolated) { exit 202i32; },
