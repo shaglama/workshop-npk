@@ -242,7 +242,7 @@ pub async func:run_cluster = SimReport(move SimConfig:scfg) {
     while (i < n) decreases n - i {
         Channel<NodeMsg, 2i32, 64i64>:inbox = await inbox_channel()
             ?! Unreachable;
-        Mutex<Store, 1i32>:mx = mutex(raw store_new()) ?! Unreachable;
+        Mutex<Store, 1i32>:mx = mutex(raw store_new(scfg.node_cfg.limits)) ?! Unreachable;
         Channel<LifeMsg, 3i32, 4i64>:life = await life_channel()
             ?! Unreachable;
         NodeEndpoints:ep = NodeEndpoints{ inbox: inbox,
