@@ -1,0 +1,225 @@
+// Seeded list-model port of the append, poll and delete mix in log_fuzzer.py.
+mod:log_harness;
+use "../common/raft_common.npk".{Entry, EntryKind, Member, Limits, Rng, rng_new,
+    rng_below, entries_pack, BadConfig, OverLimit, StoreFailed, LogRange, Malformed};
+use "../store/raft_store.npk".{Store, store_new, store_save_snapshot, store_fail_after};
+use "./raft_log.npk".{Log, log_new, log_append, log_count, log_current_idx,
+    log_get_copy, log_batch_copy, log_term_at, log_delete_from, log_drop_to, log_drop_all};
+
+error:UnexpectedError;
+
+struct:ModelEntry = { int64:id; int64:term; int64:len; uint8:byte; };
+
+func:entry = Entry(ModelEntry:v) never fails {
+    buffer:data = buffer_new(v.len);
+    for (int64:i in 0i64...v.len) { data[i] = v.byte; }
+    pass Entry{ term: v.term, id: v.id, kind: EntryKind.Normal, node: 0i32,
+                data: move(data) };
+};
+
+func:matches = bool(Entry->:e, ModelEntry:v) never fails {
+    if (e.id != v.id || e.term != v.term || e.kind != EntryKind.Normal ||
+        e.node != 0i32 || e.data.len != v.len) { pass false; }
+    for (int64:i in 0i64...v.len) {
+        if (e.data[i] != v.byte) { pass false; }
+    }
+    pass true;
+};
+
+func:save_floor = NIL(Store->:s, int64:idx, int64:term, bool:keep) never fails {
+    List<Member>:members = raw list_init::<Member>(0i64);
+    buffer:data = buffer_new(0i64);
+    discard(store_save_snapshot(s, idx, term, move(members), move(data), keep)
+        ?! UnexpectedError);
+    pass NIL;
+};
+
+func:check_model = int32(Log->:l, Store->:s, List<ModelEntry>->:model,
+                         int64:base, int64:base_term) never fails {
+    int64:n = model.count;
+    if (raw log_count(l) != n || raw log_current_idx(l) != base + n) { pass 10i32; }
+    if (l.base != base || l.base_term != base_term ||
+        s.base != base || s.entries.count != n) { pass 11i32; }
+    if ((log_term_at(l, base) ?! UnexpectedError) != base_term) { pass 12i32; }
+
+    for (int64:i in 0i64...n) {
+        ModelEntry:want = (<-model)[i];
+        int64:idx = base + 1i64 + i;
+        if ((log_term_at(l, idx) ?! UnexpectedError) != want.term) { pass 13i32; }
+        Entry:got = log_get_copy(l, idx) ?! UnexpectedError;
+        if (!(raw matches(@got, want))) { pass 14i32; }
+        if (!(raw matches(@s.entries[i], want))) { pass 15i32; }
+    }
+    pass 0i32;
+};
+
+func:fuzz = int32(int64:seed, int64:steps) never fails {
+    Limits:lim = Limits{ max_batch: 8i32, max_payload: 16i64,
+                         max_snapshot: 256i64, max_nodes: 1i32 };
+    Log:l = raw log_new(lim);
+    Store:s = raw store_new(lim);
+    List<ModelEntry>:model = raw list_init::<ModelEntry>(0i64);
+    Rng:rng = raw rng_new(seed);
+    int64:base = 0i64;
+    int64:base_term = 0i64;
+
+    // The trace length bounds the number of commands and live entries per seed.
+    for (int64:step in 0i64...steps) {
+        int64:command = raw rng_below(@rng, 6i64);
+        if (command < 4i64 || model.count == 0i64) {
+            int64:tag = raw rng_below(@rng, 256i64);
+            if (tag < 0i64 || tag > 255i64) { pass 16i32; }
+            ModelEntry:next = ModelEntry{ id: step + 1i64, term: raw rng_below(@rng, 23i64),
+                len: raw rng_below(@rng, 17i64), byte: tag =>! uint8 };
+            discard(log_append(@l, @s, raw entry(next)) ?! UnexpectedError);
+            drop list_push(@model, next);
+        } else if (command == 4i64) {
+            base_term = model[0i64].term;
+            base = base + 1i64;
+            drop save_floor(@s, base, base_term, true);
+            drop log_drop_to(@l, base, base_term);
+            discard(raw list_remove(@model, 0i64));
+        } else {
+            int64:pos = raw rng_below(@rng, model.count);
+            discard(log_delete_from(@l, @s, base + 1i64 + pos) ?! UnexpectedError);
+            drop list_truncate(@model, pos);
+        }
+        int32:status = raw check_model(@l, @s, @model, base, base_term);
+        if (status != 0i32) { pass status; }
+    }
+    pass 0i32;
+};
+
+func:append_fixture = NIL(Log->:l, Store->:s, int64:id, int64:len) never fails {
+    ModelEntry:v = ModelEntry{ id: id, term: id, len: len, byte: 170u8 };
+    discard(log_append(l, s, raw entry(v)) ?! UnexpectedError);
+    pass NIL;
+};
+
+func:batch_matches = bool(Log->:l, int64:idx, int32:max, int64:count,
+                          int64:bytes) never fails {
+    List<Entry>:batch = log_batch_copy(l, idx, max) ?! UnexpectedError;
+    if (batch.count != count) { pass false; }
+    for (int64:i in 0i64...count) {
+        if (batch[i].id != idx + i) { pass false; }
+    }
+    buffer:packed = raw entries_pack(@batch);
+    pass packed.len == bytes;
+};
+
+func:test_batch_bounds = int32() never fails {
+    Limits:lim = Limits{ max_batch: 8i32, max_payload: 36i64,
+                         max_snapshot: 64i64, max_nodes: 1i32 };
+    Log:l = raw log_new(lim);
+    Store:s = raw store_new(lim);
+    drop append_fixture(@l, @s, 1i64, 3i64);
+    drop append_fixture(@l, @s, 2i64, 3i64);
+    drop append_fixture(@l, @s, 3i64, 4i64);
+    drop append_fixture(@l, @s, 4i64, 0i64);
+    drop append_fixture(@l, @s, 5i64, 36i64);
+    drop append_fixture(@l, @s, 6i64, 0i64);
+    if (!(raw batch_matches(@l, 1i64, 8i32, 2i64, 64i64))) { pass 20i32; }
+    if (!(raw batch_matches(@l, 2i64, 8i32, 1i64, 32i64))) { pass 21i32; }
+    if (!(raw batch_matches(@l, 3i64, 8i32, 2i64, 62i64))) { pass 22i32; }
+    if (!(raw batch_matches(@l, 5i64, 8i32, 0i64, 0i64))) { pass 23i32; }
+    if (!(raw batch_matches(@l, 7i64, 8i32, 0i64, 0i64))) { pass 24i32; }
+    if (!(raw batch_matches(@l, 1i64, 0i32, 0i64, 0i64))) { pass 25i32; }
+
+    lim.max_batch = 2i32;
+    lim.max_snapshot = 256i64;
+    Log:count_log = raw log_new(lim);
+    Store:count_store = raw store_new(lim);
+    for (int64:i in 1i64..4i64) { drop append_fixture(@count_log, @count_store, i, 1i64); }
+    if (!(raw batch_matches(@count_log, 1i64, 9i32, 2i64, 60i64))) { pass 26i32; }
+    if (!(raw batch_matches(@count_log, 2i64, 1i32, 1i64, 30i64))) { pass 27i32; }
+    pass 0i32;
+};
+
+func:test_log_delete_failed_pop = int32() never fails {
+    Limits:lim = Limits{ max_batch: 8i32, max_payload: 16i64,
+                         max_snapshot: 256i64, max_nodes: 1i32 };
+    Log:l = raw log_new(lim);
+    Store:s = raw store_new(lim);
+    List<ModelEntry>:model = raw list_init::<ModelEntry>(0i64);
+    for (int64:i in 1i64..6i64) {
+        ModelEntry:v = ModelEntry{ id: i, term: i, len: i, byte: 170u8 };
+        discard(log_append(@l, @s, raw entry(v)) ?! UnexpectedError);
+        drop list_push(@model, v);
+    }
+
+    drop store_fail_after(@s, 2i64);
+    Result<NIL>:bad_idx = log_delete_from(@l, @s, 7i64);
+    if (bad_idx.is_error) {
+        if (bad_idx.err != LogRange) { pass 30i32; }
+    } else {
+        pass 30i32;
+    }
+    Result<NIL>:failed = log_delete_from(@l, @s, 2i64);
+    if (failed.is_error) {
+        if (failed.err != StoreFailed) { pass 31i32; }
+    } else {
+        pass 31i32;
+    }
+    drop list_truncate(@model, 4i64);
+    if (raw check_model(@l, @s, @model, 0i64, 0i64) != 0i32) { pass 32i32; }
+
+    discard(log_delete_from(@l, @s, 2i64) ?! UnexpectedError);
+    drop list_truncate(@model, 1i64);
+    ModelEntry:replacement = ModelEntry{ id: 99i64, term: 7i64, len: 3i64, byte: 63u8 };
+    discard(log_append(@l, @s, raw entry(replacement)) ?! UnexpectedError);
+    drop list_push(@model, replacement);
+    pass raw check_model(@l, @s, @model, 0i64, 0i64);
+};
+
+func:test_log_compact_and_grow = int32() never fails {
+    Limits:lim = Limits{ max_batch: 128i32, max_payload: 16i64,
+                         max_snapshot: 8192i64, max_nodes: 1i32 };
+    Log:l = raw log_new(lim);
+    Store:s = raw store_new(lim);
+    for (int64:i in 1i64..96i64) { drop append_fixture(@l, @s, i, 3i64); }
+    drop save_floor(@s, 37i64, 37i64, true);
+    drop log_drop_to(@l, 37i64, 37i64);
+    for (int64:i in 97i64..128i64) { drop append_fixture(@l, @s, i, 3i64); }
+    if (!(raw batch_matches(@l, 38i64, 128i32, 91i64, 2912i64))) { pass 40i32; }
+    drop save_floor(@s, 128i64, 128i64, true);
+    drop log_drop_to(@l, 128i64, 128i64);
+    if (raw log_current_idx(@l) != 128i64 || raw log_count(@l) != 0i64 ||
+        (log_term_at(@l, 128i64) ?! UnexpectedError) != 128i64) { pass 41i32; }
+
+    // An installed snapshot can set the floor beyond the old tail.
+    int64:base = 9223372036854775806i64;
+    drop save_floor(@s, base, 9i64, false);
+    drop log_drop_all(@l, base, 9i64);
+    drop append_fixture(@l, @s, base + 1i64, 1i64);
+    if (raw log_current_idx(@l) != base + 1i64 ||
+        !(raw batch_matches(@l, base + 1i64, 128i32, 1i64, 30i64))) { pass 42i32; }
+    discard(log_delete_from(@l, @s, base + 1i64) ?! UnexpectedError);
+    if (!(raw batch_matches(@l, base + 1i64, 128i32, 0i64, 0i64))) { pass 43i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 90i32; }
+    uint8:scenario = argv[1i64].ptr[0i64];
+    if (scenario == 98u8) { exit raw test_batch_bounds(); }          // b
+    if (scenario == 112u8) { exit raw test_log_delete_failed_pop(); } // p
+    if (scenario == 103u8) { exit raw test_log_compact_and_grow(); }  // g
+    if (scenario >= 48u8 && scenario <= 55u8) {
+        fixed int64[8]:seeds = [0i64, 1i64, 2i64, -1i64, 42i64, 17702i64,
+                                4294967296i64, -9223372036854775807i64];
+        exit raw fuzz(seeds[(scenario => int64) - 48i64], 512i64);
+    }
+    exit 90i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (UnexpectedError) { exit 100i32; },
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed) { exit 101i32; },
+        (IntOverflow, DivByZero, DivOverflow, OutOfBounds, HeapOom, HeapBadRequest,
+         WildLeak, StackExhausted, MachineFault, Unreachable, DecreasesViolated,
+         LimitViolated) { exit 102i32; },
+        (*) { exit 103i32; }
+    }
+    exit 103i32;
+};
