@@ -1,0 +1,195 @@
+mod:log_seam;
+use "./src/common/raft_common.npk".{Entry, EntryKind, Member, LogRange,
+    BadConfig, OverLimit, StoreFailed};
+use "./src/store/raft_store.npk".{Store, store_new, store_save_snapshot};
+use "./src/log/raft_log.npk".{Log, log_new, log_count, log_current_idx,
+    log_append, log_delete_from, log_drop_to, log_drop_all,
+    log_get_copy, log_batch_copy, log_term_at};
+
+error:ValidCall;
+
+// The oracle stores only the serial numbers of the submitted fixtures.
+struct:Model = { List<int64>:live; int64:base; int64:base_term; };
+
+func:fixture = Entry(int64:serial) never fails {
+    int64:term = 4i64 + serial / 2i64;
+    if (serial % 4i64 == 0i64) {
+        pass Entry{ term: term, id: 0i64, kind: EntryKind.AddNonVoting,
+                    node: 3i32, data: buffer_new(0i64) };
+    }
+    if (serial % 4i64 == 3i64) {
+        pass Entry{ term: term, id: 0i64, kind: EntryKind.NoOp,
+                    node: 0i32, data: buffer_new(0i64) };
+    }
+    buffer:data = buffer_new(8i64);
+    // The traces use small positive serials. Preserve that range before narrowing.
+    if (serial >= 1i64 && serial <= 254i64) { data[0i64] = serial =>! uint8; }
+    data[7i64] = 255u8;
+    pass Entry{ term: term, id: 4294967296i64 + serial, kind: EntryKind.Normal,
+                node: 0i32, data: move(data) };
+};
+
+func:matches = bool(Entry->:actual, int64:serial) never fails {
+    Entry:expected = raw fixture(serial);
+    if (actual.term != expected.term || actual.id != expected.id ||
+        actual.kind != expected.kind || actual.node != expected.node ||
+        actual.data.len != expected.data.len) { pass false; }
+    for (int64:i in 0i64...expected.data.len) {
+        if (actual.data[i] != expected.data[i]) { pass false; }
+    }
+    pass true;
+};
+
+// Inspect every live index, including batches that start in the middle,
+// stop at the count cap, run short at the tail, or start one past it.
+func:check_state = int32(Log->:log, Store->:store, Model->:model) never fails {
+    int64:n = model.live.count;
+    if (raw log_count(log) != n) { pass 10i32; }
+    if (raw log_current_idx(log) != model.base + n) { pass 11i32; }
+    if (log.base != model.base || log.base_term != model.base_term) { pass 12i32; }
+    // R3: even with zero live entries the snapshot term is election evidence.
+    int64:floor_term = log_term_at(log, model.base) ?! ValidCall;
+    if (floor_term != model.base_term) { pass 13i32; }
+    if (store.base != model.base || store.entries.count != n) { pass 14i32; }
+    for (int64:i in 0i64...n) {
+        int64:idx = model.base + 1i64 + i;
+        int64:serial = model.live[i];
+        int64:term = log_term_at(log, idx) ?! ValidCall;
+        Entry:copy = log_get_copy(log, idx) ?! ValidCall;
+        if (!(raw matches(@copy, serial))) { pass 15i32; }
+        if (term != copy.term) { pass 16i32; }
+        if (!(raw matches(@store.entries[i], serial))) { pass 17i32; }
+        // An owned get result can be edited. The batch below must still
+        // see the original bytes after this copy has gone out of scope.
+        if (copy.data.len > 0i64) { copy.data[0i64] = 255u8; }
+    }
+    for (int64:i in 0i64..n) {
+        int64:idx = model.base + 1i64 + i;
+        List<Entry>:batch = log_batch_copy(log, idx, 3i32) ?! ValidCall;
+        int64:want = is (n - i < 3i64) : n - i : 3i64;
+        if (batch.count != want) { pass 18i32; }
+        for (int64:j in 0i64...want) {
+            if (!(raw matches(@batch[j], model.live[i + j]))) { pass 19i32; }
+        }
+        if (want > 0i64 && batch[0i64].data.len > 0i64) {
+            batch[0i64].data[0i64] = 255u8;
+            Entry:again = log_get_copy(log, idx) ?! ValidCall;
+            if (!(raw matches(@again, model.live[i]))) { pass 20i32; }
+        }
+    }
+    pass 0i32;
+};
+
+func:check_range = int32(Log->:log, Store->:store, Model->:model) never fails {
+    int64:base = model.base;
+    int64:last = base + model.live.count;
+    int64[4]:outside = [base - 1i64, base, last + 1i64, last + 2i64];
+    for (int64:i in 0i64...4i64) {
+        int64:idx = outside[i];
+        Result<Entry>:entry = log_get_copy(log, idx);
+        if (!entry.is_error) { pass 30i32; }
+        if (entry.err != LogRange) { pass 31i32; }
+        if (idx != base) {
+            Result<int64>:term = log_term_at(log, idx);
+            if (!term.is_error) { pass 32i32; }
+            if (term.err != LogRange) { pass 33i32; }
+        }
+        if (idx != last + 1i64) {
+            Result<List<Entry>>:batch = log_batch_copy(log, idx, 3i32);
+            if (!batch.is_error) { pass 34i32; }
+            if (batch.err != LogRange) { pass 35i32; }
+            Result<NIL>:del = log_delete_from(log, store, idx);
+            if (!del.is_error) { pass 36i32; }
+            if (del.err != LogRange) { pass 37i32; }
+            int32:status = raw check_state(log, store, model);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
+
+func:save_snapshot = NIL(Store->:store, int64:idx, int64:term, bool:keep) never fails {
+    List<Member>:members = raw list_init::<Member>(1i64);
+    drop list_push(@members, Member{ id: 1i32, voting: true, active: true,
+                                    voting_committed: true, addition_committed: true });
+    discard(store_save_snapshot(store, idx, term, move(members), buffer_new(0i64), keep) ?! ValidCall);
+    pass;
+};
+
+func:main = int32(cstring[]:argv) {
+    Log:log = raw log_new();
+    Store:store = raw store_new();
+    Model:model = Model{ live: raw list_init::<int64>(1i64), base: 0i64, base_term: 0i64 };
+    int64:serial = 0i64;
+    int32:status = raw check_state(@log, @store, @model);
+    if (status != 0i32) { exit status; }
+    for (int64:step in 1i64...argv.len) {
+        if (argv[step].len < 1i64) { exit 99i32; }
+        uint8:op = argv[step].ptr[0i64];
+        if (op == ('a' => uint8) && argv[step].len == 1i64) {
+            serial += 1i64;
+            if (serial > 254i64) { exit 99i32; }
+            Entry:e = raw fixture(serial);
+            discard(log_append(@log, @store, move(e)) ?! ValidCall);
+            drop list_push(@model.live, serial);
+        } else if ((op == ('d' => uint8) || op == ('k' => uint8)) && argv[step].len == 2i64) {
+            uint8:digit = argv[step].ptr[1i64];
+            if (digit < 48u8 || digit > 57u8) { exit 99i32; }
+            int64:n = (digit - 48u8) => int64;
+            if (n > model.live.count) { exit 99i32; }
+            int64:idx = model.base + n;
+            if (op == ('d' => uint8)) {
+                if (n == 0i64) { exit 99i32; }
+                discard(log_delete_from(@log, @store, idx) ?! ValidCall);
+                int64:removed = model.live.count - n + 1i64;
+                for (int64:j in 0i64...removed) { discard(raw list_pop(@model.live)); }
+            } else {
+                int64:term = model.base_term;
+                if (n > 0i64) {
+                    Entry:point = raw fixture(model.live[n - 1i64]);
+                    term = point.term;
+                }
+                drop save_snapshot(@store, idx, term, true);
+                drop log_drop_to(@log, idx, term);
+                for (int64:j in 0i64...n) { discard(raw list_remove(@model.live, 0i64)); }
+                model.base = idx;
+                model.base_term = term;
+            }
+        } else if (op == ('x' => uint8) && argv[step].len == 1i64) {
+            // Install a point beyond the tail, including beyond 32-bit indexes.
+            int64:idx = model.base + model.live.count + 4294967299i64;
+            int64:term = 4i64 + serial / 2i64;
+            drop save_snapshot(@store, idx, term, false);
+            drop log_drop_all(@log, idx, term);
+            model.live = raw list_init::<int64>(1i64);
+            model.base = idx;
+            model.base_term = term;
+        } else if (op == ('r' => uint8) && argv[step].len == 1i64) {
+            status = raw check_range(@log, @store, @model);
+            if (status != 0i32) { exit status; }
+        } else if (op == ('c' => uint8) && argv[step].len == 1i64) {
+            if (model.base == 0i64 || model.live.count != 0i64 ||
+                model.base_term == 0i64) { exit 99i32; }
+            // CONTROL: plant the wrong expectation for a fully compacted log.
+            int64:term = log_term_at(@log, model.base) ?! ValidCall;
+            if (term != 0i64) { exit 90i32; }
+        } else {
+            exit 99i32;
+        }
+        status = raw check_state(@log, @store, @model);
+        if (status != 0i32) { exit status; }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (ValidCall) { exit 200i32; },
+        (BadConfig, OverLimit, LogRange, StoreFailed) { exit 201i32; },
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, HeapOom,
+         HeapBadRequest, WildLeak, StackExhausted, MachineFault, Unreachable,
+         DecreasesViolated, LimitViolated) { exit 202i32; },
+        (*) { exit 203i32; }
+    }
+    exit 203i32;
+};
