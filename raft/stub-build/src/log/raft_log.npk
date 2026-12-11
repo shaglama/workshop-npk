@@ -10,11 +10,12 @@ pub struct:Log = {
     List<Entry>:entries;
     int64:base;
     int64:base_term;
+    Limits:limits;
 };
 
-pub func:log_new = Log() never fails {
+pub func:log_new = Log(Limits:lim) never fails {
     pass Log{ entries: raw list_init::<Entry>(4i64), base: 0i64,
-              base_term: 0i64 };
+              base_term: 0i64, limits: lim };
 };
 
 pub func:log_count = int64(Log->:l) never fails {
@@ -26,6 +27,7 @@ pub func:log_current_idx = int64(Log->:l) never fails {
 };
 
 pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e) {
+    if (e.data.len > l.limits.max_payload) { fail OverLimit; }
     relay store_offer(s, @e, l.base + l.entries.count + 1i64);
     drop list_push(@l.entries, move(e));
     pass NIL;
@@ -66,7 +68,7 @@ pub func:log_term_at = int64(Log->:l, int64:idx) {
 };
 
 pub func:log_delete_from = NIL(Log->:l, Store->:s, int64:idx) {
-    if (idx <= l.base || idx > l.base + l.entries.count + 1i64) {
+    if (idx <= l.base || idx > l.base + l.entries.count) {
         fail LogRange;
     }
     while (l.base + l.entries.count >= idx) decreases l.entries.count {

@@ -46,14 +46,17 @@ pub struct:Store = {
     int64:snap_term;
     List<Member>:snap_members;
     buffer:snap_data;
+    Limits:limits;
+    int64:fail_after;
 };
 
-pub func:store_new = Store() never fails {
+pub func:store_new = Store(Limits:lim) never fails {
     pass Store{ term: 0i64, vote: -1i32,
                 entries: raw list_init::<Entry>(4i64), base: 0i64,
                 has_snapshot: false, snap_idx: 0i64, snap_term: 0i64,
                 snap_members: raw list_init::<Member>(4i64),
-                snap_data: buffer_new(0i64) };
+                snap_data: buffer_new(0i64),
+                limits: lim, fail_after: -1i64 };
 };
 
 pub func:store_image = Store(Store->:s) never fails {
@@ -67,26 +70,47 @@ pub func:store_image = Store(Store->:s) never fails {
                 base: s.base, has_snapshot: s.has_snapshot,
                 snap_idx: s.snap_idx, snap_term: s.snap_term,
                 snap_members: raw store_copy_members(@s.snap_members),
-                snap_data: raw store_copy_buffer(s.snap_data) };
+                snap_data: raw store_copy_buffer(s.snap_data),
+                limits: s.limits, fail_after: s.fail_after };
+};
+
+pub func:store_check_arm = bool(Store->:s) never fails {
+    if (s.fail_after < 0i64) { pass false; }
+    if (s.fail_after == 0i64) {
+        s.fail_after = -1i64;
+        pass true;
+    }
+    s.fail_after = s.fail_after - 1i64;
+    pass false;
+};
+
+pub func:store_fail_after = NIL(Store->:s, int64:writes)
+    never fails {
+    s.fail_after = writes;
+    pass NIL;
 };
 
 pub func:persist_term = NIL(Store->:s, int64:term) {
+    if (raw store_check_arm(s)) { fail StoreFailed; }
     s.term = term;
     s.vote = -1i32;
     pass NIL;
 };
 
 pub func:persist_vote = NIL(Store->:s, int32:vote) {
+    if (raw store_check_arm(s)) { fail StoreFailed; }
     s.vote = vote;
     pass NIL;
 };
 
 pub func:store_offer = NIL(Store->:s, Entry->:e, int64:idx) {
+    if (raw store_check_arm(s)) { fail StoreFailed; }
     drop list_push(@s.entries, raw store_copy_entry(e));
     pass NIL;
 };
 
 pub func:store_pop = NIL(Store->:s) {
+    if (raw store_check_arm(s)) { fail StoreFailed; }
     if (s.entries.count > 0i64) {
         discard(raw list_pop(@s.entries));
     }
@@ -98,6 +122,8 @@ pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx,
                                    move List<Member>:members,
                                    move buffer:data,
                                    bool:keep_tail) {
+    if (raw store_check_arm(s)) { fail StoreFailed; }
+    if (data.len > s.limits.max_snapshot) { fail OverLimit; }
     if (keep_tail) {
         // Drop the mirrored entries the point covers: entries[i]
         // is index base+1+i, so the covered prefix is
