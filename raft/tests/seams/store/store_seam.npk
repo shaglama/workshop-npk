@@ -1,0 +1,301 @@
+mod:store_seam;
+use "./src/common/raft_common.npk".{Entry, EntryKind, Member, StoreFailed,
+    OverLimit, BadConfig, LogRange};
+use "./src/store/raft_store.npk".{Store, store_new, store_image,
+    persist_term, persist_vote, store_offer, store_pop, store_save_snapshot};
+
+error:UnexpectedRefusal;
+
+func:bytes = buffer(uint8:tag) never fails {
+    buffer:data = buffer_new(3i64);
+    data[0i64] = tag;
+    data[1i64] = 0u8;
+    data[2i64] = 255u8;
+    pass data;
+};
+
+func:has_bytes = bool(buffer:data, uint8:tag) never fails {
+    pass data.len == 3i64 && data[0i64] == tag &&
+         data[1i64] == 0u8 && data[2i64] == 255u8;
+};
+
+func:normal = Entry(int64:term, int64:id, uint8:tag) never fails {
+    pass Entry{ term: term, id: id, kind: EntryKind.Normal,
+                node: 0i32, data: raw bytes(tag) };
+};
+
+func:change = Entry(int64:term, EntryKind:kind, int32:node) never fails {
+    pass Entry{ term: term, id: 0i64, kind: kind, node: node,
+                data: buffer_new(0i64) };
+};
+
+func:is_normal = bool(Entry->:e, int64:term, int64:id, uint8:tag) never fails {
+    pass e.term == term && e.id == id && e.kind == EntryKind.Normal &&
+         e.node == 0i32 && (raw has_bytes(e.data, tag));
+};
+
+func:is_change = bool(Entry->:e, int64:term, EntryKind:kind, int32:node) never fails {
+    pass e.term == term && e.kind == kind && e.node == node && e.data.len == 0i64;
+};
+
+func:members = List<Member>(int32:other) never fails {
+    List<Member>:out = raw list_init::<Member>(2i64);
+    drop list_push(@out, Member{ id: 1i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true });
+    drop list_push(@out, Member{ id: other, voting: false, active: false,
+        voting_committed: false, addition_committed: true });
+    pass out;
+};
+
+func:is_snapshot = bool(Store->:img, int64:point, int64:term,
+                        int32:other, uint8:tag) never fails {
+    if (!img.has_snapshot || img.base != point || img.snap_idx != point ||
+        img.snap_term != term || img.snap_members.count != 2i64 ||
+        !(raw has_bytes(img.snap_data, tag))) { pass false; }
+    Member:first = img.snap_members[0i64];
+    Member:second = img.snap_members[1i64];
+    pass first.id == 1i32 && first.voting && first.active &&
+         first.voting_committed && first.addition_committed &&
+         second.id == other && !second.voting && !second.active &&
+         !second.voting_committed && second.addition_committed;
+};
+
+func:is_fresh = bool(Store->:img) never fails {
+    pass img.term == 0i64 && img.vote == -1i32 && img.base == 0i64 &&
+         img.entries.count == 0i64 && !img.has_snapshot;
+};
+
+func:durability = int32(bool:control) never fails {
+    Store:disk = raw store_new();
+    Store:fresh = raw store_image(@disk);
+    if (!(raw is_fresh(@fresh))) { pass 10i32; }
+
+    // CONTROL: deliberately expect a term of 1 in a fresh image.
+    if (control && fresh.term != 1i64) { pass 90i32; }
+
+    discard(persist_term(@disk, 4i64) ?! UnexpectedRefusal);
+    Store:raised = raw store_image(@disk);
+    if (raised.term != 4i64 || raised.vote != -1i32) { pass 11i32; }
+
+    discard(persist_vote(@disk, 2i32) ?! UnexpectedRefusal);
+    Store:voted = raw store_image(@disk);
+    if (voted.term != 4i64 || voted.vote != 2i32) { pass 12i32; }
+
+    {
+        Entry:first = raw normal(4i64, 101i64, 17u8);
+        discard(store_offer(@disk, @first, 1i64) ?! UnexpectedRefusal);
+        Store:offered = raw store_image(@disk);
+        if (offered.base != 0i64 || offered.entries.count != 1i64 ||
+            !(raw is_normal(@offered.entries[0i64], 4i64, 101i64, 17u8))) { pass 13i32; }
+        first.data[0i64] = 99u8;
+    }
+    Store:after_caller = raw store_image(@disk);
+    if (after_caller.entries.count != 1i64 ||
+        !(raw is_normal(@after_caller.entries[0i64], 4i64, 101i64, 17u8))) { pass 14i32; }
+
+    Entry:second = raw change(4i64, EntryKind.AddNonVoting, 7i32);
+    discard(store_offer(@disk, @second, 2i64) ?! UnexpectedRefusal);
+    Store:two = raw store_image(@disk);
+    if (two.term != 4i64 || two.vote != 2i32 || two.base != 0i64 ||
+        two.has_snapshot || two.entries.count != 2i64 ||
+        !(raw is_normal(@two.entries[0i64], 4i64, 101i64, 17u8)) ||
+        !(raw is_change(@two.entries[1i64], 4i64, EntryKind.AddNonVoting, 7i32))) { pass 15i32; }
+
+    // A term increase clears the old vote in the same visible image.
+    discard(persist_term(@disk, 8i64) ?! UnexpectedRefusal);
+    Store:cleared = raw store_image(@disk);
+    if (cleared.term != 8i64 || cleared.vote != -1i32 ||
+        cleared.base != 0i64 || cleared.entries.count != 2i64 ||
+        cleared.has_snapshot ||
+        !(raw is_normal(@cleared.entries[0i64], 4i64, 101i64, 17u8)) ||
+        !(raw is_change(@cleared.entries[1i64], 4i64, EntryKind.AddNonVoting, 7i32))) { pass 16i32; }
+
+    discard(store_pop(@disk) ?! UnexpectedRefusal);
+    Store:popped = raw store_image(@disk);
+    if (popped.base != 0i64 || popped.entries.count != 1i64 ||
+        !(raw is_normal(@popped.entries[0i64], 4i64, 101i64, 17u8))) { pass 17i32; }
+    discard(store_pop(@disk) ?! UnexpectedRefusal);
+    Store:empty = raw store_image(@disk);
+    if (empty.term != 8i64 || empty.vote != -1i32 || empty.base != 0i64 ||
+        empty.has_snapshot || empty.entries.count != 0i64) { pass 18i32; }
+    pass 0i32;
+};
+
+func:keep_tail = int32() never fails {
+    Store:disk = raw store_new();
+    discard(persist_term(@disk, 12i64) ?! UnexpectedRefusal);
+    discard(persist_vote(@disk, 3i32) ?! UnexpectedRefusal);
+    Entry:first = raw normal(5i64, 201i64, 21u8);
+    Entry:second = raw change(6i64, EntryKind.AddNonVoting, 7i32);
+    Entry:third = raw normal(7i64, 203i64, 23u8);
+    Entry:fourth = raw change(8i64, EntryKind.AddVoting, 7i32);
+    discard(store_offer(@disk, @first, 1i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @second, 2i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @third, 3i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @fourth, 4i64) ?! UnexpectedRefusal);
+
+    List<Member>:at_two = raw members(7i32);
+    buffer:data_two = raw bytes(42u8);
+    discard(store_save_snapshot(@disk, 2i64, 6i64, move(at_two), move(data_two), true)
+        ?! UnexpectedRefusal);
+    Store:old_image = raw store_image(@disk);
+    // One image immediately after save must contain the new base and its live suffix.
+    if (!(raw is_snapshot(@old_image, 2i64, 6i64, 7i32, 42u8)) ||
+        old_image.term != 12i64 || old_image.vote != 3i32 ||
+        old_image.entries.count != 2i64 ||
+        !(raw is_normal(@old_image.entries[0i64], 7i64, 203i64, 23u8)) ||
+        !(raw is_change(@old_image.entries[1i64], 8i64, EntryKind.AddVoting, 7i32))) { pass 20i32; }
+
+    // An image owns both byte buffers and the membership list.
+    old_image.entries[0i64].data[0i64] = 77u8;
+    old_image.snap_data[0i64] = 78u8;
+    old_image.snap_members[1i64].id = 9i32;
+    Store:independent = raw store_image(@disk);
+    if (!(raw is_snapshot(@independent, 2i64, 6i64, 7i32, 42u8)) ||
+        independent.entries.count != 2i64 ||
+        !(raw is_normal(@independent.entries[0i64], 7i64, 203i64, 23u8)) ||
+        !(raw is_change(@independent.entries[1i64], 8i64, EntryKind.AddVoting, 7i32))) { pass 21i32; }
+
+    // Advancing from base 2 to 3 removes one entry and leaves index 4 live.
+    List<Member>:at_three = raw members(9i32);
+    buffer:data_three = raw bytes(43u8);
+    discard(store_save_snapshot(@disk, 3i64, 7i64, move(at_three), move(data_three), true)
+        ?! UnexpectedRefusal);
+    Store:new_image = raw store_image(@disk);
+    if (!(raw is_snapshot(@new_image, 3i64, 7i64, 9i32, 43u8)) ||
+        new_image.term != 12i64 || new_image.vote != 3i32 ||
+        new_image.entries.count != 1i64 ||
+        !(raw is_change(@new_image.entries[0i64], 8i64, EntryKind.AddVoting, 7i32))) { pass 22i32; }
+    if (!(raw is_snapshot(@independent, 2i64, 6i64, 7i32, 42u8)) ||
+        independent.entries.count != 2i64 ||
+        !(raw is_normal(@independent.entries[0i64], 7i64, 203i64, 23u8)) ||
+        !(raw is_change(@independent.entries[1i64], 8i64, EntryKind.AddVoting, 7i32))) { pass 23i32; }
+    pass 0i32;
+};
+
+func:discard_tail = int32() never fails {
+    Store:disk = raw store_new();
+    discard(persist_term(@disk, 15i64) ?! UnexpectedRefusal);
+    discard(persist_vote(@disk, 4i32) ?! UnexpectedRefusal);
+    Entry:first = raw normal(6i64, 301i64, 31u8);
+    Entry:second = raw normal(7i64, 302i64, 32u8);
+    Entry:third = raw normal(7i64, 303i64, 33u8);
+    discard(store_offer(@disk, @first, 1i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @second, 2i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @third, 3i64) ?! UnexpectedRefusal);
+
+    // Point 2 has a different term. Discard includes the entry above the point.
+    List<Member>:at_two = raw members(4i32);
+    buffer:data_two = raw bytes(52u8);
+    discard(store_save_snapshot(@disk, 2i64, 6i64, move(at_two), move(data_two), false)
+        ?! UnexpectedRefusal);
+    Store:installed = raw store_image(@disk);
+    if (!(raw is_snapshot(@installed, 2i64, 6i64, 4i32, 52u8)) ||
+        installed.term != 15i64 || installed.vote != 4i32 ||
+        installed.entries.count != 0i64) { pass 30i32; }
+
+    Entry:replacement = raw normal(15i64, 304i64, 34u8);
+    discard(store_offer(@disk, @replacement, 3i64) ?! UnexpectedRefusal);
+    Store:resumed = raw store_image(@disk);
+    if (!(raw is_snapshot(@resumed, 2i64, 6i64, 4i32, 52u8)) ||
+        resumed.entries.count != 1i64 ||
+        !(raw is_normal(@resumed.entries[0i64], 15i64, 304i64, 34u8))) { pass 31i32; }
+
+    // A lagging follower can also install a point beyond its current log.
+    List<Member>:at_seven = raw members(5i32);
+    buffer:data_seven = raw bytes(57u8);
+    discard(store_save_snapshot(@disk, 7i64, 15i64, move(at_seven), move(data_seven), false)
+        ?! UnexpectedRefusal);
+    Store:advanced = raw store_image(@disk);
+    if (!(raw is_snapshot(@advanced, 7i64, 15i64, 5i32, 57u8)) ||
+        advanced.term != 15i64 || advanced.vote != 4i32 ||
+        advanced.entries.count != 0i64) { pass 32i32; }
+    pass 0i32;
+};
+
+func:restart_fixture = Store(bool:with_snapshot) never fails {
+    Store:disk = raw store_new();
+    discard(persist_term(@disk, 10i64) ?! UnexpectedRefusal);
+    discard(persist_vote(@disk, 2i32) ?! UnexpectedRefusal);
+    Entry:first = raw normal(6i64, 401i64, 61u8);
+    Entry:add = raw change(7i64, EntryKind.AddNonVoting, 8i32);
+    Entry:promote = raw change(8i64, EntryKind.AddVoting, 8i32);
+    Entry:command = raw normal(9i64, 404i64, 64u8);
+    discard(store_offer(@disk, @first, 1i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @add, 2i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @promote, 3i64) ?! UnexpectedRefusal);
+    discard(store_offer(@disk, @command, 4i64) ?! UnexpectedRefusal);
+    if (with_snapshot) {
+        List<Member>:m = raw members(2i32);
+        buffer:d = raw bytes(71u8);
+        discard(store_save_snapshot(@disk, 1i64, 6i64, move(m), move(d), true)
+            ?! UnexpectedRefusal);
+    }
+    // The original store and offered entries leave scope here.
+    pass raw store_image(@disk);
+};
+
+func:has_restart_prefix = bool(Store->:img, bool:with_snapshot, int64:last_idx) never fails {
+    if (img.term != 10i64 || img.vote != 2i32) { pass false; }
+    if (with_snapshot) {
+        if (!(raw is_snapshot(img, 1i64, 6i64, 2i32, 71u8))) { pass false; }
+    } else {
+        if (img.has_snapshot || img.base != 0i64) { pass false; }
+    }
+    if (img.entries.count != last_idx - img.base) { pass false; }
+    if (!with_snapshot &&
+        !(raw is_normal(@img.entries[0i64], 6i64, 401i64, 61u8))) { pass false; }
+
+    // Replay reads the entries at absolute indexes 2, 3 and 4.
+    int64:offset = 2i64 - img.base - 1i64;
+    pass (raw is_change(@img.entries[offset], 7i64, EntryKind.AddNonVoting, 8i32)) &&
+         (raw is_change(@img.entries[offset + 1i64], 8i64, EntryKind.AddVoting, 8i32)) &&
+         (raw is_normal(@img.entries[offset + 2i64], 9i64, 404i64, 64u8));
+};
+
+func:restart = int32(move Store:recovered, bool:with_snapshot) never fails {
+    if (!(raw has_restart_prefix(@recovered, with_snapshot, 4i64))) { pass 40i32; }
+
+    // Section 2 reload reads the image. The existing suffix is never re-offered.
+    Store:replayed = raw store_image(@recovered);
+    if (!(raw has_restart_prefix(@replayed, with_snapshot, 4i64))) { pass 41i32; }
+
+    Entry:next = raw normal(10i64, 405i64, 65u8);
+    discard(store_offer(@recovered, @next, 5i64) ?! UnexpectedRefusal);
+    Store:continued = raw store_image(@recovered);
+    if (!(raw has_restart_prefix(@continued, with_snapshot, 5i64)) ||
+        !(raw is_normal(@continued.entries[4i64 - continued.base], 10i64, 405i64, 65u8))) {
+        pass 42i32;
+    }
+    if (!(raw has_restart_prefix(@replayed, with_snapshot, 4i64))) { pass 43i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    uint8:scenario = argv[1i64].ptr[0i64];
+    if (scenario == ('d' => uint8)) { exit (raw durability(false)); }
+    if (scenario == ('c' => uint8)) { exit (raw durability(true)); }
+    if (scenario == ('k' => uint8)) { exit (raw keep_tail()); }
+    if (scenario == ('x' => uint8)) { exit (raw discard_tail()); }
+    if (scenario == ('b' => uint8) || scenario == ('s' => uint8)) {
+        bool:with_snapshot = scenario == ('s' => uint8);
+        Store:recovered = raw restart_fixture(with_snapshot);
+        exit (raw restart(move(recovered), with_snapshot));
+    }
+    exit 99i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (UnexpectedRefusal) { exit 200i32; },
+        (StoreFailed, OverLimit, BadConfig, LogRange) { exit 201i32; },
+        (OutOfBounds) { exit 202i32; },
+        (IntOverflow, DivByZero, DivOverflow) { exit 203i32; },
+        (HeapOom, HeapBadRequest) { exit 204i32; },
+        (WildLeak, StackExhausted, MachineFault, Unreachable,
+         DecreasesViolated, LimitViolated) { exit 205i32; },
+        (*) { exit 206i32; }
+    }
+    exit 206i32;
+};
