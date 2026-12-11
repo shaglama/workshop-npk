@@ -125,7 +125,9 @@ mod:raft_common;
 
 pub error:BadConfig;      // a Config/Limits value is unusable (election timeout 0,
                           // cluster of 0, a limit of 0 where 0 is meaningless,
-                          // a repeated bootstrap id, no voting member)
+                          // max_snapshot below max_payload plus the 29-byte
+                          // entry header, a repeated bootstrap id, no
+                          // voting member)
 pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before the
                           // data is stored or acted on; where a size is known
                           // without parsing, before unpacking
@@ -180,8 +182,13 @@ callable check could run on them before unpacking.)
 pub func:config_check = NIL(Config->:config);
     // Fails BadConfig on exactly the grounds the error's
     // declaration names — an election timeout of 0, a cluster
-    // of 0, a limit of 0 where 0 is meaningless, a repeated
-    // bootstrap id, no voting member — plus the id
+    // of 0, a limit of 0 where 0 is meaningless, max_snapshot
+    // below max_payload plus the 29-byte entry header (an
+    // entry accepted at the payload limit could then never
+    // be batched: batches are cut by payload plus 29 per
+    // entry against max_snapshot, §3, so replication would
+    // stall at that entry silently), a repeated bootstrap
+    // id, no voting member — plus the id
     // range stated above (ids are 1..max_nodes, 0 means
     // "none"), applied to the node's own id and to every
     // bootstrap member, and a heartbeat interval of 0,
@@ -758,7 +765,9 @@ pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e);
     // store_offer. On StoreFailed the entry is not appended and
     // the log is unchanged. May fail: StoreFailed, OverLimit
     // (payload over the log's max_payload, set at log_new;
-    // checked first).
+    // checked first). Index 2^63-1 is the last there is:
+    // appending past it stops the process (failsafe) and
+    // returns no error.
 
 pub func:log_get_copy = Entry(Log->:l, int64:idx);
     // An owned copy of the entry at idx — payload bytes copied

@@ -502,7 +502,18 @@ pub func:smin_clone = SmIn(SmIn->:m) never fails {
 // repeated (a membership is a set; a repeat could count one
 // node's vote twice), and a bootstrap with no voting member
 // (a cluster that can never elect — the cluster of 0 in
-// another form; the last two ruled by management, 2026-12-11).
+// another form; the last two ruled by management, 2026-12-11),
+// and max_snapshot below max_payload plus the 29-byte entry
+// header (an entry the log accepts at the payload limit could
+// then never be batched — batches are cut by payload plus 29
+// per entry against max_snapshot — so replication would stall
+// at that entry with no error anywhere; ruled by management
+// on Duet's log review finding 1, 2026-12-11). The comparison
+// is written as a subtraction, never max_payload + 29: the
+// addition would trap IntOverflow with max_payload near the
+// top of int64, and config_check must answer BadConfig there,
+// not stop the process. The subtraction cannot overflow:
+// max_snapshot is already known positive above.
 
 pub func:config_check = NIL(Config->:config) {
     if (config.election_ms <= 0i64) { fail BadConfig; }
@@ -510,6 +521,9 @@ pub func:config_check = NIL(Config->:config) {
     if (config.limits.max_batch <= 0i32) { fail BadConfig; }
     if (config.limits.max_payload <= 0i64) { fail BadConfig; }
     if (config.limits.max_snapshot <= 0i64) { fail BadConfig; }
+    if (config.limits.max_payload > config.limits.max_snapshot - 29i64) {
+        fail BadConfig;
+    }
     if (config.limits.max_nodes <= 0i32) { fail BadConfig; }
     if (config.id < 1i32) { fail BadConfig; }
     if (config.id > config.limits.max_nodes) { fail BadConfig; }
