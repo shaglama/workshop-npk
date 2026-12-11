@@ -33,7 +33,8 @@ INTERFACES.md §1.
    names — election timeout 0, cluster of 0, a limit of 0
    where 0 is meaningless — plus §1's stated id range
    1..max_nodes applied to the node's own id and every
-   bootstrap member, and a heartbeat interval of 0);
+   bootstrap member, and a heartbeat interval of 0, refused
+   as the port's choice — see the fix round below);
    `limits_check_payload`, `limits_check_batch`,
    `limits_check_snapshot`, `limits_check_nodes` (each fails
    OverLimit, negative sizes included). The batch byte cap
@@ -74,3 +75,65 @@ ea32b538…, npkrt.o sha256 97201721…)
   malformed cases the stub failed are now rejected. (Run
   with the census arms above added to the seam programs;
   see the census note.)
+
+## Fix round (2026-12-11, on Duet's review and management's ruling)
+
+Duet's review of this part (verdict: not yet SOUND) raised
+three medium findings and two lows; management ruled on
+the open grounds. All are settled here:
+
+- **Own id 0 (finding 1).** `config_check` tested
+  `config.id < 0`; 0 is §1's "none" and now fails BadConfig
+  (`< 1`), with a harness case (exit 104 if it ever passes
+  again).
+- **The receiver's order (finding 2).** Duet offered two
+  settlements; this round takes the second — signatures
+  unchanged, text corrected. An AppendEntries' entry count
+  and payload lengths are only known by parsing, so no
+  callable check could run on them "before unpacking". §1
+  (and §4) now say what a receiver actually does: unpack
+  first (unpack allocates no more than the received buffer
+  it was handed, so nothing is sized by an unchecked
+  claim), then run the batch/payload checks on the list
+  before storing or acting on it. Where a size is known
+  without parsing (an InstallSnapshot's byte and member
+  counts), the check still runs before unpacking, and §4's
+  refusal still precedes any store. The first option —
+  giving `entries_unpack` the Limits — was not taken: it
+  would diverge §1's signature from the stub build's, which
+  Sol's delivered seam suite compiles against.
+- **Malformed carried through (finding 3).** §4's
+  `node_on_peer` May-fail list, §5's handler-error bullets
+  and §7's census list now name Malformed.
+- **The heartbeat ground (finding 4).** The `request_ms`
+  check stays; §1, these notes and the code comment now
+  word it as the port's choice (in the C a 0 request
+  timeout is only a heartbeat on every periodic call).
+- **The bootstrap grounds (finding 5, management's
+  ruling).** A repeated bootstrap id now fails BadConfig
+  (a membership is a set; a repeat could count one node's
+  vote twice), and a bootstrap with no voting member fails
+  BadConfig (a cluster that can never elect). The node's
+  own id NOT being in bootstrap is not checked — a joining
+  node legitimately starts outside the founding membership
+  — and §1 now reads "self included, for a founding node".
+  Harness cases cover both new grounds (exits 105, 106).
+- **Nit.** The Malformed comment in the module now lists
+  the member-buffer ground too.
+- **RNG properties (finding 6) — recorded, not changed.**
+  The generator is the stub's, and its streams are the
+  contract's; §1 fixes determinism only. Two properties
+  are worth knowing before other parts depend on the
+  streams: seeds that agree mod 2^31 give identical
+  streams (so do seeds 0 and 1), and for an even bound the
+  result's parity strictly alternates (the result is
+  `state % bound` from a power-of-two-modulus LCG's low
+  bits). §7's per-node seed derivation should avoid the
+  colliding seeds. Changing the algorithm was outside this
+  round's rulings and would diverge the module from the
+  stub build's streams.
+- **Finding 9 (for §6's author, via management).** The
+  16 MiB batch cap counts payload bytes only; the encoded
+  batch at the cap is 16 MiB + 928 header bytes, so §6's
+  queue arithmetic should state what a queued message's
+  size is.

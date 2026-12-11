@@ -31,7 +31,9 @@ pub error:LogRange;
 pub error:Malformed;   // a packed buffer (the §1 encodings below) is not
                        // well-formed: a truncated header or record, a
                        // payload length that runs past the buffer's end,
-                       // a kind byte above 5, a flag byte above 1
+                       // a kind byte above 5, a flag byte above 1, or a
+                       // member buffer whose length is not a multiple
+                       // of 8
 
 pub struct:Limits = {
     int32:max_batch;
@@ -477,17 +479,30 @@ pub func:smin_clone = SmIn(SmIn->:m) never fails {
 // records the settlement). §1 declares the limits and OverLimit's
 // promise — "checked before allocation" — but named no callable
 // check, so the promise had no enforcement point. These are it.
-// A sender runs the batch/payload checks before packing; a
-// receiver runs them on what a message claims before unpacking
-// or storing; the store runs the snapshot check before taking
-// snapshot bytes. config_check is the same boundary for the
+// A sender runs the batch/payload checks before packing. A
+// receiver unpacks first — unpack allocates no more than the
+// received buffer it was handed — and runs the batch/payload
+// checks on the unpacked list before storing or acting on it;
+// where a size is known without parsing (an InstallSnapshot's
+// byte count and member count), the snapshot check runs before
+// unpacking. (Duet's review of this part, finding 2: the entry
+// count and payload lengths of an AppendEntries are only known
+// by parsing, so no callable check could run on them before
+// unpacking; the settlement is worded to what a receiver can
+// actually do.) config_check is the same boundary for the
 // configuration itself, failing BadConfig on exactly the grounds
 // §1 names: an election timeout of 0 (the C divides by it), a
 // cluster of 0, a limit of 0 where 0 is meaningless — plus the
 // id range §1 states (ids are 1..max_nodes, 0 means "none"),
 // applied to the node's own id and to every bootstrap member,
-// and a heartbeat interval of 0, which is unusable in the same
-// sense as an election timeout of 0.
+// a heartbeat interval of 0 (refused as the port's choice: in
+// the C a 0 request timeout only means a heartbeat on every
+// periodic call — wasteful, not broken — and the port refuses
+// it rather than run such a configuration), a bootstrap id
+// repeated (a membership is a set; a repeat could count one
+// node's vote twice), and a bootstrap with no voting member
+// (a cluster that can never elect — the cluster of 0 in
+// another form; the last two ruled by management, 2026-12-11).
 
 pub func:config_check = NIL(Config->:config) {
     if (config.election_ms <= 0i64) { fail BadConfig; }
@@ -496,19 +511,27 @@ pub func:config_check = NIL(Config->:config) {
     if (config.limits.max_payload <= 0i64) { fail BadConfig; }
     if (config.limits.max_snapshot <= 0i64) { fail BadConfig; }
     if (config.limits.max_nodes <= 0i32) { fail BadConfig; }
-    if (config.id < 0i32) { fail BadConfig; }
+    if (config.id < 1i32) { fail BadConfig; }
     if (config.id > config.limits.max_nodes) { fail BadConfig; }
     if (config.bootstrap.count <= 0i64) { fail BadConfig; }
     if (config.bootstrap.count > (config.limits.max_nodes => int64)) {
         fail BadConfig;
     }
     int64:i = 0i64;
+    bool:any_voter = false;
     while (i < config.bootstrap.count) decreases config.bootstrap.count - i {
         int32:mid = config.bootstrap[i].id;
         if (mid < 1i32) { fail BadConfig; }
         if (mid > config.limits.max_nodes) { fail BadConfig; }
+        if (config.bootstrap[i].voting) { any_voter = true; }
+        int64:j = 0i64;
+        while (j < i) decreases i - j {
+            if (config.bootstrap[j].id == mid) { fail BadConfig; }
+            j = j + 1i64;
+        }
         i = i + 1i64;
     }
+    if (!any_voter) { fail BadConfig; }
     pass NIL;
 };
 

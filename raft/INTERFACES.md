@@ -124,8 +124,11 @@ the seeded RNG, so no part imports another part for them.
 mod:raft_common;
 
 pub error:BadConfig;      // a Config/Limits value is unusable (election timeout 0,
-                          // cluster of 0, a limit of 0 where 0 is meaningless)
-pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before allocation
+                          // cluster of 0, a limit of 0 where 0 is meaningless,
+                          // a repeated bootstrap id, no voting member)
+pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before the
+                          // data is stored or acted on; where a size is known
+                          // without parsing, before unpacking
 pub error:StoreFailed;    // the store refused a durability operation
 pub error:LogRange;       // a log index outside the live range reached raft_log
 pub error:Malformed;      // a packed buffer (the encodings below) is not
@@ -145,7 +148,8 @@ pub struct:Config = {
     int64:seed;           // this node's RNG seed (derived from the run seed, §7)
     Limits:limits;
     List<Member>:bootstrap;
-                          // the static initial membership, self included.
+                          // the static initial membership, self included,
+                          // for a founding node.
                           // The base membership whenever the store image
                           // holds no snapshot: node_new starts from it and
                           // replays the log's membership entries on top
@@ -161,20 +165,33 @@ The Limits boundary (settled with the common part,
 BadConfig's grounds, but as first written no callable check
 existed — OverLimit's "checked before allocation" had no
 enforcement point. These functions are that boundary; a
-sender runs the batch and payload checks before packing, a
-receiver runs them on what a message claims before unpacking
-or storing, and the store runs the snapshot check before
-taking snapshot bytes:
+sender runs the batch and payload checks before packing. A
+receiver unpacks first — unpack allocates no more than the
+received buffer it was handed — and runs the batch and
+payload checks on the unpacked list before storing or
+acting on it; where a size is known without parsing (an
+InstallSnapshot's byte count and member count), the
+snapshot check runs before unpacking. (Settled in this
+form on Duet's review, finding 2: an AppendEntries' entry
+count and payload lengths are only known by parsing, so no
+callable check could run on them before unpacking.)
 
 ```
 pub func:config_check = NIL(Config->:config);
     // Fails BadConfig on exactly the grounds the error's
     // declaration names — an election timeout of 0, a cluster
-    // of 0, a limit of 0 where 0 is meaningless — plus the id
+    // of 0, a limit of 0 where 0 is meaningless, a repeated
+    // bootstrap id, no voting member — plus the id
     // range stated above (ids are 1..max_nodes, 0 means
     // "none"), applied to the node's own id and to every
     // bootstrap member, and a heartbeat interval of 0,
-    // unusable in the same sense as an election timeout of 0.
+    // refused as the port's choice: in the C a 0 request
+    // timeout only means a heartbeat on every periodic call
+    // (wasteful, not broken), and the port refuses it rather
+    // than run such a configuration. A joining node (§4)
+    // legitimately starts outside the founding membership,
+    // so the node's own id NOT being in bootstrap is not a
+    // ground (management's ruling, 2026-12-11).
 
 pub func:limits_check_payload = NIL(Limits:lim, int64:payload_len);
 pub func:limits_check_batch = NIL(Limits:lim, int64:entry_count,
@@ -894,9 +911,14 @@ pub func:node_on_peer = NIL(Node->:n, Store->:s,
     // the four C recv functions, plus InstallSnapshot and its
     // response. Responses the C builds through out-parameters
     // are appended to fx.send addressed to env.from.
-    // May fail: StoreFailed, OverLimit (an AppendEntries or
-    // InstallSnapshot over the limits is refused before any
-    // allocation, by this failure — there is NO in-protocol
+    // May fail: StoreFailed, OverLimit, Malformed (an
+    // AppendEntries or InstallSnapshot over the limits is
+    // refused by the OverLimit failure before its contents
+    // are stored or acted on — the unpack that precedes the
+    // check allocates no more than the received buffer it
+    // was handed, and an InstallSnapshot's sizes, known
+    // without parsing, are refused before unpacking; there
+    // is NO in-protocol
     // answer to an oversize message: the handler fails, fx
     // is discarded in full (§5), and nothing is sent, the
     // AE success = false included. A stated limit exceeded
@@ -1428,10 +1450,10 @@ incarnation's fate, by kind:
   operation is not trusted with the next one in the same
   life.
 - Any other §1 error reaching the shell (`LogRange`,
-  `BadConfig`) is a contract defect — the handlers' own
-  preconditions exclude it — and the shell relays it: the
-  run ends through the failsafe, where the census (§7)
-  names it.
+  `BadConfig`, `Malformed`) is a contract defect — the
+  handlers' own preconditions exclude it — and the shell
+  relays it: the run ends through the failsafe, where the
+  census (§7) names it.
 
 **The crash model.** A crash is an incarnation returning: its
 frame — the `Node`, the pending table, every volatile field —
@@ -1750,7 +1772,7 @@ failsafe's exit as the evidence.
 
 **The failsafe census.** The driver's `failsafe` names every
 error a run can reach: the §1 constants (`BadConfig`,
-`OverLimit`, `StoreFailed`, `LogRange`), the prelude's channel
+`OverLimit`, `StoreFailed`, `LogRange`, `Malformed`), the prelude's channel
 errors (`ChannelClosed`, `DeadlineExceeded`, `StaleHandle`)
 and the runtime set (`IntOverflow`, `DivByZero`,
 `DivOverflow` — `rng_below`'s `%` is the reachable site, and

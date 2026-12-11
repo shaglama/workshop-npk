@@ -313,6 +313,26 @@ func:check_limits = int32() never fails {
         voting_committed: true, addition_committed: true };
     cr = config_check(@bad);
     if (!(raw want_error(cr, BadConfig))) { pass 103i32; }
+    // The node's own id 0 ("none") fails too (Duet finding 1).
+    bad = raw mk_config(0i32, 3i64);
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 104i32; }
+    // A repeated bootstrap id fails (management's ruling, 2026-12-11).
+    bad = raw mk_config(1i32, 3i64);
+    bad.bootstrap[1i64] = Member{ id: 1i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true };
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 105i32; }
+    // A bootstrap with no voting member fails (management's ruling).
+    bad = raw mk_config(1i32, 3i64);
+    bad.bootstrap[0i64] = Member{ id: 1i32, voting: false, active: true,
+        voting_committed: true, addition_committed: true };
+    bad.bootstrap[1i64] = Member{ id: 2i32, voting: false, active: true,
+        voting_committed: true, addition_committed: true };
+    bad.bootstrap[2i64] = Member{ id: 3i32, voting: false, active: true,
+        voting_committed: true, addition_committed: true };
+    cr = config_check(@bad);
+    if (!(raw want_error(cr, BadConfig))) { pass 106i32; }
     pass 0i32;
 };
 
