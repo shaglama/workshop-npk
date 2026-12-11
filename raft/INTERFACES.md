@@ -16,7 +16,11 @@ never-drop sends (D4), the endpoint type fix (D1), the
 `cfg` → `conf` rename (D2), FaultCfg.max_delay_ms widened
 from int32 to int64 in the move to §1, and the stub
 build's seven settled items adopted in place of the
-OPENs they stood behind. Companion to `PLAN.md`.
+OPENs they stood behind. Revised Fri 2026-12-11 with the
+common part's delivery: the encodings gain their signatures
+and their error identity, and Limits gains its callable
+boundary — the two gaps the seam tests' cold read named,
+left with this part to settle (the settlement note in §1). Companion to `PLAN.md`.
 Compiler pin `3e566d30`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
@@ -124,6 +128,8 @@ pub error:BadConfig;      // a Config/Limits value is unusable (election timeout
 pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before allocation
 pub error:StoreFailed;    // the store refused a durability operation
 pub error:LogRange;       // a log index outside the live range reached raft_log
+pub error:Malformed;      // a packed buffer (the encodings below) is not
+                          // well-formed — the settlement note at the encodings
 
 pub struct:Limits = {
     int32:max_batch;      // entries per AppendEntries        (PLAN.md: 32)
@@ -148,6 +154,40 @@ pub struct:Config = {
                           // overrides it. Only id and voting are read; the
                           // flags are set committed.
 };
+```
+
+The Limits boundary (settled with the common part,
+2026-12-11). The declarations above state the limits and
+BadConfig's grounds, but as first written no callable check
+existed — OverLimit's "checked before allocation" had no
+enforcement point. These functions are that boundary; a
+sender runs the batch and payload checks before packing, a
+receiver runs them on what a message claims before unpacking
+or storing, and the store runs the snapshot check before
+taking snapshot bytes:
+
+```
+pub func:config_check = NIL(Config->:config);
+    // Fails BadConfig on exactly the grounds the error's
+    // declaration names — an election timeout of 0, a cluster
+    // of 0, a limit of 0 where 0 is meaningless — plus the id
+    // range stated above (ids are 1..max_nodes, 0 means
+    // "none"), applied to the node's own id and to every
+    // bootstrap member, and a heartbeat interval of 0,
+    // unusable in the same sense as an election timeout of 0.
+
+pub func:limits_check_payload = NIL(Limits:lim, int64:payload_len);
+pub func:limits_check_batch = NIL(Limits:lim, int64:entry_count,
+                                  int64:payload_bytes);
+pub func:limits_check_snapshot = NIL(Limits:lim, int64:snapshot_bytes);
+pub func:limits_check_nodes = NIL(Limits:lim, int64:node_count);
+    // Each fails OverLimit when its size is negative or past
+    // the stated limit, and only then; at the limit passes.
+    // The batch check admits by count and by bytes together:
+    // PLAN.md's limits table cuts a batch by bytes as well as
+    // by count and lets no peer message exceed the snapshot
+    // limit, so the byte cap is max_snapshot — the Limits
+    // struct carries no separate batch-bytes field.
 ```
 
 Entries. The C's `raft_entry_t` is `{term, id, type, data:
@@ -254,6 +294,34 @@ Unpack fails closed: only the port's own pack produces
 these buffers, so a malformed one — a length field that
 runs past the buffer's end, a bool byte above 1 — is a
 contract defect, relayed as F5 says.
+
+The encodings' signatures (settled with the common part,
+2026-12-11 — §1 as first written stated the formats but
+declared no signatures and no malformed-input error
+identity, a gap the seam tests' cold read named):
+
+```
+pub func:entries_pack = buffer(List<Entry>->:es) never fails;
+pub func:entries_unpack = List<Entry>(buffer:packed);
+    // May fail: Malformed.
+pub func:members_pack = buffer(List<Member>->:ms) never fails;
+pub func:members_unpack = List<Member>(buffer:packed);
+    // May fail: Malformed.
+```
+
+Unpack validates the whole buffer before allocating
+anything — a truncated header or record, a payload length
+negative or running past the buffer's end, a kind byte
+above 5, a flag byte above 1, a member buffer whose length
+is not a multiple of 8 — so no allocation is ever sized by
+an unchecked length field. Pack stays `never fails`: the
+sender admits a batch with `limits_check_batch` first (the
+Limits boundary above); the encoding itself carries no
+limit. One consequence at this pin, recorded in the common
+part's notes: the failsafe census (REACH-002) is
+module-granular, so every program importing raft_common
+names BadConfig, OverLimit and Malformed in its failsafe,
+whether or not it calls a fallible function.
 
 This encoding is the DEF-454 route-around, not a design
 preference: when the compiler row lands, the three fields
