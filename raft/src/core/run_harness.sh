@@ -23,22 +23,16 @@ cp "$raft/tests/seams/core/"{check.sh,core_seam.npk} "$seam/"
 if rg -qF 'pub struct:SnapData = { buffer:data; };' src/common/raft_common.npk; then
     patch --batch --forward -p1 < "$here/common-contract.patch"
 fi
-# The checked-in suite still supplies the old SnapData and expects
-# lagging peers to receive traffic on submit. Exercise the same traces
-# with the amended inputs and wait for the heartbeat in those assertions.
-if rg -qF 'SnapData{ data:' "$seam/core_seam.npk"; then
-    patch --batch --forward -p1 < "$here/seam-contract.patch"
-fi
-
 echo "Compiler commit $(cat "$pin/COMMIT")"
 sha256sum "$pin/npkc" "$pin/npkrt.o"
 "$pin/npkc" src/core/core_harness.npk -o harness.ll
-cases=(m s e v q p r a f h o i n U W V R D)
+cases=(m s e v q p r a f h o i n U W V g l R D)
 labels=(
     static-membership single-voter election-votes vote-retry quorum partial-pop
     matched-prefix-response as-of-snapshot terminal-floor snapshot-floor-ack oversize-higher-term
     install-before-commit nonvoters
-    install-unknown install-proven-overwrites leader-stickiness submit-replication snapshot-data-point
+    install-unknown install-proven-overwrites leader-stickiness
+    vote-from-known-leader vote-steps-down-leader submit-replication snapshot-data-point
 )
 failed=0
 for level in 0 2; do

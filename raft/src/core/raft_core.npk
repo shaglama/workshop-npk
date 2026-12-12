@@ -509,8 +509,10 @@ func:election = NIL(Node->:n, Store->:s, Effects->:fx) {
 
 func:receive_vote = NIL(Node->:n, Store->:s, int32:from, RequestVote:r, Effects->:fx) {
     bool:granted = false;
-    // Recent leader contact shields the current term from disruptive ballots.
-    if (n.leader == 0i32 || n.timeout_elapsed >= n.election_timeout) {
+    // Check leader stickiness before observing the ballot's term.
+    bool:sticky = n.state != NodeState.Leader && n.leader != 0i32 &&
+        from != n.leader && n.timeout_elapsed < n.election_timeout;
+    if (!sticky) {
         relay observe_term(n, s, r.term, fx);
         Peer:candidate = raw node_peer(n, from);
         if (r.term == n.current_term && r.candidate == from && candidate.active && candidate.voting &&

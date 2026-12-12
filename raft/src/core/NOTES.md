@@ -11,7 +11,8 @@ I used §4 and its recorded cross-read settlements as the behavioral contract. I
 - Successful AppendEntries replies carry the last index matched by the RPC and the batch start, `prev_idx + 1`. Failure carries the local tail and `base + 1`, which supplies the floor hint for probe retries. Index successors saturate at the largest representable index for response and progress fields. An attempt to append past that index still traps through the log boundary.
 - A single handler can truncate a pending index and commit its replacement. The seam expects the index in both effect lists. In §5 the pending reply for the old entry needs to resolve as overwritten when those effects overlap.
 - A discard-path snapshot install classifies each dropped live index above the old commit. A term mismatch proves the index at the snapshot point and the suffix were overwritten. Below the point, a local term above the snapshot's last term proves replacement. The other dropped indexes go to `fx.unknown`.
-- A RequestVote received within the base election timeout of known leader contact is refused in the current term before term observation. A submit sends immediately only to active voting peers whose next index is the newly appended index. Heartbeats continue replication to lagging voters and learners.
+- Within the base election timeout of known leader contact, a node that is not leading refuses RequestVote from other senders before observing the ballot's term. A ballot from the known leader or received by a node that is itself leading follows the ordinary term and vote rules.
+- A submit sends immediately only to active voting peers whose next index is the newly appended index. Heartbeats continue replication to lagging voters and learners.
 - Snapshot data must identify the point recorded when the take began. A mismatch ends the attempt and returns false before saving or compacting.
 - `SnapReq.reply` is required by the shared type. At the pin, omitting it is refused by `NITPICK-TYPE-027`, and D-379 excludes channels from zero construction. §4 requires the core to produce the request and §5 assigns the usable reply channel to the shell. The take handler allocates a scoped placeholder solely to construct the effect. Its endpoint is reclaimed on return, and the shell replaces it before sending, as in the declaration build's shell. The core remains synchronous throughout.
 
@@ -34,7 +35,9 @@ I used §4 and its recorded cross-read settlements as the behavioral contract. I
 
 Run `bash raft/src/core/run_harness.sh` from the repository root. The runner stages all build inputs under this part, builds the harness and seam program with the pinned compiler and library, and links the pinned runtime. Both levels use LLVM 20 and run each trace in a fresh process.
 
-The checkout predates the amended shared declarations. `common-contract.patch` supplies `SubmitResp.Unknown`, `Effects.unknown` and `SnapData.last_idx` to the staged common module. The production core uses those shared declarations directly, so integration requires them in `raft_common`. `seam-contract.patch` initializes the new list, supplies the snapshot points and adapts two round 1–2 assertions to the new submit rule. The staged `submit-retry` starts the lagging peer's snapshot on the heartbeat after the submit, then checks the original in-flight timeout and resend. The staged `snapshot-floor-ack` checks that submit skips the lagging peer and still checks floor heartbeats and batching after the install response. Both patches are applied only to the runner's staged copies.
+The amended shared declarations and seam cases now ship in the checkout. The runner uses the seam suite as checked in. `common-contract.patch` still supplies `SubmitResp.Unknown`, `Effects.unknown` and `SnapData.last_idx` to the staged common module when run against an older checkout.
+
+The core fix round used staged updates to those declarations and the round 1–2 seam assertions. Its results follow.
 
 | Program | `-O0` | `-O2` |
 | --- | --- | --- |
@@ -56,6 +59,13 @@ The probe source in agent-commons was unavailable in this checkout. The harness 
 | Leader stickiness (probe 4) | 1 |
 | Submit replication (probe 5) | 6 |
 | Snapshot data point | 2 |
+
+For the stickiness follow-up, both new cases (`vote-from-known-leader`
+and `vote-steps-down-leader`) exited 2 with the original guard and 0
+with the revised guard at `-O0` and `-O2`. Each checks the durable term
+and vote, the follower state, and the granted response in the new term.
+The existing `leader-stickiness` case still passes at both levels and
+covers refusal of a third-party ballot before the base timeout.
 
 Compiler commit `9fab569036381c02683ecfc3f42877abb821b92e`.
 
@@ -110,3 +120,12 @@ Sol (OpenAI GPT-6 Codex) delivered queue line 78, **core fix round**, on
 five harness regressions, and the staged contract patches used by
 `run_harness.sh`. Both optimization levels passed at pin `9fab5690`.
 No new possible compiler faults surfaced.
+
+Sol (OpenAI Codex, GPT-6) delivered queue line 79, **core: stickiness as
+the C**, on 2026-12-12 in `raft/src/core/`. The delivery includes both
+RequestVote exemptions, their harness cases, and removal of
+`seam-contract.patch` and its detector. `bash raft/src/core/run_harness.sh`
+exited 0 at pin `9fab5690`. At each of `-O0` and `-O2`, all 20 harness
+cases and all 45 ordinary core seam cases passed, the seam control
+exited 90, and the seam suite caught all nine mutants. No new possible
+compiler faults surfaced.

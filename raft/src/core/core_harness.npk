@@ -520,6 +520,51 @@ func:leader_stickiness = int32() never fails {
     pass 0i32;
 };
 
+// Duet's re-review probe g. Recent contact does not block the known
+// leader's own ballot when it runs again in a higher term.
+func:vote_from_known_leader = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    discard(persist_vote(@s, 2i32) ?! UnexpectedError);
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    discard(raw deliver(@n, @s, 2i32, raw append(7i64, 0i64, 0i64, 0i64, buffer_new(0i64))));
+    if (n.state != NodeState.Follower || n.leader != 2i32 || n.timeout_elapsed != 0i64) { pass 1i32; }
+
+    Effects:f = raw deliver(@n, @s, 2i32, raw request_vote(8i64, 2i32));
+    if (s.term != 8i64 || s.vote != 2i32 || n.current_term != 8i64 || n.voted_for != 2i32 ||
+        n.state != NodeState.Follower || n.leader != 0i32) { pass 2i32; }
+    if (f.send.count != 1i64 || f.send[0i64].to != 2i32) { pass 3i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(r)) { if (!r.granted || r.term != 8i64) { pass 4i32; } },
+        (*) { pass 5i32; }
+    }
+    pass 0i32;
+};
+
+// Duet's re-review probe h. A leader observes a higher-term ballot
+// even immediately after its heartbeat resets the timer.
+func:vote_steps_down_leader = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    discard(raw tick(@n, @s, n.election_rand));
+    discard(raw deliver(@n, @s, 2i32, raw vote_reply(1i64, true)));
+    Effects:heartbeat = raw tick(@n, @s, n.request_timeout);
+    if (n.state != NodeState.Leader || n.leader != 1i32 || n.timeout_elapsed != 0i64 ||
+        s.term != 1i64 || s.vote != 1i32 || heartbeat.send.count != 2i64) { pass 1i32; }
+
+    // The candidate has the R6 no-op at index 1.
+    Effects:f = raw deliver(@n, @s, 2i32, PeerMsg.RequestVote(RequestVote{
+        term: 2i64, candidate: 2i32, last_idx: 1i64, last_term: 1i64 }));
+    if (s.term != 2i64 || s.vote != 2i32 || n.current_term != 2i64 || n.voted_for != 2i32 ||
+        n.state != NodeState.Follower || n.leader != 0i32) { pass 2i32; }
+    if (f.send.count != 1i64 || f.send[0i64].to != 2i32) { pass 3i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(r)) { if (!r.granted || r.term != 2i64) { pass 4i32; } },
+        (*) { pass 5i32; }
+    }
+    pass 0i32;
+};
+
 // Duet probe 5. Three unanswered submits need only one eager send.
 // The heartbeat still replicates to the lagging voter and the learner.
 func:submit_replication = int32() never fails {
@@ -617,6 +662,8 @@ func:main = int32(cstring[]:argv) {
     if (key == ('U' => uint8)) { exit raw install_unknown(); }
     if (key == ('W' => uint8)) { exit raw install_proven_overwrites(); }
     if (key == ('V' => uint8)) { exit raw leader_stickiness(); }
+    if (key == ('g' => uint8)) { exit raw vote_from_known_leader(); }
+    if (key == ('l' => uint8)) { exit raw vote_steps_down_leader(); }
     if (key == ('R' => uint8)) { exit raw submit_replication(); }
     if (key == ('D' => uint8)) { exit raw snapshot_data_point(); }
     exit 99i32;
