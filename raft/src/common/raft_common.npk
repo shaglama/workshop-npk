@@ -192,13 +192,13 @@ pub enum:Event = {
 };
 
 pub struct:EventIn = { int32:from; Event:event; };
+pub struct:CommitMark = { int64:idx; int64:term; };
 
 pub struct:Effects = {
     List<Envelope>:send;
     List<SmIn>:sm;
     List<EventIn>:events;
-    List<int64>:committed;
-    List<int64>:overwritten;
+    List<CommitMark>:committed;
     List<int64>:unknown;
 };
 
