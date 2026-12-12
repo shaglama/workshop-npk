@@ -27,12 +27,18 @@ The host handles follow-ups in ID order. Applied membership entries distinguish 
 | 4 | Different leaders made their own claims in the same term, even in separate lives |
 | 5 | A final image lost or changed an applied entry or acknowledged commit |
 | 6 | No apply progress for the configured number of ticks while a submit was outstanding |
-| 7 | A ticket answered Overwritten matches the committed history at its index |
+| 7 | Unsupported or misindexed Overwritten, a contradiction in later history, or an extra final reply |
 | 8 | An entry's term is lower than its predecessor's in the committed history |
 
 The term check runs whenever Apply or Restore extends the shared history. Equal terms are valid. All entry kinds participate, including no-ops and membership changes. A node replaying a known prefix must match it under code 2.
 
-The driver retains each ticket's outcome after it stops polling the reply channel. After the final barrier and joins, it checks Overwritten tickets against the full history from Apply and Restore. This catches a commit witnessed by another node even after the reply. Code 7 identifies the answering node, index and term in a `CheckMsg`. The comparison uses the same entry identity as the durability check, including the command ID for Normal entries. Unknown remains neutral.
+### Code 7 and the simulator build
+
+The public §5 endpoints expose neither commit marks nor snapshot discard proofs. The harness runs `bash "$here/observe.sh"` in its private build tree before compiling the observed simulator. For a custom run, use the same step in a copy of the source tree containing `common/`, `node/` and `sim/`. A direct build against plain endpoints fails closed on every Overwritten, including a legitimate one. The harness tests this explicitly.
+
+`fixture/observe.inc` reads the successful handler's `fx.committed` and `discarded.replaced` at entry to the shell's drain, before resolution. For each index with a pending ticket it queues the index, entry term and evidence kind on that ticket's FIFO. The build copy adds one typed observation variant and one slot alongside the two reply slots. The channel identifies the particular submission even across crashes or reuse of an index. No evidence is inferred from the reply, the durable suffix or a later Apply.
+
+At Overwritten the returned index must equal the appended index. The ticket must already have a commit mark for that index with a different term, or an R5 replacement record with the same index and ticket term. The driver records failure immediately and keeps running to collect the rest of the history. After the joins it drains pending replies and checks every channel for extras, including those retired by refusals. It also compares Overwritten tickets against the full Apply and Restore history, including the command ID for Normal entries. Unknown remains neutral.
 
 The first failure wins. A trap exits through the harness failsafe. The driver closes mailboxes, life channels, state-machine inbox, network inbox, events and checks before unwinding the supervisor frames and joining the tasks. Only then does it compare each final image, snapshot and live suffix against that node's obligations. A lagging node need not have applied every other node's commits.
 
@@ -52,7 +58,7 @@ npkc     ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd
 npkrt.o  9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13
 ```
 
-All 33 cases matched the expected exits at both levels.
+All 46 cases matched the expected exits at both levels.
 
 | Cases | Exit |
 | --- | --- |
@@ -63,10 +69,16 @@ All 33 cases matched the expected exits at both levels.
 | Fixture skipped index, divergent command, conflicting leaders, lost apply on restart | 1, 2, 4, 5 |
 | Fixture Unknown, phantom commit, deliberate trap, clean Down without ack | 0, 5, 211, 0 |
 | G1 on the default run, Overwritten before another node's later apply (`g`) | 7, 7 |
+| Plain endpoints, commit then crash (`C`), missing commit evidence (`B`), missing R5 proof (`S`) | 0, 7, 7 |
+| Observed commit then crash (`C`), committed replacement (`B`), snapshot discard (`S`) | 0, 0, 0 |
+| G1 on commit then crash (`C`) | 7 |
+| Missing (`n`), late (`o`) or wrong-index (`h`) mark, wrong R5 term (`y`), wrong reply index (`j`), second final after retirement (`e`) | 7 each |
 | Different term (`t`), ID (`i`) or index (`x`), Unknown before a matching apply (`u`) | 0, 0, 0, 0 |
 | Duet's decreasing-term probe (`T`), restored prefix ending in a lower-term no-op (`R`) | 8, 8 |
 | D14 suppresses the Remove follow-up in `m` | 86 |
 | Late reply during scripted (`6`) and default (`L`) driver error teardown | 102, 102 |
+
+In Sol's probe `C` the sole voter commits index 2 in term 1 during Submit and crashes at the same barrier. Only the election no-op reaches Apply. Changing Committed to Overwritten exited 0 before the fix and 7 afterward at both levels. In `B` and `S`, S1 appends index 2 while isolated. The other two voters commit a term-2 no-op there. On healing, S1 receives a batch in `B` and a snapshot in `S`. The test insert `fixture/decision.inc` checks the exact ticket, evidence and final outcome in all three runs. Fixture `g` supplies an initially matching R5 proof so only the later matching Apply exposes the false reply.
 
 Case `m` requires exactly nine applies. The leader applies the election no-op, AddNonVoting, AddVoting, Demote, Remove and the final command. The follower applies the first three before retirement. Without Remove, both nodes apply five entries. The old minimum of eight admitted both runs.
 
@@ -119,3 +131,5 @@ Astra (OpenAI Codex, GPT-6) delivered queue line 111, **sim: harness default fig
 Astra (OpenAI Codex, GPT-6) delivered queue line 113, **sim: false-Overwritten check**, on 2026-12-12 in `raft/src/sim/` (`raft_sim.npk`, `sim_harness.npk`, `fixture/raft_node.npk` and `run_harness.sh`). Duet's G1 changes Committed to Overwritten in a temporary copy of the node. Both G1 and fixture `g` exited 0 before the change and 7 afterward at `-O0` and `-O2`. At pin `9fab5690` with the hashes above, `bash raft/src/sim/run_harness.sh` and `raft/tests/seams/sim/check.py` both exited 0. The seam runner's temporary build directory was redirected under `raft/src/sim/`. All three playback hashes stayed unchanged.
 
 Astra (OpenAI Codex, GPT-6) delivered queue line 116, **sim: review findings 2–4**, on 2026-12-12 in `raft/src/sim/` (`raft_sim.npk`, `sim_harness.npk`, `fixture/raft_node.npk`, `run_harness.sh` and these notes). At pin `9fab5690` with the hashes above, `bash raft/src/sim/run_harness.sh` and `python3 -B raft/tests/seams/sim/check.py` exited 0 at both levels, with seam build directories redirected under this part. The additional `--stub` run reproduced the documented stub gaps. D14 passed the old membership test and now exits 86. The two term probes exited 0 before the check and now report code 8 from node 1 at index 2, term 7. All 12 playback hashes matched the recorded values. For review note 4, both public entry points now own their reply channels through teardown. The late-reply cases preserved the driver's ChannelClosed error. Moving the factory calls back into `run_ticks` in a temporary copy also passed those cases, so the suspected stale handle was not reproduced. No new compiler faults observed.
+
+Astra (OpenAI Codex, GPT-6) delivered queue line 118, **sim code 7 at commit**, on 2026-12-12 in `raft/src/sim/` (`raft_sim.npk`, `observe.sh`, `run_harness.sh`, `sim_harness.npk`, `fixture/observe.inc`, `fixture/decision.inc`, `fixture/raft_node.npk` and these notes). At pin `9fab5690` with the hashes above, `bash raft/src/sim/run_harness.sh` and the independent `raft/tests/seams/sim/check.py` both exited 0 at `-O0` and `-O2`. Seam build directories were redirected under this part. All 46 harness cases and all 12 playback comparisons passed. The commit-then-crash mutant exited 7 at both levels. No new compiler faults observed.

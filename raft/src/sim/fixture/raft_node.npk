@@ -21,7 +21,8 @@ async func:inject = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
                         int32:id, int64:mode) {
     int64:idx = is (mode == 1i64) : 2i64 : 1i64;
     int64:command = is (mode == 2i64) : id => int64 : 1i64;
-    int64:term = is (mode == ('t' => int64)) : 2i64 : 1i64;
+    int64:term = is (mode < ('a' => int64) || mode == ('g' => int64) || mode == ('i' => int64) ||
+        mode == ('u' => int64) || mode == ('x' => int64)) : 1i64 : 2i64;
     Entry:e = Entry{ term: term, id: command, kind: EntryKind.Normal,
                     node: 0i32, data: buffer_new(0i64) };
     {
@@ -65,8 +66,9 @@ pub async func:node_supervisor = NIL(move Config:conf, NodeEndpoints:ep,
                     relay await event(ep, id, Event.Down(false));
                     pass NIL;
                 }
-                // The letter modes apply (index 1, term 1, id 1) on a
-                // different node after the reply, except 't' uses term 2.
+                // Only g and u later apply the ticket itself. The
+                // ordering challenges use a different term so the
+                // retrospective check alone would accept them.
                 if (mode >= ('a' => int64) && id == 2i32 && tick == 4i64) {
                     relay await inject(ep, store, id, mode);
                 }
@@ -100,8 +102,36 @@ pub async func:node_supervisor = NIL(move Config:conf, NodeEndpoints:ep,
                     pass NIL;
                 } else if (mode == 7i64 || mode == ('u' => int64)) {
                     relay await s.reply.send(SubmitResp.Unknown(idx), raw duration_ms(5000i64));
+                } else if (mode == ('e' => int64)) {
+                    // The first final has already retired this channel
+                    // by the time the driver sends the second Tick.
+                    Duration:wait = raw duration_ms(5000i64);
+                    relay await s.reply.send(SubmitResp.Unknown(idx), wait);
+                    for (int64:j in 0i64...2i64) {
+                        NodeMsg:next = relay await ep.inbox.recv(wait);
+                        pick (next) {
+                            (NodeMsg.Tick(ms)) { relay await event(ep, id, Event.TickAck); },
+                            (*) { #unreachable(); }
+                        }
+                    }
+                    relay await s.reply.send(SubmitResp.Unknown(idx), wait);
                 } else if (mode >= ('a' => int64)) {
-                    relay await s.reply.send(SubmitResp.Overwritten(idx), raw duration_ms(5000i64));
+                    Duration:wait = raw duration_ms(5000i64);
+                    if (mode == ('g' => int64) || mode == ('i' => int64) || mode == ('x' => int64)) {
+                        // Matching R5 proof. In g the later Apply contradicts it.
+                        relay await s.reply.send(SubmitResp.Observed(idx, 1i64, true), wait);
+                    } else if (mode == ('y' => int64)) {
+                        relay await s.reply.send(SubmitResp.Observed(idx, 2i64, true), wait);
+                    } else if (mode == ('h' => int64)) {
+                        relay await s.reply.send(SubmitResp.Observed(idx + 1i64, 2i64, false), wait);
+                    } else if (mode == ('t' => int64) || mode == ('j' => int64)) {
+                        relay await s.reply.send(SubmitResp.Observed(idx, 2i64, false), wait);
+                    }
+                    int64:answer = is (mode == ('j' => int64)) : idx + 1i64 : idx;
+                    relay await s.reply.send(SubmitResp.Overwritten(answer), wait);
+                    if (mode == ('o' => int64)) {
+                        relay await s.reply.send(SubmitResp.Observed(idx, 2i64, false), wait);
+                    }
                 } else {
                     relay await s.reply.send(SubmitResp.Committed(1i64), raw duration_ms(5000i64));
                 }
