@@ -604,6 +604,64 @@ async func:submit_outcomes = NIL(NodeEndpoints:ep) {
     pass NIL;
 };
 
+async func:reply_times_out = NIL(Channel<SubmitResp, 3i32, 2i64>:reply,
+                                 Duration:within) {
+    Result<SubmitResp>:received = await reply.recv(within);
+    if (!received.is_error) { fail WrongReply; }
+    if (received.err != DeadlineExceeded) { fail WrongReply; }
+    pass NIL;
+};
+
+async func:store_failed_submits = NIL(NodeEndpoints:ep,
+    Channel<LifeMsg, 3i32, 4i64>:life, Mutex<Store, 1i32>->:store, bool:first_fails) {
+    Channel<SubmitResp, 3i32, 2i64>:first = relay channel();
+    Channel<SubmitResp, 3i32, 2i64>:second = relay channel();
+    relay await elect_leader(ep);
+    LifeMsg:up = relay await life.recv(raw wait_time());
+    pick (up) {
+        (LifeMsg.Up(g)) { if (g != 17i32) { fail WrongUp; } },
+        (*) { fail WrongUp; }
+    }
+    relay await send(ep, NodeMsg.Tick(0i64));
+    relay await ack(ep);
+
+    if (!first_fails) {
+        // The first caller has an index but is still waiting for quorum.
+        relay await match(ep, 1i64);
+        relay await submit(ep, first, 51i64);
+        relay await appended(first, 2i64);
+        relay await leader_append(ep, 1i64);
+    }
+    {
+        Guard<Store>:g = relay await store.acquire(raw wait_time());
+        drop store_fail_after(@g.value, 0i64);
+        // Holding the guard lets both submit calls enter the mailbox before
+        // the first can attempt its write. There is room for both sends.
+        if (first_fails) { relay await submit(ep, first, 51i64); }
+        relay await submit(ep, second, 52i64);
+    }
+    LifeMsg:ending = relay await life.recv(raw wait_time());
+    pick (ending) {
+        (LifeMsg.Down(g, crashed)) { if (g != 17i32 || !crashed) { fail WrongDown; } },
+        (*) { fail WrongDown; }
+    }
+
+    // Keep both caller-owned endpoints open after the incarnation ends.
+    relay await reply_times_out(first, raw duration_ms(30i64));
+    relay await reply_times_out(second, raw duration_ms(30i64));
+    relay await reply_times_out(first, raw duration_ms(0i64));
+    relay await reply_times_out(second, raw duration_ms(0i64));
+    relay await quiet(ep);
+    {
+        Guard<Store>:g = relay await store.acquire(raw wait_time());
+        int64:intact = is (first_fails) : 1i64 : 2i64;
+        if (g.value.fail_after != -1i64 || g.value.entries.count != intact) {
+            fail WrongImage;
+        }
+    }
+    pass NIL;
+};
+
 async func:supervised = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store, uint8:key) {
     if (key == ('g' => uint8)) { relay await guard_window(ep, store); }
     else if (key == ('r' => uint8)) { relay await restart(ep, store); }
@@ -630,10 +688,16 @@ async func:scenario = NIL(uint8:key) {
     Mutex<Store, 1i32>:store = relay mutex(raw store_new(raw limits()));
     Config:conf = raw config();
 
+    bool:store_crash = key == ('w' => uint8) || key == ('W' => uint8);
     if (key == ('s' => uint8) || key == ('z' => uint8) ||
-        key == ('c' => uint8) || key == ('C' => uint8)) {
+        key == ('c' => uint8) || key == ('C' => uint8) || store_crash) {
         drop node_incarnation(move(conf), 17i32, ep, @store, life);
-        Result<NIL>:outcome = await direct(ep, life, key);
+        Result<NIL>:outcome;
+        if (store_crash) {
+            outcome = await store_failed_submits(ep, life, @store, key == ('w' => uint8));
+        } else {
+            outcome = await direct(ep, life, key);
+        }
         discard(inbox.close() ?| NIL);
         discard(life.close() ?| NIL);
         discard(sm.close() ?| NIL);
