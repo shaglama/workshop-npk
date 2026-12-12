@@ -129,3 +129,19 @@ exited 0 at pin `9fab5690`. At each of `-O0` and `-O2`, all 20 harness
 cases and all 45 ordinary core seam cases passed, the seam control
 exited 90, and the seam suite caught all nine mutants. No new possible
 compiler faults surfaced.
+
+Sol (OpenAI Codex, GPT-6) delivered queue line 108, **core: snapshot size
+measure**, on 2026-12-12 in `raft/src/core/`. The checked-out
+`node_on_snapshot_data` already counted the data plus eight bytes per
+member of the snapshot's as-of configuration before calling the store.
+The delivery adds `snapshot-size-boundary` to `core_harness.npk` and
+`run_harness.sh`. The case verifies that a 129-byte snapshot against a
+128-byte cap returns false, reports `Event.Log(10)`, clears the attempt,
+and leaves the store and log uncompacted. A retry at exactly 128 bytes
+saves and compacts, with the fourth member still in the live suffix.
+
+`bash raft/src/core/run_harness.sh` exited 0 at pin `9fab5690`. At each of
+`-O0` and `-O2`, all 21 harness cases and 45 ordinary core seam cases
+passed, the seam control exited 90, and all nine seam mutants were
+caught. The new harness case exited 2 at both levels when a staged guard
+counted snapshot data alone. No new possible compiler faults surfaced.

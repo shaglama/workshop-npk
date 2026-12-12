@@ -26,13 +26,14 @@ fi
 echo "Compiler commit $(cat "$pin/COMMIT")"
 sha256sum "$pin/npkc" "$pin/npkrt.o"
 "$pin/npkc" src/core/core_harness.npk -o harness.ll
-cases=(m s e v q p r a f h o i n U W V g l R D)
+cases=(m s e v q p r a f h o i n U W V g l R D S)
 labels=(
     static-membership single-voter election-votes vote-retry quorum partial-pop
     matched-prefix-response as-of-snapshot terminal-floor snapshot-floor-ack oversize-higher-term
     install-before-commit nonvoters
     install-unknown install-proven-overwrites leader-stickiness
     vote-from-known-leader vote-steps-down-leader submit-replication snapshot-data-point
+    snapshot-size-boundary
 )
 failed=0
 for level in 0 2; do

@@ -643,6 +643,45 @@ func:snapshot_data_point = int32() never fails {
     pass 0i32;
 };
 
+// The snapshot at index 1 has three 8-byte members. The fourth member
+// is added by the live suffix and does not count toward this snapshot.
+func:snapshot_size_boundary = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop offer(@s, raw entry(7i64, 1i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(7i64, 0i64, EntryKind.AddNonVoting, 4i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    n.commit_idx = 1i64;
+    Effects:f = raw effects();
+    if (n.peers.count != 4i64 || !(node_on_take_snapshot(@n, @s, @f) ?! UnexpectedError)) {
+        pass 1i32;
+    }
+
+    Effects:refused = raw effects();
+    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(105i64) }, @refused) ?! UnexpectedError) {
+        pass 2i32;
+    }
+    if (n.snapshot_in_progress || s.has_snapshot || s.base != 0i64 || n.log.base != 0i64 ||
+        s.entries.count != 2i64 || n.log.entries.count != 2i64 || refused.send.count != 0i64 ||
+        refused.sm.count != 0i64 || refused.events.count != 1i64 || refused.events[0i64].from != 1i32) {
+        pass 3i32;
+    }
+    pick (refused.events[0i64].event) {
+        (Event.Log(code)) { if (code != 10i32) { pass 4i32; } },
+        (*) { pass 4i32; }
+    }
+
+    Effects:retry = raw effects();
+    if (!(node_on_take_snapshot(@n, @s, @retry) ?! UnexpectedError)) { pass 5i32; }
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(104i64) }, @retry) ?! UnexpectedError)) {
+        pass 6i32;
+    }
+    if (n.snapshot_in_progress || !s.has_snapshot || s.snap_idx != 1i64 || s.snap_data.len != 104i64 ||
+        s.snap_members.count != 3i64 || s.base != 1i64 || n.log.base != 1i64 ||
+        s.entries.count != 1i64 || n.log.entries.count != 1i64) { pass 7i32; }
+    pass 0i32;
+};
+
 func:main = int32(cstring[]:argv) {
     if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
     uint8:key = argv[1i64].ptr[0i64];
@@ -666,6 +705,7 @@ func:main = int32(cstring[]:argv) {
     if (key == ('l' => uint8)) { exit raw vote_steps_down_leader(); }
     if (key == ('R' => uint8)) { exit raw submit_replication(); }
     if (key == ('D' => uint8)) { exit raw snapshot_data_point(); }
+    if (key == ('S' => uint8)) { exit raw snapshot_size_boundary(); }
     exit 99i32;
 };
 
