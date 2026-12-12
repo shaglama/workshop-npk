@@ -209,7 +209,7 @@ async func:fx_exec = List<Pending>(NodeEndpoints:ep,
     // pin's own log code uses (log_batch_copy).
     List<int64>:done = raw list_init::<int64>(4i64);
     while (fx.committed.count > 0i64) decreases fx.committed.count {
-        int64:idx = raw list_remove(@fx.committed, 0i64).idx;
+        int64:idx = (raw list_remove(@fx.committed, 0i64)).idx;
         int64:j = raw pending_find(pending, idx);
         if (j >= 0i64) {
             relay await send_reply(pending[j].reply,
