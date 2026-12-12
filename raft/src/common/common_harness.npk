@@ -333,6 +333,22 @@ func:check_limits = int32() never fails {
         voting_committed: true, addition_committed: true };
     cr = config_check(@bad);
     if (!(raw want_error(cr, BadConfig))) { pass 106i32; }
+    // max_snapshot at max_payload + 29 passes; one less fails
+    // (management's ruling on Duet's log review finding 1).
+    Config:edge = raw mk_config(1i32, 3i64);
+    edge.limits.max_snapshot = 1048605i64;
+    cr = config_check(@edge);
+    if (cr.is_error) { pass 107i32; }
+    edge = raw mk_config(1i32, 3i64);
+    edge.limits.max_snapshot = 1048604i64;
+    cr = config_check(@edge);
+    if (!(raw want_error(cr, BadConfig))) { pass 108i32; }
+    // max_payload at the top of int64 fails BadConfig; it must
+    // not trap (the check is a subtraction, never an addition).
+    edge = raw mk_config(1i32, 3i64);
+    edge.limits.max_payload = 9223372036854775807i64;
+    cr = config_check(@edge);
+    if (!(raw want_error(cr, BadConfig))) { pass 109i32; }
     pass 0i32;
 };
 

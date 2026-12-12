@@ -1,0 +1,109 @@
+mod:store_harness;
+use "../common/raft_common.npk".{Entry, EntryKind, Member, Limits, StoreFailed,
+                                 OverLimit, BadConfig, Malformed};
+use "./raft_store.npk".{Store, store_new, store_image, persist_term, persist_vote,
+                        store_offer, store_pop, store_fail_after, store_save_snapshot};
+
+func:save = NIL(Store->:disk, int64:idx, int64:size) {
+    List<Member>:members = raw list_init::<Member>(1i64);
+    drop list_push(@members, Member{ id: 3i32, active: true, voting: true,
+        voting_committed: true, addition_committed: true });
+    buffer:data = buffer_new(size);
+    if (size > 0i64) { data[0i64] = 255u8; }
+    relay store_save_snapshot(disk, idx, 7i64, move(members), move(data), true);
+    pass NIL;
+};
+
+func:has_error = bool(Result<NIL>:r, Error:expected) never fails {
+    if (r.is_error) { pass r.err == expected; }
+    pass false;
+};
+
+func:limits = Limits() never fails {
+    pass Limits{ max_batch: 8i32, max_nodes: 8i32, max_payload: 16i64, max_snapshot: 4i64 };
+};
+
+// Exercise both a due failure and one with a successful write still to go.
+func:precedence = int32(int64:writes) {
+    Store:disk = raw store_new(raw limits());
+    relay persist_term(@disk, 9i64);
+    relay persist_vote(@disk, 3i32);
+    relay save(@disk, 0i64, 2i64);
+    Entry:e = Entry{ term: 7i64, id: 21i64, kind: EntryKind.Normal,
+                     node: 0i32, data: buffer_new(1i64) };
+    e.data[0i64] = 17u8;
+    relay store_offer(@disk, @e, 1i64);
+    drop store_fail_after(@disk, writes);
+    if (!(raw has_error(save(@disk, 1i64, 5i64), OverLimit))) { pass 10i32; }
+
+    Store:img = raw store_image(@disk);
+    if (img.fail_after != writes || img.base != 0i64 || img.snap_idx != 0i64 ||
+        !img.has_snapshot || img.snap_term != 7i64 || img.snap_data.len != 2i64 ||
+        img.snap_data[0i64] != 255u8 || img.snap_members.count != 1i64 ||
+        img.snap_members[0i64].id != 3i32 || img.entries.count != 1i64 ||
+        img.entries[0i64].data[0i64] != 17u8 || img.term != 9i64 ||
+        img.vote != 3i32) { pass 11i32; }
+
+    if (writes == 1i64) { relay persist_vote(@disk, 4i32); }
+    if (!(raw has_error(save(@disk, 1i64, 4i64), StoreFailed))) { pass 12i32; }
+    if (disk.fail_after != -1i64 || disk.base != 0i64 || disk.entries.count != 1i64 ||
+        disk.snap_data.len != 2i64) { pass 13i32; }
+    relay save(@disk, 1i64, 4i64);
+    if (disk.base != 1i64 || disk.entries.count != 0i64 || disk.snap_data.len != 4i64 ||
+        img.entries.count != 1i64 || img.fail_after != writes) { pass 14i32; }
+    pass 0i32;
+};
+
+// Keep a restart image while the store compacts again. Verify every absolute
+// index and byte both before and after the live suffix becomes empty.
+func:restart = int32() {
+    Store:disk = raw store_new(raw limits());
+    relay persist_term(@disk, 7i64);
+    relay persist_vote(@disk, 2i32);
+    Entry:e = Entry{ term: 7i64, id: 0i64, node: 0i32,
+                     kind: EntryKind.Normal, data: buffer_new(1i64) };
+    for (int64:idx in 1i64..64i64) {
+        e.id = idx;
+        e.data[0i64] = idx =>! uint8;
+        relay store_offer(@disk, @e, idx);
+    }
+    relay save(@disk, 1i64, 4i64);
+    drop store_fail_after(@disk, 1i64);
+    Store:restart_disk = raw store_image(@disk);
+    relay save(@disk, 64i64, 0i64);
+    if (disk.entries.count != 0i64 || disk.base != 64i64 ||
+        disk.snap_data.len != 0i64 || disk.term != 7i64 || disk.vote != 2i32) { pass 20i32; }
+    if (restart_disk.base != 1i64 || restart_disk.entries.count != 63i64 ||
+        restart_disk.snap_data.len != 4i64 || restart_disk.fail_after != 1i64) { pass 21i32; }
+    for (int64:i in 0i64...restart_disk.entries.count) {
+        if (restart_disk.entries[i].id != i + 2i64 ||
+            (restart_disk.entries[i].data[0i64] => int64) != i + 2i64) { pass 22i32; }
+    }
+    relay store_pop(@restart_disk);
+    if (!(raw has_error(store_offer(@restart_disk, @e, 64i64), StoreFailed))) { pass 23i32; }
+    relay store_offer(@restart_disk, @e, 64i64);
+    if (disk.fail_after != 0i64 || disk.entries.count != 0i64 ||
+        restart_disk.entries.count != 63i64 || restart_disk.entries[62i64].id != 64i64) {
+        pass 24i32;
+    }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    int32:code = precedence(0i64) ?| 30i32;
+    if (code != 0i32) { exit code; }
+    code = precedence(1i64) ?| 31i32;
+    if (code != 0i32) { exit code; }
+    exit (restart() ?| 32i32);
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig, Malformed, StoreFailed, OverLimit) { exit 100i32; },
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow) { exit 101i32; },
+        (HeapOom, HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         Unreachable, DecreasesViolated, LimitViolated) { exit 102i32; },
+        (*) { exit 103i32; }
+    }
+    exit 103i32;
+};

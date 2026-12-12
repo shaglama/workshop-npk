@@ -1,0 +1,116 @@
+// Copyright (c) 2013, Willem-Hendrik Thiart
+// SPDX-License-Identifier: BSD-3-Clause
+// Ported from willemt/raft's raft_log.c and altered for INTERFACES.md §3.
+mod:raft_log;
+use "../common/raft_common.npk".{Entry, Limits, LogRange, entry_clone, limits_check_payload};
+use "../store/raft_store.npk".{Store, store_offer, store_pop};
+
+fixed int64:ENTRY_HEADER_BYTES = 29i64;  // §1 AppendEntries record header
+
+pub struct:Log = {
+    List<Entry>:entries;  // Offset i is absolute index base + 1 + i.
+    int64:base;
+    int64:base_term;
+    Limits:limits;
+};
+
+pub func:log_new = Log(Limits:lim) never fails {
+    pass Log{ entries: raw list_init::<Entry>(0i64), base: 0i64,
+              base_term: 0i64, limits: lim };
+};
+
+pub func:log_count = int64(Log->:l) never fails {
+    pass l.entries.count;
+};
+
+pub func:log_current_idx = int64(Log->:l) never fails {
+    pass l.base + l.entries.count;
+};
+
+pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e) {
+    relay limits_check_payload(l.limits, e.data.len);
+    int64:idx = (raw log_current_idx(l)) + 1i64;
+    relay store_offer(s, @e, idx);
+    drop list_push(@l.entries, move(e));
+    pass NIL;
+};
+
+pub func:log_get_copy = Entry(Log->:l, int64:idx) {
+    if (idx <= l.base || idx > raw log_current_idx(l)) { fail LogRange; }
+    pass raw entry_clone(@l.entries[idx - l.base - 1i64]);
+};
+
+pub func:log_batch_copy = List<Entry>(Log->:l, int64:from_idx, int32:max) {
+    if (from_idx <= l.base) { fail LogRange; }
+    int64:start = from_idx - l.base - 1i64;
+    if (start > l.entries.count) { fail LogRange; }
+
+    int64:take = max => int64;
+    if (take > l.limits.max_batch => int64) { take = l.limits.max_batch => int64; }
+    int64:available = l.entries.count - start;
+    if (take > available) { take = available; }
+    if (take <= 0i64) { pass raw list_init::<Entry>(0i64); }
+
+    // Admit the entire prefix before allocating its list or copying payloads.
+    // Subtract the header first so even a large payload cannot overflow a sum.
+    int64:remaining = l.limits.max_snapshot;
+    int64:accepted_end = start;
+    int64:stop = start + take;
+    while (accepted_end < stop && remaining >= ENTRY_HEADER_BYTES) decreases stop - accepted_end {
+        int64:payload_room = remaining - ENTRY_HEADER_BYTES;
+        int64:payload_len = l.entries[accepted_end].data.len;
+        if (payload_len > payload_room) { break; }
+        remaining = payload_room - payload_len;
+        accepted_end = accepted_end + 1i64;
+    }
+
+    List<Entry>:out = raw list_init::<Entry>(accepted_end - start);
+    for (int64:i in start...accepted_end) {
+        drop list_push(@out, raw entry_clone(@l.entries[i]));
+    }
+    pass out;
+};
+
+pub func:log_term_at = int64(Log->:l, int64:idx) {
+    if (idx == l.base) { pass l.base_term; }  // R3, including an empty log.
+    if (idx < l.base || idx > raw log_current_idx(l)) { fail LogRange; }
+    pass l.entries[idx - l.base - 1i64].term;
+};
+
+pub func:log_delete_from = NIL(Log->:l, Store->:s, int64:idx) {
+    if (idx <= l.base || idx > raw log_current_idx(l)) { fail LogRange; }
+    int64:keep = idx - l.base - 1i64;
+    while (l.entries.count > keep) decreases l.entries.count - keep {
+        // Each successful pop is durable before removing the matching entry.
+        relay store_pop(s);
+        discard(raw list_pop(@l.entries));
+    }
+    pass NIL;
+};
+
+pub func:log_drop_to = NIL(Log->:l, int64:idx, int64:term) never fails {
+    if (idx < l.base || idx > raw log_current_idx(l)) { #unreachable(); }
+    int64:covered = idx - l.base;
+    if (covered == l.entries.count) {
+        drop log_drop_all(l, idx, term);
+        pass NIL;
+    }
+    if (covered > 0i64) {
+        // Rebuild the retained suffix once, preserving its index order.
+        List<Entry>:tail = raw list_init::<Entry>(l.entries.count - covered);
+        for (int64:i in covered...l.entries.count) {
+            drop list_push(@tail, raw entry_clone(@l.entries[i]));
+        }
+        l.entries = move(tail);
+    }
+    l.base = idx;
+    l.base_term = term;
+    pass NIL;
+};
+
+pub func:log_drop_all = NIL(Log->:l, int64:idx, int64:term) never fails {
+    l.entries = raw list_init::<Entry>(0i64);
+    l.base = idx;
+    l.base_term = term;
+    pass NIL;
+};

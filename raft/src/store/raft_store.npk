@@ -1,0 +1,121 @@
+// In-memory implementation of the willemt/raft persistence callbacks,
+// altered for INTERFACES.md §2: synchronous writes and owned images.
+mod:raft_store;
+use "../common/raft_common.npk".{Entry, Member, Limits, StoreFailed,
+    entry_clone, buffer_copy, limits_check_snapshot};
+
+pub struct:Store = {
+    int64:term;
+    int32:vote;
+    List<Entry>:entries;    // offset i is absolute index base + 1 + i
+    int64:base;
+    bool:has_snapshot;
+    int64:snap_idx;
+    int64:snap_term;
+    List<Member>:snap_members;
+    buffer:snap_data;
+    Limits:limits;
+    int64:fail_after;       // test state copied with the image, -1 when disarmed
+};
+
+pub func:store_new = Store(Limits:lim) never fails {
+    pass Store{ term: 0i64, vote: -1i32, entries: raw list_init::<Entry>(0i64),
+                base: 0i64, has_snapshot: false, snap_idx: 0i64, snap_term: 0i64,
+                snap_members: raw list_init::<Member>(0i64), snap_data: buffer_new(0i64),
+                limits: lim, fail_after: -1i64 };
+};
+
+// The log and node stub callers use these names for their owned copies.
+pub func:store_copy_entry = Entry(Entry->:e) never fails {
+    pass raw entry_clone(e);
+};
+
+pub func:store_copy_buffer = buffer(buffer:src) never fails {
+    pass raw buffer_copy(src);
+};
+
+pub func:store_image = Store(Store->:s) never fails {
+    List<Entry>:entries = raw list_init::<Entry>(s.entries.count);
+    for (int64:i in 0i64...s.entries.count) {
+        drop list_push(@entries, raw store_copy_entry(@s.entries[i]));
+    }
+    List<Member>:members = raw list_init::<Member>(s.snap_members.count);
+    for (int64:i in 0i64...s.snap_members.count) {
+        drop list_push(@members, s.snap_members[i]);
+    }
+    pass Store{ term: s.term, vote: s.vote, entries: move(entries), base: s.base,
+                has_snapshot: s.has_snapshot, snap_idx: s.snap_idx, snap_term: s.snap_term,
+                snap_members: move(members), snap_data: raw store_copy_buffer(s.snap_data),
+                limits: s.limits, fail_after: s.fail_after };
+};
+
+pub func:store_fail_after = NIL(Store->:s, int64:writes) never fails {
+    if (writes < 0i64) { #unreachable(); }
+    s.fail_after = writes;
+    pass NIL;
+};
+
+// Every mutator reaches this after argument validation and before its first write.
+func:begin_write = NIL(Store->:s) {
+    if (s.fail_after == 0i64) {
+        s.fail_after = -1i64;
+        fail StoreFailed;
+    }
+    if (s.fail_after > 0i64) { s.fail_after = s.fail_after - 1i64; }
+    pass NIL;
+};
+
+pub func:persist_term = NIL(Store->:s, int64:term) {
+    relay begin_write(s);
+    s.term = term;
+    s.vote = -1i32;
+    pass NIL;
+};
+
+pub func:persist_vote = NIL(Store->:s, int32:vote) {
+    relay begin_write(s);
+    s.vote = vote;
+    pass NIL;
+};
+
+pub func:store_offer = NIL(Store->:s, Entry->:e, int64:idx) {
+    if (idx <= s.base || idx - s.base - 1i64 != s.entries.count) { fail StoreFailed; }
+    relay begin_write(s);
+    drop list_push(@s.entries, raw store_copy_entry(e));
+    pass NIL;
+};
+
+pub func:store_pop = NIL(Store->:s) {
+    if (s.entries.count == 0i64) { fail StoreFailed; }
+    relay begin_write(s);
+    discard(raw list_pop(@s.entries));
+    pass NIL;
+};
+
+pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx, int64:last_term,
+                                   move List<Member>:members, move buffer:data,
+                                   bool:keep_tail) {
+    relay limits_check_snapshot(s.limits, data.len);
+    if (last_idx < s.base) { fail StoreFailed; }
+    relay begin_write(s);
+
+    int64:covered = last_idx - s.base;
+    if (!keep_tail || covered >= s.entries.count) {
+        s.entries = raw list_init::<Entry>(0i64);
+    } else if (covered > 0i64) {
+        // Build the retained suffix in log order. Replacing the old list
+        // releases both its backing storage and all the covered payloads.
+        List<Entry>:tail = raw list_init::<Entry>(s.entries.count - covered);
+        for (int64:i in covered...s.entries.count) {
+            drop list_push(@tail, raw store_copy_entry(@s.entries[i]));
+        }
+        s.entries = move(tail);
+    }
+    s.base = last_idx;
+    s.has_snapshot = true;
+    s.snap_idx = last_idx;
+    s.snap_term = last_term;
+    s.snap_members = move(members);
+    s.snap_data = move(data);
+    pass NIL;
+};

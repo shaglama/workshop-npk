@@ -125,7 +125,9 @@ mod:raft_common;
 
 pub error:BadConfig;      // a Config/Limits value is unusable (election timeout 0,
                           // cluster of 0, a limit of 0 where 0 is meaningless,
-                          // a repeated bootstrap id, no voting member)
+                          // max_snapshot below max_payload plus the 29-byte
+                          // entry header, a repeated bootstrap id, no
+                          // voting member)
 pub error:OverLimit;      // a stated limit (PLAN.md) is exceeded — checked before the
                           // data is stored or acted on; where a size is known
                           // without parsing, before unpacking
@@ -180,8 +182,13 @@ callable check could run on them before unpacking.)
 pub func:config_check = NIL(Config->:config);
     // Fails BadConfig on exactly the grounds the error's
     // declaration names — an election timeout of 0, a cluster
-    // of 0, a limit of 0 where 0 is meaningless, a repeated
-    // bootstrap id, no voting member — plus the id
+    // of 0, a limit of 0 where 0 is meaningless, max_snapshot
+    // below max_payload plus the 29-byte entry header (an
+    // entry accepted at the payload limit could then never
+    // be batched: batches are cut by payload plus 29 per
+    // entry against max_snapshot, §3, so replication would
+    // stall at that entry silently), a repeated bootstrap
+    // id, no voting member — plus the id
     // range stated above (ids are 1..max_nodes, 0 means
     // "none"), applied to the node's own id and to every
     // bootstrap member, and a heartbeat interval of 0,
@@ -352,8 +359,9 @@ Client submission. `Submit` replaces `raft_recv_entry` plus the
 host's polling of `raft_msg_entry_response_committed`: the
 reply endpoint rides in the message (D-182), the immediate
 outcome is sent on it at once, and the final outcome —
-committed, or overwritten by another leader (the C's -1) —
-follows on the same endpoint when it is known. The shell (§5)
+committed, overwritten by another leader (the C's -1), or
+unknown after a snapshot install replaced it (section 4,
+R5) — follows on the same endpoint when it is known. The shell (§5)
 keeps the pending table; the core reports index outcomes in
 `Effects`.
 
@@ -364,8 +372,14 @@ pub enum:SubmitResp = {
     RefusedCfgBusy;             // a voting change is already in flight
     RefusedBadCfg;              // the change itself is illegal (remove of a
                                 // voter, unknown or duplicate node)
+    RefusedOverLimit;           // the submission exceeds a stated limit;
+                                // refused at once, nothing is appended
+                                // (section 5)
     Committed(int64);
     Overwritten(int64);
+    Unknown(int64);             // replaced by an installed snapshot;
+                                // this node cannot tell whether it
+                                // was applied (section 4, R5)
 };
 
 pub struct:Submit = {
@@ -464,11 +478,18 @@ pub struct:ApplyItem = { int64:idx; Entry:entry; };
 pub struct:SnapReq = {
     int64:last_idx;
     int64:last_term;
-    buffer:members;
+    buffer:members;    // the as-of membership at last_idx:
+                       // every change at or below the point
+                       // and none above — the same list the
+                       // saved snapshot gets (section 4,
+                       // node_on_snapshot_data)
     Channel<SnapData, 3i32, 1i64>:reply;
 };
 
-pub struct:SnapData = { buffer:data; };
+pub struct:SnapData = { int64:last_idx; buffer:data; };
+    // last_idx is the point the data was built at;
+    // node_on_snapshot_data refuses data whose last_idx is
+    // not the recorded point (section 4).
 
 pub struct:SnapRestore = {
     int64:last_idx;
@@ -531,6 +552,8 @@ pub struct:Effects = {
     List<EventIn>:events;      // notifications
     List<int64>:committed;     // indexes that became committed this call
     List<int64>:overwritten;   // indexes truncated away this call
+    List<int64>:unknown;       // indexes an install replaced this
+                               // call, applied or not unknowable (R5)
 };
 ```
 
@@ -758,7 +781,9 @@ pub func:log_append = NIL(Log->:l, Store->:s, move Entry:e);
     // store_offer. On StoreFailed the entry is not appended and
     // the log is unchanged. May fail: StoreFailed, OverLimit
     // (payload over the log's max_payload, set at log_new;
-    // checked first).
+    // checked first). Index 2^63-1 is the last there is:
+    // appending past it stops the process (failsafe) and
+    // returns no error.
 
 pub func:log_get_copy = Entry(Log->:l, int64:idx);
     // An owned copy of the entry at idx — payload bytes copied
@@ -957,6 +982,18 @@ the RequestVotes go out. Nothing else raises the term, and
 nothing clears the vote except that call. R5 is this rule
 applied to snapshot install, where the C breaks it.
 
+One check runs before that rule on a RequestVote: leader
+stickiness (the C's, and the paper's section 6
+recommendation against disruptive servers). While the node
+knows a current leader and `timeout_elapsed` is below the
+election timeout, a RequestVote is refused — the vote is not
+granted and the term is not raised; `observe_term` does not
+run for it. The check runs only when the RequestVote's sender
+is not the node's known leader, and it never runs on a leader:
+a node that is itself leading answers by the ordinary rule
+(the C's behaviour — its leader holds no current_leader of its
+own and steps down by the term rule).
+
 The handlers. Each takes the store by pointer (the shell
 holds the guard; §5) and appends to `fx`. None of them sends,
 applies or reports anything except through `fx`.
@@ -1052,7 +1089,10 @@ pub func:node_on_submit = SubmitResp(Node->:n, Store->:s,
                                      move Entry:e, Effects->:fx);
     // raft_recv_entry. On a leader: appends (firing the store
     // through the log) and returns Appended(idx); the entry is
-    // replicated by the usual AE paths. On a non-leader:
+    // replicated by the usual AE paths — on submit, only to
+    // active voting peers whose next_idx equals the new index
+    // (the C's rule); the heartbeat carries the rest, so a
+    // burst does not resend the unacked suffix to every peer. On a non-leader:
     // RefusedNotLeader(leader). A config entry is checked
     // against R6 and the membership rules below before it is
     // appended; refusals are the Refused* values, not errors —
@@ -1069,7 +1109,8 @@ pub func:node_on_take_snapshot = bool(Node->:n, Store->:s,
     // up to commit_idx (through fx.sm), records (snap_idx,
     // snap_term), and appends the SnapReq to fx.sm. While a
     // snapshot is in progress the node starts no elections and
-    // refuses voting changes, as the C does; messages are
+    // refuses voting changes with RefusedCfgBusy, as the C
+    // does; messages are
     // still processed and commit still advances — which is
     // exactly why R2 is stated the way it is.
     // May fail: StoreFailed.
@@ -1097,7 +1138,12 @@ pub func:node_on_snapshot_data = bool(Node->:n, Store->:s,
     // changes above the point (management's third read,
     // item 1).
     // The answer is what the shell reports on the SnapCmd:
-    // true = stored. If an install (R5) moved the log's base
+    // true = stored. The data must be the data of the
+    // recorded point: if d.last_idx is not snap_idx, the data
+    // is dropped, nothing is saved, and the answer is false,
+    // as for superseded below — saving one point's bytes at
+    // another would corrupt the state machine. If an install
+    // (R5) moved the log's base
     // past the recorded point while the snapshot was being
     // built, the snapshot was superseded: the data is
     // dropped, nothing is saved, and the answer is false. On
@@ -1140,7 +1186,16 @@ points is a defect in the test.
   the index of the last entry *this* message checked — the
   paper's Figure 2 rule — never the whole log's last index.
   A follower holding a stale suffix past the batch commits
-  none of it.
+  none of it. The successful response acknowledges only
+  what the message proved: `current_idx = prev_idx +` the
+  number of entries in the message, and
+  `first_idx = prev_idx + 1`, whether or not a stale suffix
+  remains past them; an empty heartbeat answers
+  `current_idx = prev_idx`. The leader sets the peer's
+  match_idx from `current_idx`, so a response reporting the
+  follower's whole log would let the leader count a quorum
+  over entries it never sent — the same fault from the
+  other side.
 - **R2 — compact to the snapshot point** (8.2.2).
   `node_on_snapshot_data` compacts the log to `snap_idx`
   recorded at begin, never to the current `commit_idx`,
@@ -1226,6 +1281,25 @@ points is a defect in the test.
   cancels the in-progress snapshot (its point is superseded),
   and the late `SnapData` is dropped by
   `node_on_snapshot_data`'s own rule (§4).
+  **What the install tells pending submitters.** On the
+  discard path, a dropped live index above commit is
+  answered **Overwritten** only where that is provable:
+  (i) any index above the snapshot point — when the discard
+  is a term mismatch at the point, log matching rules out
+  every later local entry; (ii) the index at the point
+  itself, if its local term differs from `last_term`;
+  (iii) any index below the point whose local term is above
+  `last_term`. Every other dropped index is answered
+  **Unknown** (fx.unknown): the entry was replaced by the
+  snapshot, and this node cannot tell whether it was
+  applied. The distinction is load-bearing — a client told
+  Overwritten may resubmit a command the snapshot already
+  applied, which is a correctness fault for any state
+  machine that is not idempotent; and silence is not an
+  option, because the pending table is keyed by index, so a
+  later Committed would answer for a different entry. The
+  keep path is unchanged: retained entries answer as they
+  always did.
 - **R6 — a leader commits its own term before configuring**
   (8.2.8, 6.2 item 1). On becoming leader the node appends a
   no-op entry in its own term: kind `NoOp` (§1), empty
@@ -1263,13 +1337,42 @@ points is a defect in the test.
   (in the simulator, the driver) submits the follow-up entry
   as a fresh `Submit`. Handlers are never re-entered.
 
+**Named divergences from the C, all safe, none of them
+corrections.** A single voter runs a full election — it
+raises its term and votes for itself; the C makes a lone
+voter leader without a new term. A prev-term mismatch
+answers false without truncating; truncation waits for an
+entry that actually conflicts (the paper's rule, not the
+C's eager one). A conflict at or below commit answers
+false; the C shuts down (RAFT_ERR_SHUTDOWN), and a valid
+leader cannot cause it. The voter check on RequestVote is
+stricter than the C's: the candidate must be a known,
+active, voting member in the receiver's view, the receiver
+must itself be voting, and a re-grant to the same candidate
+in the same term is answered yes again, where the C
+answers no. `sufficient_logs` is stricter: it needs
+`addition_committed`, no voting change in progress, and
+`match_idx >= tail`, where the C needs only
+`match >= current_idx - 1`; section 7 re-derives the
+AddVoting step at every barrier, so this costs at most a
+delay. AppendEntries takes the leader from `a.leader`, not
+the envelope's sender — fine, since the shell builds the
+envelopes; the C uses the sender.
+
 ### Membership rules (the rest of cross-read §6, as contracted)
 
 The four steps take effect **on append**, as in the C, with
 commit tracked in the peer flags. Only AddVoting and Demote
 are *voting changes*: one may be in flight
 (`cfg_change_idx`), and a second is refused
-(`RefusedCfgBusy`). AddNonVoting and Remove are not gated in
+(`RefusedCfgBusy`). A voting change is likewise refused
+`RefusedCfgBusy` while a snapshot is in progress: the
+change is legal and the node is busy, so a later retry can
+succeed — `RefusedBadCfg`, which says the change itself is
+illegal and must not be retried, would be false there. The
+C has its own code for this case apart from the
+one-voting-change error; the caller's action is the same
+as for an in-flight change, so the one value serves. AddNonVoting and Remove are not gated in
 the C and stay ungated, with one exception — **demote before
 remove is enforced at submit**: a Remove for a node that is
 currently voting is refused `RefusedBadCfg` (the §1 rule: a
@@ -1359,9 +1462,16 @@ pub async func:node_incarnation = NIL(
     //                  way (§7) and nobody is waiting for it.
     // After every handler: the effects are executed in order —
     // fx.send onto ep.out, fx.sm onto ep.sm, fx.events onto
-    // ep.events — and fx.committed / fx.overwritten are matched
-    // against the pending table, whose submitters receive
-    // Committed / Overwritten on their reply endpoints.
+    // ep.events — and fx.committed / fx.overwritten /
+    // fx.unknown are matched against the pending table, whose
+    // submitters receive Committed / Overwritten / Unknown on
+    // their reply endpoints. Within one call, overwritten is
+    // drained BEFORE committed: an index in both lists was
+    // overwritten first (a committed index cannot be
+    // truncated afterwards in the same call), so its
+    // submitter hears Overwritten, never Committed. Unknown
+    // is passed through as it stands; section 7's checker
+    // treats it as neither a loss nor a commit.
     // A recv that fails ChannelClosed is Shutdown by another
     // road (the driver closes the mailbox at the run's end).
     // A recv that fails DeadlineExceeded is the backstop
@@ -1493,7 +1603,11 @@ incarnation's fate, by kind:
 
 - `OverLimit` (from `node_on_peer` or `node_on_submit`): the
   shell reports it through an `Event.Log` code on ep.events
-  and the incarnation CONTINUES. One oversize message — a
+  and the incarnation CONTINUES. When the failure came from
+  `node_on_submit`, the shell first sends
+  `SubmitResp.RefusedOverLimit` on the submit's reply endpoint
+  at once — section 1 promises every Submit an immediate
+  outcome — and then reports the event as above. One oversize message — a
   peer's fault, or a host's — must not end a life; the
   message is refused, the node is not punished for it. The
   snapshot paths never raise it to the shell: the take path
