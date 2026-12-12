@@ -2,9 +2,17 @@ mod:sim_harness;
 use "../common/raft_common.npk".*;
 use "./raft_sim.npk".*;
 
-func:network = FaultCfg(int32:loss) never fails {
+// §6 allows a full snapshot, a full batch and 64 KiB for overhead and heartbeats.
+func:default_link_queue_max = int64(Limits:lim) never fails {
+    pass 2i64 * lim.max_snapshot + 65536i64;
+};
+func:network = FaultCfg(Limits:lim, int32:loss) never fails {
     pass FaultCfg{ loss_pct: loss, dupe_pct: 0i32, max_delay_ms: 0i64,
-        reorder: false, link_queue_max: 33554432i64 };
+        reorder: false, link_queue_max: raw default_link_queue_max(lim) };
+};
+func:faulty_network = FaultCfg(Limits:lim) never fails {
+    pass FaultCfg{ loss_pct: 12i32, dupe_pct: 27i32, max_delay_ms: 25i64,
+        reorder: true, link_queue_max: raw default_link_queue_max(lim) };
 };
 func:config = SimConfig(int32:nodes, int32:voters, int64:ticks, int64:seed) never fails {
     List<Member>:boot = raw list_init::<Member>(0i64);
@@ -12,11 +20,12 @@ func:config = SimConfig(int32:nodes, int32:voters, int64:ticks, int64:seed) neve
         drop list_push(@boot, Member{ id: i + 1i32, voting: true, active: true,
                         voting_committed: true, addition_committed: true });
     }
+    Limits:lim = Limits{ max_batch: 32i32, max_payload: 1024i64,
+                         max_snapshot: 1048576i64, max_nodes: 64i32 };
     pass SimConfig{ nodes: nodes, tick_ms: 10i64, ticks: ticks, seed: seed,
         node_cfg: Config{ id: 0i32, election_ms: 100i64, request_ms: 20i64, seed: 0i64,
-            limits: Limits{ max_batch: 32i32, max_payload: 1024i64, max_snapshot: 1048576i64,
-                            max_nodes: 64i32 }, bootstrap: move(boot) },
-        faults: raw network(0i32), stall_limit: 60i64 };
+            limits: lim, bootstrap: move(boot) },
+        faults: raw network(lim, 0i32), stall_limit: 60i64 };
 };
 func:add = NIL(List<SimAction>->:s, int64:t, int32:node, move SimOp:op) never fails {
     drop list_push(s, SimAction{ tick: t, node: node, op: move(op) });
@@ -28,6 +37,21 @@ func:submit = SimOp(int64:id, EntryKind:k, int32:target) never fails {
 
 async func:run = int32(uint8:k) {
     SimConfig:sc = raw config(3i32, 3i32, 80i64, 7i64);
+    if (k == ('f' => uint8)) {
+        // §6 at PLAN.md's 16 MiB snapshot limit and the harness's 1 MiB.
+        Limits:plan_limits = Limits{ max_batch: 32i32, max_payload: 1048576i64,
+                                     max_snapshot: 16777216i64, max_nodes: 64i32 };
+        FaultCfg:plain = raw network(plan_limits, 0i32);
+        FaultCfg:faulty = raw faulty_network(plan_limits);
+        if (plain.link_queue_max != 33619968i64 || faulty.link_queue_max != 33619968i64) {
+            pass 84i32;
+        }
+        FaultCfg:small = raw faulty_network(sc.node_cfg.limits);
+        if (sc.faults.link_queue_max != 2162688i64 || small.link_queue_max != 2162688i64) {
+            pass 85i32;
+        }
+        pass 0i32;
+    }
     List<SimAction>:s = raw list_init::<SimAction>(0i64);
     int64:min = 1i64;
     bool:standard = false;
@@ -42,8 +66,7 @@ async func:run = int32(uint8:k) {
         drop add(@s, 23i64, 1i32, raw submit(id, EntryKind.Normal, 0i32));
         min = 3i64;
     } else if (k == ('c' => uint8)) {
-        sc.faults = FaultCfg{ loss_pct: 12i32, dupe_pct: 27i32, max_delay_ms: 25i64,
-            reorder: true, link_queue_max: 33554432i64 };
+        sc.faults = raw faulty_network(sc.node_cfg.limits);
         standard = true;
         min = 30i64;
     } else if (k == ('m' => uint8)) {
@@ -85,7 +108,7 @@ async func:run = int32(uint8:k) {
         drop add(@s, 1i64, 1i32, SimOp.Snapshot);
     } else if (k == ('l' => uint8)) {
         sc.stall_limit = 4i64;
-        drop add(@s, 40i64, 0i32, SimOp.SetFaults(raw network(100i32)));
+        drop add(@s, 40i64, 0i32, SimOp.SetFaults(raw network(sc.node_cfg.limits, 100i32)));
         drop add(@s, 40i64, 0i32, raw submit(1i64, EntryKind.Normal, 0i32));
     } else if (k == ('z' => uint8)) {
         sc.ticks = 0i64;

@@ -42,6 +42,7 @@ check() {
     done
 }
 build
+check f default-link-queue
 check a default
 check b solo
 check c faulty

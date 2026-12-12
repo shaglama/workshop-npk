@@ -39,10 +39,11 @@ npkc     ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd
 npkrt.o  9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13
 ```
 
-All 21 cases matched the expected exits at both levels.
+All 22 cases matched the expected exits at both levels.
 
 | Cases | Exit |
 | --- | --- |
+| Default link queue (`f`), both network configurations at both snapshot limits | 0 |
 | Default, solo, lossy delayed duplicated reordered network, restart with and without snapshot, partition and healing, membership, zero ticks, 160-submit burst | 0 |
 | Descending ID after compaction, stalled submit under total loss | 3, 6 |
 | Node limit, unordered script | 105, 104 |
@@ -90,3 +91,5 @@ func:failsafe = int32(Error:e) {
 ## Delivery record
 
 Astra (OpenAI Codex, GPT-6) delivered queue line 100, **sim part**, on 2026-12-12 in `raft/src/sim/` with `raft_sim.npk`, `sim_harness.npk`, `run_harness.sh`, `fixture/` and these notes.
+
+Astra (OpenAI Codex, GPT-6) delivered queue line 111, **sim: harness default figure**, on 2026-12-12 in `raft/src/sim/sim_harness.npk` and `raft/src/sim/run_harness.sh`. Both network configurations use `default_link_queue_max` for the §6 bound of `2 × max_snapshot + 65536` bytes. Case `f` reads both constructed `FaultCfg` values and expects 33,619,968 bytes at the plan's 16 MiB snapshot limit and 2,162,688 bytes at the harness's existing 1 MiB limit. The old fixed bound failed with exit 84 at both levels. With the fix, `bash raft/src/sim/run_harness.sh` exited 0 at pin `9fab5690` with the compiler and runtime hashes above. All 22 cases, playback comparisons and membership checks without advisories passed at `-O0` and `-O2`.
