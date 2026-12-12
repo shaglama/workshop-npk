@@ -18,7 +18,8 @@ func:effects = Effects() never fails {
                   sm: raw list_init::<SmIn>(0i64),
                   events: raw list_init::<EventIn>(0i64),
                   committed: raw list_init::<int64>(0i64),
-                  overwritten: raw list_init::<int64>(0i64) };
+                  overwritten: raw list_init::<int64>(0i64),
+                  unknown: raw list_init::<int64>(0i64) };
 };
 
 // A deadline at a required send only means try again. A close is
@@ -174,16 +175,24 @@ async func:drain = Drain(NodeEndpoints:ep, int32:id, Delivery->:d, move Effects:
         if (raw advisory(ev.event)) { relay await advise(ep.events, ev, d); }
         i = i + 1i64;
     }
-    i = 0i64;
-    while (i < fx.committed.count) decreases fx.committed.count - i {
-        int64:idx = fx.committed[i];
-        relay await resolve(d, idx, SubmitResp.Committed(idx));
-        i = i + 1i64;
-    }
+    // The pending client owns the old entry. A single AppendEntries
+    // can truncate it and commit its replacement at the same index.
     i = 0i64;
     while (i < fx.overwritten.count) decreases fx.overwritten.count - i {
         int64:idx = fx.overwritten[i];
         relay await resolve(d, idx, SubmitResp.Overwritten(idx));
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.unknown.count) decreases fx.unknown.count - i {
+        int64:idx = fx.unknown[i];
+        relay await resolve(d, idx, SubmitResp.Unknown(idx));
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.committed.count) decreases fx.committed.count - i {
+        int64:idx = fx.committed[i];
+        relay await resolve(d, idx, SubmitResp.Committed(idx));
         i = i + 1i64;
     }
     pass Drain{ removed: removed, sm_open: sm_open };
@@ -221,6 +230,8 @@ async func:snapshot = Step(Node->:n, Mutex<Store, 1i32>->:store,
             bool:stored;
             {
                 Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+                // Preserve the state machine's last_idx so the core can
+                // reject bytes built for a different snapshot point.
                 stored = relay node_on_snapshot_data(n, @g.value, move(data.value), @finish);
             }
             Drain:last = relay await drain(ep, n.self_id, d, move(finish));

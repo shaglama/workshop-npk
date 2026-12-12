@@ -38,6 +38,7 @@ func:batch = NIL(Effects->:fx) never fails {
     drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.SufficientLogs(1i32) });
     drop list_push(@fx.committed, 1i64);
     drop list_push(@fx.overwritten, 2i64);
+    drop list_push(@fx.unknown, 4i64);
     pass NIL;
 };
 
@@ -94,7 +95,7 @@ pub func:node_on_take_snapshot = bool(Node->:n, Store->:s, Effects->:fx) {
 
 pub func:node_on_snapshot_data = bool(Node->:n, Store->:s, move SnapData:d, Effects->:fx) {
     drop list_push(@fx.events, EventIn{ from: n.self_id, event: Event.Log(42i32) });
-    if (d.data.len > s.limits.max_snapshot) { pass false; }
+    if (d.last_idx != 8i64 || d.data.len > s.limits.max_snapshot) { pass false; }
     List<Member>:ms = raw list_init::<Member>(1i64);
     drop list_push(@ms, Member{ id: 2i32, voting: true, active: true,
         voting_committed: true, addition_committed: true });

@@ -76,3 +76,15 @@ func:failsafe = int32(Error:e) {
 ## Delivery record
 
 Queue line 79, **node part**, delivered by Astra (OpenAI, GPT-6 Codex) on 2026-12-12 in `raft/src/node/`. The files are `raft_node.npk`, `node_harness.npk`, `fixture/raft_core.npk`, `run_harness.sh` and `NOTES.md`.
+
+### Line 88 — node fix
+
+Delivered by Astra (OpenAI, GPT-6 Codex) on 2026-12-12 in `raft/src/node/`, in the five files listed above.
+
+`drain` resolves overwritten indexes first, then unknown and committed indexes. The first match removes the pending client. The state machine in the harness sets `SnapData.last_idx` from `SnapReq.last_idx`. The shell forwards the reply intact so the core can detect a mismatch.
+
+Duet's probe 2 (core review, finding 2) now runs through the mailbox against the real core. A term-5 leader accepts index 2 after its election no-op. One term-7 AppendEntries replaces and commits index 2. The old drain failed this case with `BadReply` (exit 4) at both levels. The fixed drain answers only `Overwritten(2)`, and the following tick applies the replacement. The scripted fixture also checks that `Unknown(4)` reaches its client exactly once and that a reply for point 7 on a request for 8 is refused before a successful retry.
+
+`bash raft/src/node/run_harness.sh` exited 0 at pin `9fab5690` with the SHA-256 digests above. All 13 checks passed at each of `-O0` and `-O2` (six real-core checks and seven fixture checks, including expected exits 90 and 202).
+
+**Integration dependency.** This checkout's `raft_common` predates the §1 amendment. For that exact source digest the runner stages only the three missing declarations (`SubmitResp.Unknown`, `Effects.unknown`, `SnapData.last_idx`) in its temporary copy. Other versions pass through unchanged. Direct builds need the amended common module. The real core ran unchanged and still predates its separate R5 and snapshot validation fixes, so only the fixture exercised those two new inputs to the shell. No new compiler faults observed.

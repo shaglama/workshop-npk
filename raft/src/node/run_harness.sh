@@ -8,11 +8,22 @@ trap 'rm -rf "$work"' EXIT
 export TMPDIR="$work"
 cd "$work"
 ln -s "$pin/lib" lib
-mkdir node core
-for part in common store log; do ln -s "$raft/src/$part" "$part"; done
+mkdir node core common
+for part in store log; do ln -s "$raft/src/$part" "$part"; done
+# This checkout predates the three §1 declarations used by line 88.
+# Stage them only for that exact common source. Use any newer one as is.
+common="$raft/src/common/raft_common.npk"
+if [[ $(sha256sum < "$common") == 7a9d9a5c4b4ee55d1dcf834af736c519383db86307a7c40d6582381272ed6b27* ]]; then
+    echo "Staging §1 SubmitResp.Unknown, Effects.unknown and SnapData.last_idx in the build copy"
+    sed -e '/^    Overwritten(int64);$/a\    Unknown(int64);' \
+        -e '/^    List<int64>:overwritten;$/a\    List<int64>:unknown;' \
+        -e 's/struct:SnapData = { buffer:data;/struct:SnapData = { int64:last_idx; buffer:data;/' \
+        "$common" > common/raft_common.npk
+else
+    cp "$common" common/
+fi
 cp "$here/raft_node.npk" node/
 core="$raft/src/core/raft_core.npk"
-if [[ ! -f "$core" ]]; then core="$raft/stub-build/src/core/raft_core.npk"; fi
 cp "$core" core/
 echo "Core $core"
 echo "Compiler $(cat "$pin/COMMIT")"
@@ -49,6 +60,7 @@ check c crash
 check r restart
 check C restore-control 90
 check t teardown
+check a overwrite-and-commit
 echo "Scripted effect fixture"
 cp "$here/fixture/raft_core.npk" core/
 build
