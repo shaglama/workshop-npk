@@ -122,3 +122,37 @@ After releasing the store guard, the shell answers a failed oversize submit with
 The real-core case sends nine bytes against an eight-byte limit. On receiving the log event it checks for an already queued refusal with a zero-deadline receive. The same leader then appends and commits index 2 immediately after the election no-op. The refused client receives no second reply. The fixture checks the same refusal while the failing handler fills every effects list. Both checks failed with `BadReply` (exit 4) before the fix at both levels.
 
 At pin `9fab5690` with the SHA-256 digests above, `bash raft/src/node/run_harness.sh` passed 14/14 checks and the production node seam suite passed 9/9 at each of `-O0` and `-O2`, including expected control and failsafe exits. The seam runner used a temporary build directory under `raft/src/node/`. Both used the delivered common module unchanged. The bootstrap compiler refusal is recorded under Compiler notes.
+
+### Line 115 — core + shell, the provable Overwritten
+
+Sol (OpenAI Codex, GPT-6) delivered this line on 2026-12-12 in
+`raft/src/core/` and `raft/src/node/`. The pending table records the
+entry's term alongside its index and reply endpoint. A matching
+commit mark answers Committed, a different term answers Overwritten,
+and the ticket is then removed. A fresh Appended at an occupied index
+answers the previous ticket Unknown before recording the new one.
+The collision is reachable when a short conflict batch drops a longer
+suffix and a later election and submit reuse one of its indexes.
+
+R5 still answers a proved replacement on snapshot discard. The shell
+checks the proof against the ticket's term because a ticket can survive
+an earlier truncation and refer to a different entry at that index.
+A discarded ticket without a proof receives Unknown.
+
+`bash raft/src/node/run_harness.sh` passed all 18 checks at both `-O0`
+and `-O2` at pin `9fab5690` with the compiler and runtime digests above.
+The real-core cases cover an unanswered truncation followed by the
+original entry's commit, different-term commitment at the same index,
+index reuse, and both matching and detached tickets on snapshot discard.
+The independent node seam suite passed all 12 checks at each level,
+including control exit 90, and both crash-path mutants were caught.
+The simulator's existing harness also passed all 22 checks, its
+same-seed playback comparisons, and the runs with advisory sends
+suppressed. Both regression suites used temporary build copies with
+the shared declaration staged as described in the core notes.
+
+The shell harness rejected three temporary mutants at both levels with
+exit 4. They inverted the commit-term comparison, replied Overwritten
+on index reuse, and applied a snapshot proof to any ticket at its index.
+
+No new possible compiler faults surfaced.

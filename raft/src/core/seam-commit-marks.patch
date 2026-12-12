@@ -1,0 +1,133 @@
+--- a/raft/tests/seams/core/core_seam.npk
++++ b/raft/tests/seams/core/core_seam.npk
+@@ -82,8 +82,8 @@
+ 
+ func:empty = Effects() never fails {
+     pass Effects{ send: raw list_init::<Envelope>(2i64), sm: raw list_init::<SmIn>(2i64),
+-        events: raw list_init::<EventIn>(2i64), committed: raw list_init::<int64>(2i64),
+-        overwritten: raw list_init::<int64>(2i64), unknown: raw list_init::<int64>(2i64) };
++        events: raw list_init::<EventIn>(2i64), committed: raw list_init::<CommitMark>(2i64),
++        unknown: raw list_init::<int64>(2i64) };
+ };
+ 
+ func:tick = Effects(Node->:n, Store->:s, int64:ms) never fails {
+@@ -278,7 +278,8 @@
+     if (s.entries.count != 1i64 || n.cfg_change_idx != 0i64) { pass 12i32; }
+     Effects:done = raw receive(@n, @s, 2i32, raw ack(7i64, 9i64));
+     if (n.commit_idx != 9i64 || n.last_applied != 8i64 || done.sm.count != 0i64 ||
+-        done.committed.count != 1i64 || done.committed[0i64] != 9i64) { pass 13i32; }
++        done.committed.count != 1i64 || done.committed[0i64].idx != 9i64 ||
++        done.committed[0i64].term != 7i64) { pass 13i32; }
+     Effects:a = raw tick(@n, @s, 1i64);
+     if (n.last_applied != 9i64 || a.sm.count != 1i64 ||
+         !(raw applied(@a, 0i64, 9i64, 7i64, EntryKind.NoOp, 0i64))) { pass 14i32; }
+@@ -386,9 +387,9 @@
+     if (!(raw matched_range(@f, 2i64, 2i64))) { pass 7i32; }
+     if (n.commit_idx != 2i64 || n.last_applied != 0i64 || f.sm.count != 0i64 ||
+         f.committed.count != 2i64 ||
+-        !((f.committed[0i64] == 1i64 && f.committed[1i64] == 2i64) ||
+-          (f.committed[0i64] == 2i64 && f.committed[1i64] == 1i64)) ||
+-        f.overwritten.count != 0i64 || s.entries.count != 3i64 || n.log.entries.count != 3i64 ||
++        f.committed[0i64].idx != 1i64 || f.committed[0i64].term != 3i64 ||
++        f.committed[1i64].idx != 2i64 || f.committed[1i64].term != 4i64 ||
++        f.unknown.count != 0i64 || s.entries.count != 3i64 || n.log.entries.count != 3i64 ||
+         s.entries[2i64].id != 33i64) { pass 2i32; }
+     Effects:a = raw tick(@n, @s, 1i64);
+     if (a.sm.count != 2i64 || !(raw applied(@a, 0i64, 1i64, 3i64, EntryKind.Normal, 11i64)) ||
+@@ -398,8 +399,9 @@
+     if (!(raw matched_range(@h, 3i64, 2i64))) { pass 8i32; }
+     Effects:g = raw receive(@n, @s, 2i32, raw append(7i64, 2i64, 4i64, 3i64,
+         raw one(raw command(7i64, 44i64))));
+-    if (!(raw ae_reply(@g, 7i64, true)) || g.overwritten.count != 1i64 || g.overwritten[0i64] != 3i64 ||
+-        g.committed.count != 1i64 || g.committed[0i64] != 3i64 || n.commit_idx != 3i64 ||
++    if (!(raw ae_reply(@g, 7i64, true)) || g.unknown.count != 0i64 ||
++        g.committed.count != 1i64 || g.committed[0i64].idx != 3i64 ||
++        g.committed[0i64].term != 7i64 || n.commit_idx != 3i64 ||
+         s.entries.count != 3i64 || n.log.entries.count != 3i64 || s.entries[2i64].id != 44i64 ||
+         n.log.entries[2i64].term != 7i64 || !(raw payload(s.entries[2i64].data))) { pass 5i32; }
+     Effects:b = raw tick(@n, @s, 1i64);
+@@ -456,7 +458,8 @@
+     Effects:g = raw receive(@n, @s, 3i32, raw ack(7i64, 2i64));
+     Peer:p = raw node_peer(@n, 3i32);
+     if (n.commit_idx != 2i64 || p.match_idx != 2i64 || p.next_idx != 3i64 ||
+-        g.committed.count != 1i64 || g.committed[0i64] != 2i64 || n.last_applied != 1i64) { pass 7i32; }
++        g.committed.count != 1i64 || g.committed[0i64].idx != 2i64 ||
++        g.committed[0i64].term != 7i64 || n.last_applied != 1i64) { pass 7i32; }
+     Effects:dup = raw receive(@n, @s, 3i32, raw ack(7i64, 2i64));
+     if (dup.committed.count != 0i64) { pass 8i32; }
+     Effects:a = raw tick(@n, @s, 1i64);
+@@ -501,7 +504,7 @@
+         raw one(raw command(7i64, 22i64))));
+     Peer:q = raw node_peer(@n, 3i32);
+     if (!(raw ae_reply(@g, 7i64, true)) || !q.voting || n.cfg_change_idx != 0i64 ||
+-        g.overwritten.count != 1i64 || g.overwritten[0i64] != 2i64 ||
++        g.committed.count != 0i64 || g.unknown.count != 0i64 ||
+         s.entries.count != 2i64 || s.entries[1i64].kind != EntryKind.Normal) { pass 3i32; }
+     pass 0i32;
+ };
+@@ -842,6 +845,19 @@
+     pass true;
+ };
+ 
++// Exact proof set, including the local term each proof applies to.
++func:exact_replacements = bool(SnapshotDiscard->:d, int64:first, int64:end_idx) never fails {
++    if (d.replaced.count != end_idx - first) { pass false; }
++    for (int64:idx in first...end_idx) {
++        bool:found = false;
++        for (int64:i in 0i64...d.replaced.count) {
++            if (d.replaced[i].idx == idx && d.replaced[i].term == 7i64) { found = true; }
++        }
++        if (!found) { pass false; }
++    }
++    pass true;
++};
++
+ // R5. The snapshot may already include a dropped command. Reporting
+ // Overwritten without proof could cause the client to apply it twice.
+ func:discard_outcomes = int32() never fails {
+@@ -860,21 +876,25 @@
+     Store:s = raw store_image(@seed);
+     Node:n = raw restart(@s);
+     n.commit_idx = 9i64;
+-    Effects:f = raw receive(@n, @s, 2i32, raw install(9i64, 13i64, 6i64, 3i32));
++    Effects:f = raw empty();
++    SnapshotDiscard:replacements = node_on_peer_with_snapshot(@n, @s,
++        raw mail(2i32, raw install(9i64, 13i64, 6i64, 3i32)), @f) ?! ValidCall;
+     if (!(raw snap_reply(@f, 9i64, true, 13i64)) || !(raw restored(@f, 13i64, 6i64)) ||
+         n.log.entries.count != 0i64 || s.entries.count != 0i64) { pass 1i32; }
+     if (!(raw exact_indexes(@f.unknown, 10i64, 12i64))) { pass 2i32; }
+-    if (!(raw exact_indexes(@f.overwritten, 12i64, 15i64)) || f.committed.count != 0i64) { pass 3i32; }
++    if (!(raw exact_replacements(@replacements, 12i64, 15i64)) || f.committed.count != 0i64) { pass 3i32; }
+ 
+     // Reverse the term mismatch. Only the point and suffix are
+     // provably overwritten now, even though both local terms are lower.
+     Node:again = raw restart(@seed);
+     again.commit_idx = 9i64;
+-    Effects:g = raw receive(@again, @seed, 2i32, raw install(9i64, 13i64, 8i64, 3i32));
++    Effects:g = raw empty();
++    SnapshotDiscard:other = node_on_peer_with_snapshot(@again, @seed,
++        raw mail(2i32, raw install(9i64, 13i64, 8i64, 3i32)), @g) ?! ValidCall;
+     if (!(raw snap_reply(@g, 9i64, true, 13i64)) || !(raw restored(@g, 13i64, 8i64)) ||
+         again.log.entries.count != 0i64 || seed.entries.count != 0i64) { pass 4i32; }
+     if (!(raw exact_indexes(@g.unknown, 10i64, 13i64))) { pass 5i32; }
+-    if (!(raw exact_indexes(@g.overwritten, 13i64, 15i64)) || g.committed.count != 0i64) { pass 6i32; }
++    if (!(raw exact_replacements(@other, 13i64, 15i64)) || g.committed.count != 0i64) { pass 6i32; }
+     pass 0i32;
+ };
+ 
+--- a/raft/tests/seams/core/check.sh
++++ b/raft/tests/seams/core/check.sh
+@@ -139,10 +139,10 @@
+     check_mutant c vote-one-short 1 \
+         's/r\.last_idx >= last/r.last_idx + 1i64 >= last/'
+     check_mutant U discard-all-overwritten 2 \
+-        's/list_push(@fx\.unknown, i)/list_push(@fx.overwritten, i)/'
++        's/list_push(@fx\.unknown, i)/list_push(@discarded.replaced, SnapshotReplacement{ idx: i, term: local_term })/'
+     check_mutant U discard-equal-term 2 \
+-        '/if (i >= point || (relay log_term_at/s/) > term/) >= term/'
++        '/if (i >= point || local_term/s/local_term > term/local_term >= term/'
+     check_mutant U discard-skip-point 5 \
+-        '/if (i >= point || (relay log_term_at/s/i >= point/i > point/'
++        '/if (i >= point || local_term/s/i >= point/i > point/'
+ fi
+ exit "$failed"
