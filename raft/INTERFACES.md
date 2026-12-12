@@ -21,7 +21,7 @@ common part's delivery: the encodings gain their signatures
 and their error identity, and Limits gains its callable
 boundary — the two gaps the seam tests' cold read named,
 left with this part to settle (the settlement note in §1). Companion to `PLAN.md`.
-Compiler pin `3e566d30`; signatures use that pin's Nitpick
+Compiler pin `9fab5690`; signatures use that pin's Nitpick
 syntax as the specs and the pin's own test programs give it.
 When this file is merged, the contract is frozen; a change goes
 through the manager as a new PR naming the parts it affects.
@@ -202,7 +202,7 @@ pub func:config_check = NIL(Config->:config);
 
 pub func:limits_check_payload = NIL(Limits:lim, int64:payload_len);
 pub func:limits_check_batch = NIL(Limits:lim, int64:entry_count,
-                                  int64:payload_bytes);
+                                  int64:encoded_bytes);
 pub func:limits_check_snapshot = NIL(Limits:lim, int64:snapshot_bytes);
 pub func:limits_check_nodes = NIL(Limits:lim, int64:node_count);
     // Each fails OverLimit when its size is negative or past
@@ -211,7 +211,11 @@ pub func:limits_check_nodes = NIL(Limits:lim, int64:node_count);
     // PLAN.md's limits table cuts a batch by bytes as well as
     // by count and lets no peer message exceed the snapshot
     // limit, so the byte cap is max_snapshot — the Limits
-    // struct carries no separate batch-bytes field.
+    // struct carries no separate batch-bytes field. The byte
+    // argument is the ENCODED size: callers pass payload plus
+    // 29 per entry, the measure §3 cuts a batch by, so the
+    // sender's cut and the receiver's check on the unpacked
+    // list are one measure (management's ruling, 2026-12-12).
 ```
 
 Entries. The C's `raft_entry_t` is `{term, id, type, data:
@@ -434,6 +438,18 @@ pub struct:NodeEndpoints = {
     Channel<EventIn, 2i32, 64i64>:events;
 };
 ```
+
+The node's inbox and the net's mailbox list (§6) are one
+channel type; their shared capacity has the one name in
+this contract: MAILBOX_CAP, 64. At this pin a channel's
+capacity is part of the type's identity and the type
+position takes a literal (TYPE-016), so both declarations
+write the literal 64i64, and the net's per-window delivery
+attempts (§6) are bounded by the same number, by this
+contract. A seam case fills a mailbox and counts exactly
+MAILBOX_CAP deliveries in a window, so the literal and the
+bound cannot drift apart silently. (Management's ruling,
+2026-12-12.)
 
 The network's types, declared here with the other shared
 types: the `out` endpoint above is the net task's inbox
@@ -692,8 +708,9 @@ pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx,
     // for the call. The log's own half of the compaction is
     // log_drop_to / log_drop_all (§3), which fire no store
     // calls — this call is the mirror's whole half.
-    // May fail: StoreFailed, OverLimit (data longer than
-    // the store's max_snapshot, set at store_new).
+    // May fail: StoreFailed, OverLimit (data plus 8 bytes
+    // per member longer than the store's max_snapshot, set
+    // at store_new — the §3 measure, members counted in).
 ```
 
 A failed store call changes nothing: whichever of the five
@@ -1151,7 +1168,9 @@ pub func:node_on_snapshot_data = bool(Node->:n, Store->:s,
     // are sent InstallSnapshot through fx.send — one instance
     // of the trigger stated with node_on_tick below, and
     // under its in-flight bound.
-    // Oversize data (over Limits.max_snapshot) is refused
+    // Oversize data (data plus 8 bytes per member over
+    // Limits.max_snapshot — the §3 measure, members counted
+    // in) is refused
     // the same way, as a value: the size is checked here,
     // before the store call; the attempt is abandoned —
     // snapshot_in_progress clears, the data is dropped,
@@ -1530,12 +1549,11 @@ never by timing.
   sends a deep copy of the envelope, wrapped as
   `NetMsg.Send` (§1): a failed send consumes the value
   sent (D-183), so the shell keeps the original and a copy
-  is what an attempt may lose. At this pin the copy is
-  spelled by the hand helper `envelope_clone`, on the
-  item (d) primitive — there is no `.clone()` for `buffer`
-  or anything holding one (DEF-921) — and the helpers
-  collapse to `.clone()` when it exists for
-  buffer-carrying types. The cost is one payload copy per
+  is what an attempt may lose. At this pin the copy is the
+  derived `.clone()`: the hand helper `envelope_clone` of
+  the earlier pins collapsed to it when the prelude gained
+  the buffer Clone impl (DEF-921, fixed at this pin). The
+  cost is one payload copy per
   attempt: a copy is made before every attempt, the
   successful one included, and only a refused attempt's
   copy is wasted. Loss is the
@@ -1556,10 +1574,10 @@ never by timing.
   retried across deadlines until it lands or the channel
   closes (`ChannelClosed` is the run ending; §7's teardown).
   Each attempt sends a deep copy of the message — at this
-  pin the hand helper `smin_clone`, on the item (d)
-  primitive, collapsing to `.clone()` when it exists for
-  buffer-carrying types (DEF-921) — at the same
-  per-attempt copy cost as the peer sends. SnapReq and
+  pin the hand helper `smin_clone`, which does NOT
+  collapse to `.clone()`: Clone cannot be derived over a
+  type holding a Channel field (DERIVE-006, D-258) — at
+  the same per-attempt copy cost as the peer sends. SnapReq and
   Restore ride under the same rule.
 - **Never-drop events** (ep.events: `LeaderChanged`,
   `Down`): retried across deadlines until they land or the
@@ -1619,7 +1637,10 @@ incarnation's fate, by kind:
   `LifeMsg.Down(gen, true)`, and the supervisor respawns
   from the image. A store that refused a durability
   operation is not trusted with the next one in the same
-  life.
+  life. A submit pending when the incarnation ends,
+  including the one whose store failure ended it, receives
+  no reply; its caller sees its own deadline expire, and
+  the outcome is unknown (§4's Unknown outcome).
 - Any other §1 error reaching the shell (`LogRange`,
   `BadConfig`, `Malformed`) is a contract defect — the
   handlers' own preconditions exclude it — and the shell
@@ -1653,25 +1674,34 @@ in its mailbox before any node processes `Tick(t)`.
 `FaultCfg` and `NetMsg` are declared in §1, with the other
 shared types — the node's `out` endpoint and this inbox are
 the one channel type by construction (D1, above). The link
-queue bound (§1, `link_queue_max`) is the snapshot limit
-plus one batch — 32 MiB: a near-limit snapshot queued on a
-link must still leave room for the next batch, or the
-oldest-first eviction below throws the snapshot itself away
-and a lagging peer never catches up.
+queue bound (§1, `link_queue_max`) is at least
+2 × max_snapshot + 64 KiB.
 
 A queued message's size — the measure the bound and the
 oldest-first eviction are judged in — is its encoded size:
 the envelope's 8 bytes (from, to), the message's fixed
 fields at their §1 widths (int64 8, int32 4, bool 1), and
-the byte lengths of its buffers. The entries buffer already
-carries each entry's 29-byte header and payload, so a batch
-at the payload cap queues at the cap plus its headers
-(16 MiB of payload in 32 entries queues at 16 MiB + 928
-bytes, plus the AppendEntries fixed 44) — inside the bound
-with the snapshot room the bound was sized for. Settled by
-Muse (Meta) 2026-12-12, closing the gap logged when parts
-3–4 were queued (the batch cap counts payload bytes only;
-the queue counts encoded bytes).
+the byte lengths of its buffers. The largest batch message
+is max_snapshot + 44: §3 cuts a batch by encoded size
+(payload plus 29 bytes per entry, headers included), so
+the entries buffer never exceeds max_snapshot, and the
+envelope and the AppendEntries fixed fields add 44. The
+largest InstallSnapshot is max_snapshot + 36: its members
+and data together are held to max_snapshot (§3), and its
+envelope and fixed fields add 36. The bound therefore
+holds one snapshot message with room to spare for about
+1,490 heartbeat-sized messages behind it on a slow link.
+With dupe_pct above 0, or delays longer than request_ms,
+a large message can still be evicted; eviction is counted
+as loss, which the protocol survives — the leader resends
+on timeout. `link_queue_max` stays a FaultCfg knob: a
+test may set it lower on purpose to exercise eviction.
+The sim's default (§7) is the figure above. (The
+encoded-size measure settled by Muse (Meta) 2026-12-12,
+closing the gap logged when parts 3–4 were queued; the
+maxima and the bound ruled by management, 2026-12-12,
+correcting the first settlement's example and its 32 MiB
+figure.)
 
 ```
 pub async func:net_run = NIL(
@@ -1701,30 +1731,47 @@ pub async func:net_run = NIL(
     // collected and sorted by (due, from, to, queue order),
     // shuffled with the run's RNG when reorder is on, and
     // delivered — sends of NodeMsg.Peer(env) into
-    // mailboxes[env.to - 1], up to a per-mailbox quota
-    // COMPUTED for this tick, never observed from a live
-    // send: the quota is the mailbox's capacity minus what
-    // the mailbox already holds when the window opens, and
-    // the barrier (§7) fixes what that is — the node drained
-    // everything through the previous Tick before it acked,
-    // so at the window's opening a mailbox holds only the
-    // driver's barrier-point messages for this tick, a count
-    // the run's script determines. On the single executor
-    // (§7) the computed room is therefore exact when the
-    // sends run, and the sends are made with a zero deadline
-    // because the room is already known. Messages past the
-    // quota stay queued for the next tick, so delivery is
-    // at-least-once and duplicates are the protocol's
-    // problem, exactly as the C's README requires of its
-    // transport — and no real deadline is ever a protocol
-    // input, because delivery is attempted only at ticks,
-    // in computed amounts. A delivery send that nevertheless
-    // fails ChannelClosed is teardown (§7): the link is
-    // purged, as stated below.
+    // mailboxes[env.to - 1], attempted with a zero
+    // deadline in the sorted (or shuffled) due order,
+    // until one is refused or MAILBOX_CAP (§1) sends to
+    // that mailbox have been made in this window. The
+    // first refused message and everything behind it to
+    // that mailbox stay queued in their link queues for
+    // the next tick (with reorder on, the next window
+    // reshuffles the remainder with everything else);
+    // delivery to the other mailboxes goes on. A refusal
+    // is not a loss: it is never counted as loss and never
+    // consumes a loss draw. Loss is counted only on the
+    // loss draw, a down link, an eviction (a message
+    // larger than link_queue_max counts as eviction), a
+    // dropped peer, the closed-mailbox purge below, and a
+    // malformed from/to. This attempt rule replaces the
+    // computed quota an earlier draft required; it is
+    // deterministic, NOT equivalent to that rule — a node
+    // task may drain messages before the net handles the
+    // Tick, so delivered counts can differ from a computed
+    // quota's. Determinism rests on two things: the single
+    // executor's schedule is a fixed function of program
+    // state (§7), and a zero-deadline send's outcome
+    // depends only on the mailbox's occupancy at that
+    // moment, never on wall time. A multi-executor build
+    // would need the computed rule back, and with it a
+    // channel length query (struck by D-072) or a count
+    // passed in. Messages past the attempts stay queued
+    // for the next tick, so delivery is at-least-once and
+    // duplicates are the protocol's problem, exactly as
+    // the C's README requires of its transport — and no
+    // real deadline is ever a protocol input, because
+    // delivery is attempted only at ticks. A delivery send
+    // that fails ChannelClosed is teardown (§7): the link
+    // is purged, as stated below.
     // Then NodeMsg.Tick(ms) is broadcast to every mailbox
     // of a node still in the cluster, under a never-drop
     // rule: each broadcast send is retried across deadlines
-    // until it lands or the channel closes. A Tick is never
+    // until it lands or the channel closes — the broadcast
+    // is the only positive-deadline SEND in this task (the
+    // inbox receive also waits, 1000 ms, but a receive is
+    // not a send). A Tick is never
     // dropped — the quota bounds what precedes it and the
     // node drains as it processes, so room always comes, for
     // a mailbox someone reads — and the barrier (§7) can
@@ -1934,9 +1981,12 @@ simulator runs on ONE executor — driver, net, supervisors,
 incarnations and the state machine are tasks on a single
 thread of control, interleaving only at awaits, and every
 await is on a channel whose contents the barrier has fixed.
-"The mailbox held only the script's messages when the
-window opened" (§6) is exact on one executor; on several it
-would be a race, and this promise is not made for several.
+§6's delivery rule rests on the same two facts: the
+schedule is a fixed function of program state, and a
+zero-deadline send's outcome depends only on the mailbox's
+occupancy at that moment. On several executors neither
+holds, and the determinism promise is not made for
+several.
 The determinism check compares what this makes comparable: the
 net's delivery schedule (its deliveries, in order) and the
 final store images — same seed, same script, identical both.

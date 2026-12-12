@@ -149,6 +149,12 @@ pub enum:NetMsg = {
     SetFaults(FaultCfg);
 };
 
+// The mailbox capacities below write the literal 64i64: §1
+// names the one capacity MAILBOX_CAP, but at this pin a
+// channel's capacity is part of the type's identity and the
+// type position takes a literal (TYPE-016). A seam case
+// counts exactly MAILBOX_CAP deliveries so the literal and
+// the net's attempt bound cannot drift apart silently.
 pub struct:NodeEndpoints = {
     Channel<NodeMsg, 2i32, 64i64>:inbox;
     Channel<NetMsg, 2i32, 128i64>:out;
@@ -562,13 +568,16 @@ pub func:limits_check_payload = NIL(Limits:lim, int64:payload_len) {
 // limits table: a batch is cut by bytes as well as by count, and
 // no peer message exceeds the snapshot limit — so the byte cap
 // here is max_snapshot; the Limits struct carries no separate
-// batch-bytes field).
+// batch-bytes field). The byte argument is the encoded size —
+// payload + 29 per entry — the measure §3 cuts by, so the
+// sender's cut and the receiver's check are one measure
+// (management's ruling, 2026-12-12).
 pub func:limits_check_batch = NIL(Limits:lim, int64:entry_count,
-                                  int64:payload_bytes) {
+                                  int64:encoded_bytes) {
     if (entry_count < 0i64) { fail OverLimit; }
     if (entry_count > (lim.max_batch => int64)) { fail OverLimit; }
-    if (payload_bytes < 0i64) { fail OverLimit; }
-    if (payload_bytes > lim.max_snapshot) { fail OverLimit; }
+    if (encoded_bytes < 0i64) { fail OverLimit; }
+    if (encoded_bytes > lim.max_snapshot) { fail OverLimit; }
     pass NIL;
 };
 
