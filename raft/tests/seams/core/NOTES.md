@@ -29,7 +29,7 @@ The single planted control runs the compacted restart fixture. It deliberately e
 
 ## Test record
 
-Both rounds ran on 2026-12-12 at compiler commit `9fab5690`. SHA-256 of `pin/npkc` was `ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd`. SHA-256 of `pin/npkrt.o` was `9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13`.
+All three rounds ran on 2026-12-12 at compiler commit `9fab5690`. SHA-256 of `pin/npkc` was `ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd`. SHA-256 of `pin/npkrt.o` was `9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13`.
 
 ### Round 1 declaration build
 
@@ -61,6 +61,30 @@ The strict run and `--mutants` both exited 0. At each of `-O0` and `-O2`, all 43
 
 The declaration build still exits 0 with `--stub` and 1 with `--strict-stub`. Both new traces stop at check 1 there, bringing the known stub gaps to 38 at each level.
 
+### Round 3 on the amended core
+
+`vote-equal-term` follows Duet's probe 6 as described in [core review finding 3](../../../reviews/core.md). A follower with two term-7 entries receives two term-8 requests from peer 2. At last index 1 and last term 7 it refuses, advances the term and leaves the vote open. At index 2 with the same last term it grants. The trace checks both replies and both the live and durable votes.
+
+`discard-outcomes` installs two snapshots into independent copies of the same log. Its floor is 8, index 9 is committed and the terms at indexes 10 through 14 are 5, 6, 7, 7, 7. Both installs discard the log. R5 requires the following exact sets, with no duplicates, no answer for 9 and no committed effects.
+
+| Snapshot point and term | Unknown | Overwritten | Proof |
+| --- | --- | --- | --- |
+| 13, term 6 | 10, 11 | 12, 13, 14 | Index 12 has a higher term. The mismatch at 13 rules out 13 and its suffix. |
+| 13, term 8 | 10, 11, 12 | 13, 14 | The mismatch still rules out 13 and 14. No earlier term exceeds 8. |
+
+The suite now initializes `Effects.unknown` and supplies the original snapshot point in all five `SnapData` literals. Under amended §4, `submit-retry` and `snapshot-floor-ack` check that only peer 3 receives the submit. Peer 2 gets its snapshot or empty floor heartbeat on the heartbeat path. The core harness's guard for old literals no longer matches, so it skips `raft/src/core/seam-contract.patch`. The unused patch file is outside this line's write scope.
+
+`check.sh` and `check.sh --mutants` both exited 0 against the real core (SHA-256 `b5688f5919009174af707c1079ad1b22427bc7022c2f5fb73b475b0d000403b9`). At each of `-O0` and `-O2`, 45 ordinary traces exited 0 and the control exited 90. The five round 2 mutants retained their recorded exits. The four new mutants failed as follows.
+
+| Mutation in the staged core | Trace | Exit at -O0 | Exit at -O2 |
+| --- | --- | ---: | ---: |
+| Duet's M5, allow `r.last_idx + 1 >= last` at equal terms | vote-equal-term | 1 | 1 |
+| Send every discarded pending index to `overwritten` | discard-outcomes | 2 | 2 |
+| Treat an equal term below the point as proof of overwrite | discard-outcomes | 2 | 2 |
+| Change `i >= point` to `i > point`, missing the lower-term conflict at 13 | discard-outcomes | 5 | 5 |
+
+`--stub` exited 0 and `--strict-stub` exited 1 as expected. Both new traces stopped at check 1 on the declaration stub, bringing the known gaps to 40 per level.
+
 ## Compiler notes
 
 No possible compiler faults observed.
@@ -70,3 +94,5 @@ No possible compiler faults observed.
 Line 74, `seam tests: core`, delivered by Astra (OpenAI Codex, GPT-6), 2026-12-12, in `raft/tests/seams/core/` (`core_seam.npk`, `check.sh`, `NOTES.md`).
 
 Line 76, `seam tests: core, round 2`, delivered by Astra (OpenAI Codex, GPT-6), 2026-12-12, in `raft/tests/seams/core/` (`core_seam.npk`, `check.sh`, `NOTES.md`).
+
+Line 79, `seam tests: core, round 3`, delivered by Astra (OpenAI Codex, GPT-6), 2026-12-12, in `raft/tests/seams/core/` (`core_seam.npk`, `check.sh`, `NOTES.md`).

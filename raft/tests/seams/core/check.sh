@@ -64,6 +64,7 @@ for level in 0 2; do
     check_trace C compacted-restart-control
     check_trace e campaign 4
     check_trace v vote-freshness 1
+    check_trace c vote-equal-term 1
     check_trace V higher-vote-response 1
     check_trace A higher-append-response 1
     check_trace I higher-install-response 1
@@ -83,6 +84,7 @@ for level in 0 2; do
     check_trace u superseded-take 1
     check_trace i retain-and-replay 1
     check_trace x discard-conflict 1
+    check_trace U discard-outcomes 1
     check_trace h install-past-tail 1
     check_trace z behind-last-applied 1
     check_trace y tick-retry 2
@@ -133,5 +135,14 @@ if [[ $mode == --mutants && $failed == 0 ]]; then
     check_mutant J floor-ack-batch 4 \
         '/^    if (p\.snap_sent_idx != 0i64) {$/,/^    } else if (next <= n\.log\.base || p\.match_idx == LAST_INDEX) {$/c\
     if (next <= n.log.base || p.match_idx == LAST_INDEX) {'
+    # Duet's M5 lets a candidate one entry short win at equal last terms.
+    check_mutant c vote-one-short 1 \
+        's/r\.last_idx >= last/r.last_idx + 1i64 >= last/'
+    check_mutant U discard-all-overwritten 2 \
+        's/list_push(@fx\.unknown, i)/list_push(@fx.overwritten, i)/'
+    check_mutant U discard-equal-term 2 \
+        '/if (i >= point || (relay log_term_at/s/) > term/) >= term/'
+    check_mutant U discard-skip-point 5 \
+        '/if (i >= point || (relay log_term_at/s/i >= point/i > point/'
 fi
 exit "$failed"

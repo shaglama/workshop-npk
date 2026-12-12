@@ -83,7 +83,7 @@ func:leader = Node(Store->:s) never fails {
 func:empty = Effects() never fails {
     pass Effects{ send: raw list_init::<Envelope>(2i64), sm: raw list_init::<SmIn>(2i64),
         events: raw list_init::<EventIn>(2i64), committed: raw list_init::<int64>(2i64),
-        overwritten: raw list_init::<int64>(2i64) };
+        overwritten: raw list_init::<int64>(2i64), unknown: raw list_init::<int64>(2i64) };
 };
 
 func:tick = Effects(Node->:n, Store->:s, int64:ms) never fails {
@@ -298,6 +298,22 @@ func:votes = int32() never fails {
     Node:again = raw restart(@s);
     Effects:no = raw receive(@again, @s, 2i32, raw vote(2i32, 7i64, 9i64, 5i64));
     if (!(raw ballot(@no, 2i32, 7i64, false)) || s.vote != 3i32 || again.voted_for != 3i32) { pass 3i32; }
+    pass 0i32;
+};
+
+// Duet's probe 6. At equal last terms a one-entry deficit matters:
+// the missing entry could already be committed. Equality suffices.
+func:vote_equal_term = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop offer(@s, raw command(7i64, 11i64));
+    drop offer(@s, raw command(7i64, 22i64));
+    Node:n = raw restart(@s);
+    Effects:shorter = raw receive(@n, @s, 2i32, raw vote(2i32, 8i64, 1i64, 7i64));
+    if (!(raw ballot(@shorter, 2i32, 8i64, false))) { pass 1i32; }
+    if (n.current_term != 8i64 || s.term != 8i64 || n.voted_for != -1i32 || s.vote != -1i32) { pass 2i32; }
+    Effects:equal = raw receive(@n, @s, 2i32, raw vote(2i32, 8i64, 2i64, 7i64));
+    if (!(raw ballot(@equal, 2i32, 8i64, true)) || n.voted_for != 2i32 || s.vote != 2i32) { pass 3i32; }
     pass 0i32;
 };
 
@@ -674,7 +690,7 @@ func:take_members = int32() never fails {
     if (!p.voting || n.cfg_change_idx != 2i64 || f.sm.count != 2i64 ||
         !(raw applied(@f, 0i64, 1i64, 7i64, EntryKind.AddNonVoting, 4i64))) { pass 2i32; }
     Effects:g = raw empty();
-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @g) ?! ValidCall)) { pass 3i32; }
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: raw bytes() }, @g) ?! ValidCall)) { pass 3i32; }
     if (s.snap_idx != 1i64 || s.snap_term != 7i64 || s.snap_members.count != 4i64) { pass 4i32; }
     for (int32:id in 1i32..4i32) {
         bool:found = false;
@@ -718,7 +734,7 @@ func:take = int32() never fails {
         raw one(raw special(7i64, EntryKind.AddNonVoting, 4i32))));
     if (!(raw ae_reply(@g, 7i64, true)) || n.commit_idx != 2i64) { pass 7i32; }
     Effects:finish = raw empty();
-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @finish) ?! ValidCall)) { pass 8i32; }
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: raw bytes() }, @finish) ?! ValidCall)) { pass 8i32; }
     Peer:p = raw node_peer(@n, 4i32);
     if (n.snapshot_in_progress || n.log.base != 1i64 || n.log.base_term != 5i64 ||
         n.commit_idx != 2i64 || p.id != 4i32 || !(raw stored(@s, 1i64, 5i64, 3i32))) { pass 9i32; }
@@ -746,7 +762,7 @@ func:oversize_take = int32() never fails {
         n.log.entries.count != 1i64 || s.entries.count != 1i64) { pass 6i32; }
     Effects:g = raw empty();
     drop store_fail_after(@s, 0i64);
-    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(129i64) }, @g) ?! ValidCall) { pass 3i32; }
+    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(129i64) }, @g) ?! ValidCall) { pass 3i32; }
     if (n.snapshot_in_progress || s.has_snapshot || n.log.base != 0i64 ||
         s.entries.count != 1i64 || s.fail_after != 0i64) { pass 4i32; }
     for (int64:i in 0i64...g.events.count) {
@@ -769,7 +785,7 @@ func:superseded = int32() never fails {
     Effects:g = raw receive(@n, @s, 2i32, raw install(7i64, 8i64, 6i64, 2i32));
     if (!(raw snap_reply(@g, 7i64, true, 8i64)) || n.snapshot_in_progress) { pass 2i32; }
     Effects:h = raw empty();
-    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(1i64) }, @h) ?! ValidCall) { pass 3i32; }
+    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(1i64) }, @h) ?! ValidCall) { pass 3i32; }
     if (!(raw stored(@s, 8i64, 6i64, 2i32)) || n.log.base != 8i64 || n.last_applied != 8i64) { pass 4i32; }
     pass 0i32;
 };
@@ -810,6 +826,55 @@ func:install_tail = int32(bool:keep) never fails {
         Effects:no = raw receive(@n, @s, 3i32, raw vote(3i32, 9i64, 3i64, 8i64));
         if (!(raw ballot(@no, 3i32, 9i64, false)) || s.vote != 2i32) { pass 7i32; }
     }
+    pass 0i32;
+};
+
+// Require each index in [first, end_idx) exactly once, in any order.
+func:exact_indexes = bool(List<int64>->:xs, int64:first, int64:end_idx) never fails {
+    if (xs.count != end_idx - first) { pass false; }
+    for (int64:idx in first...end_idx) {
+        bool:found = false;
+        for (int64:i in 0i64...xs.count) {
+            if ((<-xs)[i] == idx) { found = true; }
+        }
+        if (!found) { pass false; }
+    }
+    pass true;
+};
+
+// R5. The snapshot may already include a dropped command. Reporting
+// Overwritten without proof could cause the client to apply it twice.
+func:discard_outcomes = int32() never fails {
+    Store:seed = raw store_new(raw limits());
+    discard(persist_term(@seed, 9i64) ?! ValidCall);
+    drop floor(@seed);
+    drop offer(@seed, raw command(5i64, 9i64));  // already committed
+    drop offer(@seed, raw command(5i64, 10i64));
+    drop offer(@seed, raw command(6i64, 11i64));
+    drop offer(@seed, raw command(7i64, 12i64));
+    drop offer(@seed, raw command(7i64, 13i64));
+    drop offer(@seed, raw command(7i64, 14i64));
+
+    // At (13, term 6), 10 and 11 may be included. Index 12 has
+    // too high a term, 13 conflicts and 14 follows the conflict.
+    Store:s = raw store_image(@seed);
+    Node:n = raw restart(@s);
+    n.commit_idx = 9i64;
+    Effects:f = raw receive(@n, @s, 2i32, raw install(9i64, 13i64, 6i64, 3i32));
+    if (!(raw snap_reply(@f, 9i64, true, 13i64)) || !(raw restored(@f, 13i64, 6i64)) ||
+        n.log.entries.count != 0i64 || s.entries.count != 0i64) { pass 1i32; }
+    if (!(raw exact_indexes(@f.unknown, 10i64, 12i64))) { pass 2i32; }
+    if (!(raw exact_indexes(@f.overwritten, 12i64, 15i64)) || f.committed.count != 0i64) { pass 3i32; }
+
+    // Reverse the term mismatch. Only the point and suffix are
+    // provably overwritten now, even though both local terms are lower.
+    Node:again = raw restart(@seed);
+    again.commit_idx = 9i64;
+    Effects:g = raw receive(@again, @seed, 2i32, raw install(9i64, 13i64, 8i64, 3i32));
+    if (!(raw snap_reply(@g, 9i64, true, 13i64)) || !(raw restored(@g, 13i64, 8i64)) ||
+        again.log.entries.count != 0i64 || seed.entries.count != 0i64) { pass 4i32; }
+    if (!(raw exact_indexes(@g.unknown, 10i64, 13i64))) { pass 5i32; }
+    if (!(raw exact_indexes(@g.overwritten, 13i64, 15i64)) || g.committed.count != 0i64) { pass 6i32; }
     pass 0i32;
 };
 
@@ -912,17 +977,20 @@ func:heartbeat = bool(Effects->:f, int32:id, int64:idx, int64:term) never fails 
 func:retry = int32(bool:submit) never fails {
     Store:s = raw store_new(raw limits());
     Node:n = raw lagging(@s, false);
-    Effects:f = raw empty();
     if (submit) {
+        // Only peer 3 is ready for index 10. The next heartbeat
+        // starts the snapshot for peer 2.
+        Effects:f = raw empty();
         SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @f) ?! ValidCall;
-        if (!(raw appended(r, 10i64))) { pass 1i32; }
-    } else {
-        discard(node_on_tick(@n, @s, 10i64, @f) ?! ValidCall);
-        if (!(raw heartbeat(@f, 3i32, 9i64, 7i64))) { pass 2i32; }
+        Peer:behind = raw node_peer(@n, 2i32);
+        if (!(raw appended(r, 10i64)) || f.send.count != 1i64 || raw target(@f, 3i32) < 0i64 ||
+            behind.snap_sent_idx != 0i64) { pass 1i32; }
     }
+    Effects:due = raw tick(@n, @s, 10i64);
+    if (!submit && !(raw heartbeat(@due, 3i32, 9i64, 7i64))) { pass 2i32; }
     Peer:p = raw node_peer(@n, 2i32);
-    if (!(raw sent_snapshot(@f, 8i64, 4i64)) || p.snap_sent_idx != 8i64 ||
-        p.snap_age_ms != 0i64 || f.send.count != 2i64) { pass 3i32; }
+    if (!(raw sent_snapshot(@due, 8i64, 4i64)) || p.snap_sent_idx != 8i64 ||
+        p.snap_age_ms != 0i64 || due.send.count != 2i64) { pass 3i32; }
     Effects:g = raw tick(@n, @s, 110i64);
     Peer:q = raw node_peer(@n, 2i32);
     if (!(raw heartbeat(@g, 2i32, 8i64, 4i64)) || q.snap_age_ms != 110i64 ||
@@ -959,7 +1027,7 @@ func:floor_ack = int32() never fails {
     Effects:add = raw empty();
     SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @add) ?! ValidCall;
     Peer:pending = raw node_peer(@n, 2i32);
-    if (!(raw appended(r, 10i64)) || !(raw heartbeat(@add, 2i32, 8i64, 4i64)) ||
+    if (!(raw appended(r, 10i64)) || add.send.count != 1i64 || raw target(@add, 3i32) < 0i64 ||
         pending.snap_sent_idx != 8i64 || pending.next_idx != 9i64) { pass 6i32; }
 
     discard(raw receive(@n, @s, 2i32, raw answered(7i64, true, 8i64)));
@@ -1025,7 +1093,7 @@ func:finish_leader = int32() never fails {
     Effects:f = raw empty();
     if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
     Effects:g = raw empty();
-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @g) ?! ValidCall)) { pass 2i32; }
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: raw bytes() }, @g) ?! ValidCall)) { pass 2i32; }
     if (!(raw sent_snapshot(@g, 1i64, 7i64)) || n.log.entries.count != 0i64 ||
         !(raw stored(@s, 1i64, 7i64, 3i32))) { pass 3i32; }
     Effects:h = raw empty();
@@ -1166,6 +1234,7 @@ func:main = int32(cstring[]:argv) {
     if (k == ('C' => uint8)) { exit raw campaign(true, false); }
     if (k == ('e' => uint8)) { exit raw campaign(false, true); }
     if (k == ('v' => uint8)) { exit raw votes(); }
+    if (k == ('c' => uint8)) { exit raw vote_equal_term(); }
     if (k == ('V' => uint8)) { exit raw step_down(raw grant(9i64)); }
     if (k == ('A' => uint8)) { exit raw step_down(raw ack(9i64, 1i64)); }
     if (k == ('I' => uint8)) { exit raw step_down(raw answered(9i64, false, 1i64)); }
@@ -1185,6 +1254,7 @@ func:main = int32(cstring[]:argv) {
     if (k == ('u' => uint8)) { exit raw superseded(); }
     if (k == ('i' => uint8)) { exit raw install_tail(true); }
     if (k == ('x' => uint8)) { exit raw install_tail(false); }
+    if (k == ('U' => uint8)) { exit raw discard_outcomes(); }
     if (k == ('h' => uint8)) { exit raw install_ahead(); }
     if (k == ('z' => uint8)) { exit raw behind_apply(); }
     if (k == ('y' => uint8)) { exit raw retry(false); }
