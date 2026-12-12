@@ -1,0 +1,392 @@
+// Raft task shell and supervisor (INTERFACES.md §5).
+mod:raft_node;
+use "../common/raft_common.npk".*;
+use "../core/raft_core.npk".*;
+use "../store/raft_store.npk".*;
+
+pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
+
+struct:Pending = { int64:idx; Channel<SubmitResp, 3i32, 2i64>:reply; };
+struct:Delivery = {
+    List<Pending>:pending;
+    int64:dropped;   // advisory sends lost during this life
+    Channel<SnapData, 3i32, 1i64>:snap;
+};
+
+func:effects = Effects() never fails {
+    pass Effects{ send: raw list_init::<Envelope>(0i64),
+                  sm: raw list_init::<SmIn>(0i64),
+                  events: raw list_init::<EventIn>(0i64),
+                  committed: raw list_init::<int64>(0i64),
+                  overwritten: raw list_init::<int64>(0i64) };
+};
+
+// A deadline at a required send only means try again. A close is
+// teardown. In particular, a stale handle is not a deadline.
+async func:announce = NIL(Channel<LifeMsg, 3i32, 4i64>:life, LifeMsg:m) {
+    while (true) unbounded {
+        Result<NIL>:r = await life.send(m, raw duration_ms(1000i64));
+        if (!r.is_error) { pass NIL; }
+        if (r.err == ChannelClosed) { pass NIL; }
+        if (r.err != DeadlineExceeded) { fail r.err; }
+    }
+    pass NIL;
+};
+
+async func:notify = NIL(Channel<EventIn, 2i32, 64i64>:ch, EventIn:ev) {
+    while (true) unbounded {
+        Result<NIL>:r = await ch.send(ev, raw duration_ms(1000i64));
+        if (!r.is_error) { pass NIL; }
+        if (r.err == ChannelClosed) { pass NIL; }
+        if (r.err != DeadlineExceeded) { fail r.err; }
+    }
+    pass NIL;
+};
+
+async func:advise = NIL(Channel<EventIn, 2i32, 64i64>:ch,
+                        EventIn:ev, Delivery->:d) {
+    Result<NIL>:r = await ch.send(ev, raw duration_ms(0i64));
+    if (r.is_error) { d.dropped = d.dropped + 1i64; }
+    pass NIL;
+};
+
+// A Submit has its own two slots, and a SnapCmd its own single
+// slot. There is room even if the client hasn't read anything.
+async func:answer = NIL(Channel<SubmitResp, 3i32, 2i64>:ch, SubmitResp:resp) {
+    Result<NIL>:r = await ch.send(resp, raw duration_ms(1000i64));
+    if (r.is_error) {
+        if (r.err != ChannelClosed) { fail r.err; }
+    }
+    pass NIL;
+};
+
+async func:answer_snapshot = NIL(Channel<bool, 3i32, 1i64>:ch, bool:stored) {
+    Result<NIL>:r = await ch.send(stored, raw duration_ms(1000i64));
+    if (r.is_error) {
+        if (r.err != ChannelClosed) { fail r.err; }
+    }
+    pass NIL;
+};
+
+// Each send consumes its argument even on timeout. Keep the
+// effect intact and move a fresh copy into every attempt.
+async func:send_peer = NIL(Channel<NetMsg, 2i32, 128i64>:ch, Envelope:env) {
+    while (true) unbounded {
+        Envelope:copy = relay env.clone();
+        Result<NIL>:r = await ch.send(NetMsg.Send(move(copy)), raw duration_ms(1000i64));
+        if (!r.is_error) { pass NIL; }
+        if (r.err == ChannelClosed) { pass NIL; }
+        if (r.err != DeadlineExceeded) { fail r.err; }
+    }
+    pass NIL;
+};
+
+// SnapReq is the one effect that needs an endpoint installed.
+// Fill it while copying the members for this attempt.
+func:sm_copy = SmIn(SmIn->:m, Channel<SnapData, 3i32, 1i64>:snap) never fails {
+    pick (m.msg) {
+        (SmMsg.SnapReq(req)) {
+            pass SmIn{ from: m.from, msg: SmMsg.SnapReq(SnapReq{
+                last_idx: req.last_idx, last_term: req.last_term,
+                members: raw buffer_copy(req.members), reply: snap }) };
+        },
+        (*) { }
+    }
+    pass raw smin_clone(m);
+};
+
+async func:send_sm = bool(Channel<SmIn, 2i32, 64i64>:ch, SmIn->:m,
+                          Channel<SnapData, 3i32, 1i64>:snap) {
+    while (true) unbounded {
+        SmIn:copy = raw sm_copy(m, snap);
+        Result<NIL>:r = await ch.send(move(copy), raw duration_ms(1000i64));
+        if (!r.is_error) { pass true; }
+        if (r.err == ChannelClosed) { pass false; }
+        if (r.err != DeadlineExceeded) { fail r.err; }
+    }
+    pass false;
+};
+
+// Remove by filling the hole from the tail and popping. The pin
+// refuses list_swap_remove for this reply type (see NOTES.md).
+async func:resolve = NIL(Delivery->:d, int64:idx, SubmitResp:resp) {
+    int64:i = 0i64;
+    while (i < d.pending.count) decreases d.pending.count - i {
+        if (d.pending[i].idx == idx) {
+            Channel<SubmitResp, 3i32, 2i64>:reply = d.pending[i].reply;
+            int64:last = d.pending.count - 1i64;
+            if (i < last) {
+                int64:other = d.pending[last].idx;
+                Channel<SubmitResp, 3i32, 2i64>:ch = d.pending[last].reply;
+                d.pending[i] = Pending{ idx: other, reply: ch };
+            }
+            discard(raw list_pop(@d.pending));
+            relay await answer(reply, resp);
+            pass NIL;
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:advisory = bool(Event:ev) never fails {
+    pick (ev) {
+        (Event.Membership(id, added)) { pass true; },
+        (Event.SufficientLogs(id)) { pass true; },
+        (Event.Log(code)) { pass true; },
+        (*) { pass false; }
+    }
+    pass false;
+};
+
+struct:Drain = { bool:removed; bool:sm_open; };
+
+// Stable order within each class. R8 is read from the core's
+// own effects even if the corresponding advisory send fails.
+async func:drain = Drain(NodeEndpoints:ep, int32:id, Delivery->:d, move Effects:fx) {
+    bool:removed = false;
+    bool:sm_open = true;
+    int64:i = 0i64;
+    while (i < fx.send.count) decreases fx.send.count - i {
+        relay await send_peer(ep.out, fx.send[i]);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.sm.count) decreases fx.sm.count - i {
+        sm_open = relay await send_sm(ep.sm, @fx.sm[i], d.snap);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.events.count) decreases fx.events.count - i {
+        EventIn:ev = fx.events[i];
+        if (!raw advisory(ev.event)) { relay await notify(ep.events, ev); }
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.events.count) decreases fx.events.count - i {
+        EventIn:ev = fx.events[i];
+        pick (ev.event) {
+            (Event.Membership(target, added)) {
+                if (ev.from == id && target == id && !added) { removed = true; }
+            },
+            (*) { }
+        }
+        if (raw advisory(ev.event)) { relay await advise(ep.events, ev, d); }
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.committed.count) decreases fx.committed.count - i {
+        int64:idx = fx.committed[i];
+        relay await resolve(d, idx, SubmitResp.Committed(idx));
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < fx.overwritten.count) decreases fx.overwritten.count - i {
+        int64:idx = fx.overwritten[i];
+        relay await resolve(d, idx, SubmitResp.Overwritten(idx));
+        i = i + 1i64;
+    }
+    pass Drain{ removed: removed, sm_open: sm_open };
+};
+
+enum:Step = { Next; Stop; Crash; };
+
+// The begin and finish calls have independent guards and effects.
+// In between, the state machine sees every Apply before the request.
+async func:snapshot = Step(Node->:n, Mutex<Store, 1i32>->:store,
+    NodeEndpoints:ep, Delivery->:d, SnapCmd:cmd) {
+    Effects:fx = raw effects();
+    bool:started;
+    {
+        Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+        started = relay node_on_take_snapshot(n, @g.value, @fx);
+    }
+    if (!started) { relay await answer_snapshot(cmd.reply, false); }
+    Drain:first = relay await drain(ep, n.self_id, d, move(fx));
+    if (!started) {
+        if (first.removed) { pass Step.Stop; }
+        pass Step.Next;
+    }
+    // A closed state-machine inbox did not receive the request.
+    if (!first.sm_open) {
+        relay await answer_snapshot(cmd.reply, false);
+        pass Step.Stop;
+    }
+    while (true) unbounded {
+        Result<SnapData>:data = await d.snap.recv(raw duration_ms(1000i64));
+        if (data.is_error) {
+            if (data.err != DeadlineExceeded) { fail data.err; }
+        } else {
+            Effects:finish = raw effects();
+            bool:stored;
+            {
+                Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+                stored = relay node_on_snapshot_data(n, @g.value, move(data.value), @finish);
+            }
+            Drain:last = relay await drain(ep, n.self_id, d, move(finish));
+            relay await answer_snapshot(cmd.reply, stored);
+            if (first.removed || last.removed) { pass Step.Stop; }
+            pass Step.Next;
+        }
+    }
+    pass Step.Stop;
+};
+
+// A failed core call returns here, dropping its entire effects list.
+// Nothing on the success path waits while it holds the guard.
+async func:dispatch = Step(Node->:n, Mutex<Store, 1i32>->:store,
+    NodeEndpoints:ep, Delivery->:d, move NodeMsg:msg) {
+    Effects:fx = raw effects();
+    bool:tick = false;
+    pick (move(msg)) {
+        (NodeMsg.Peer(env)) {
+            Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+            relay node_on_peer(n, @g.value, move(env), @fx);
+        },
+        (NodeMsg.Tick(ms)) {
+            tick = true;
+            Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+            relay node_on_tick(n, @g.value, ms, @fx);
+        },
+        (NodeMsg.Submit(s)) {
+            Channel<SubmitResp, 3i32, 2i64>:reply = s.reply;
+            SubmitResp:resp;
+            {
+                Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+                resp = relay node_on_submit(n, @g.value, move(s.entry), @fx);
+            }
+            relay await answer(reply, resp);
+            pick (resp) {
+                (SubmitResp.Appended(idx)) {
+                    drop list_push(@d.pending, Pending{ idx: idx, reply: reply });
+                },
+                (*) { }
+            }
+        },
+        (NodeMsg.TakeSnapshot(cmd)) {
+            pass relay await snapshot(n, store, ep, d, cmd);
+        },
+        (NodeMsg.CrashNow) { pass Step.Crash; },
+        (NodeMsg.Shutdown) { pass Step.Stop; }
+    }
+    Drain:done = relay await drain(ep, n.self_id, d, move(fx));
+    // Down closes the barrier for an ending incarnation (§7).
+    if (done.removed) { pass Step.Stop; }
+    if (tick) {
+        relay await notify(ep.events, EventIn{ from: n.self_id, event: Event.TickAck });
+    }
+    pass Step.Next;
+};
+
+pub async func:node_incarnation = NIL(
+    move Config:conf, int32:gen, NodeEndpoints:ep,
+    Mutex<Store, 1i32>->:store, Channel<LifeMsg, 3i32, 4i64>:life) {
+    int32:id = conf.id;
+    Store:img;
+    {
+        Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
+        img = raw store_image(@g.value);
+    }
+    int64:idx = 0i64;
+    int64:term = 0i64;
+    buffer:bytes = buffer_new(0i64);
+    if (img.has_snapshot) {
+        idx = img.snap_idx;
+        term = img.snap_term;
+        bytes = raw buffer_copy(img.snap_data);
+    }
+    Node:n = relay node_new(conf, move(img));
+    // One outstanding snapshot at a time. The endpoint belongs to
+    // this life, not to an iteration of the message loop.
+    Channel<SnapData, 3i32, 1i64>:snap = channel() ?! Unreachable;
+    Delivery:d = Delivery{ pending: raw list_init::<Pending>(0i64),
+                           dropped: 0i64, snap: snap };
+    relay await announce(life, LifeMsg.Up(gen));
+    {
+        SmIn:restore = SmIn{ from: id, msg: SmMsg.Restore(SnapRestore{
+            last_idx: idx, last_term: term, data: move(bytes) }) };
+        discard(relay await send_sm(ep.sm, @restore, snap));
+    }
+
+    Step:step = Step.Next;
+    while (step == Step.Next) unbounded {
+        Result<NodeMsg>:r = await ep.inbox.recv(raw duration_ms(60000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { step = Step.Stop; }
+            else if (r.err != DeadlineExceeded) { fail r.err; }
+        } else {
+            Result<Step>:outcome = await dispatch(@n, store, ep, @d, move(r.value));
+            if (outcome.is_error) {
+                pick (outcome.err) {
+                    (OverLimit) {
+                        relay await advise(ep.events, EventIn{ from: id,
+                            event: Event.Log(1i32) }, @d);
+                    },
+                    (StoreFailed) { step = Step.Crash; },
+                    (*) { fail outcome.err; }
+                }
+            } else { step = outcome.value; }
+        }
+    }
+    relay await announce(life, LifeMsg.Down(gen, step == Step.Crash));
+    pass NIL;
+};
+
+// A dropped task relays an error at the join. That is too late for
+// a contract defect here: the supervisor is waiting for a Down that
+// the failed incarnation will never send. Preserve the exact identity
+// at the failsafe, keeping node_incarnation itself directly awaitable.
+async func:supervised_life = NIL(
+    move Config:conf, int32:gen, NodeEndpoints:ep,
+    Mutex<Store, 1i32>->:store, Channel<LifeMsg, 3i32, 4i64>:life) {
+    Result<NIL>:r = await node_incarnation(move(conf), gen, ep, store, life);
+    if (r.is_error) {
+        pick (r.err) {
+            (BadConfig) { !!! BadConfig; },
+            (LogRange) { !!! LogRange; },
+            (Malformed) { !!! Malformed; },
+            (StaleHandle) { !!! StaleHandle; },
+            (DeadlineExceeded) { !!! DeadlineExceeded; },
+            (ChannelClosed) { !!! ChannelClosed; },
+            (*) { fail r.err; }
+        }
+    }
+    pass NIL;
+};
+
+pub async func:node_supervisor = NIL(
+    move Config:conf, NodeEndpoints:ep,
+    Mutex<Store, 1i32>->:store, Channel<LifeMsg, 3i32, 4i64>:life) {
+    int32:gen = 0i32;
+    bool:start = true;
+    while (start) unbounded {
+        start = false;
+        // Join the old frame at the end of this iteration, before
+        // lending the same store to another generation.
+        Config:next = raw config_clone(@conf);
+        drop supervised_life(move(next), gen, ep, store, life);
+        bool:running = true;
+        while (!start) unbounded {
+            Result<LifeMsg>:r = await life.recv(raw duration_ms(60000i64));
+            if (r.is_error) {
+                if (r.err == ChannelClosed) { pass NIL; }
+                if (r.err != DeadlineExceeded) { fail r.err; }
+            } else {
+                LifeMsg:m = r.value;
+                pick (m) {
+                    (LifeMsg.Up(g)) { },
+                    (LifeMsg.Down(g, crashed)) {
+                        relay await notify(ep.events, EventIn{ from: conf.id,
+                                                               event: Event.Down(crashed) });
+                        if (running && g == gen) {
+                            running = false;
+                            start = crashed;
+                        }
+                    }
+                }
+            }
+        }
+        gen = gen + 1i32;
+    }
+    pass NIL;
+};

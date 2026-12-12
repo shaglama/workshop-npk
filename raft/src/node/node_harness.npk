@@ -1,0 +1,517 @@
+// Public endpoint checks. The first group uses the contract core (or
+// the delivered core). The second group drives scripted handler effects.
+mod:node_harness;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+use "./raft_node.npk".*;
+
+
+error:BadRestore;
+error:BadEvent;
+error:BadLife;
+error:BadReply;
+error:BadImage;
+error:Control;
+
+func:members = List<Member>() never fails {
+    List<Member>:ms = raw list_init::<Member>(2i64);
+    for (int32:i in 1i32..2i32) {
+        drop list_push(@ms, Member{ id: i, voting: true, active: true,
+            voting_committed: true, addition_committed: true });
+    }
+    pass ms;
+};
+
+func:payload = buffer(uint8:x) never fails {
+    buffer:b = buffer_new(2i64);
+    b[0i64] = x;
+    b[1i64] = 255u8;
+    pass b;
+};
+
+func:matches = bool(buffer:b, uint8:x) never fails {
+    pass b.len == 2i64 && b[0i64] == x && b[1i64] == 255u8;
+};
+
+async func:put = NIL(NodeEndpoints:ep, move NodeMsg:m) {
+    relay await ep.inbox.send(move(m), raw duration_ms(3000i64));
+    pass NIL;
+};
+
+async func:submit = NIL(NodeEndpoints:ep, Channel<SubmitResp, 3i32, 2i64>:ch, int64:id) {
+    Entry:e = Entry{ term: 0i64, id: id, kind: EntryKind.Normal,
+                     node: 0i32, data: raw payload(7u8) };
+    relay await put(ep, NodeMsg.Submit(Submit{ entry: move(e), reply: ch }));
+    pass NIL;
+};
+
+async func:restore = NIL(NodeEndpoints:ep, int64:idx, bool:control) {
+    SmIn:m = relay await ep.sm.recv(raw duration_ms(3000i64));
+    if (m.from != 2i32) { !!! BadRestore; }
+    pick (m.msg) {
+        (SmMsg.Restore(r)) {
+            if (r.last_idx != idx) { !!! BadRestore; }
+            if (idx == 0i64) {
+                if (r.last_term != 0i64 || r.data.len != 0i64) { !!! BadRestore; }
+            } else {
+                if (r.last_term != 4i64 || !raw matches(r.data, 42u8)) { !!! BadRestore; }
+                // Planted control deliberately expects the live term here.
+                if (control && r.last_term != 9i64) { !!! Control; }
+            }
+        },
+        (*) { !!! BadRestore; }
+    }
+    pass NIL;
+};
+
+async func:event = Event(NodeEndpoints:ep) {
+    EventIn:ev = relay await ep.events.recv(raw duration_ms(3000i64));
+    if (ev.from != 2i32) { !!! BadEvent; }
+    pass ev.event;
+};
+
+async func:ack = NIL(NodeEndpoints:ep) {
+    Event:ev = relay await event(ep);
+    pick (ev) {
+        (Event.TickAck) { },
+        (*) { !!! BadEvent; }
+    }
+    pass NIL;
+};
+
+async func:down = NIL(NodeEndpoints:ep, bool:crash) {
+    Event:ev = relay await event(ep);
+    pick (ev) {
+        (Event.Down(c)) { if (c != crash) { !!! BadEvent; } },
+        (*) { !!! BadEvent; }
+    }
+    pass NIL;
+};
+
+async func:direct = NIL(NodeEndpoints:ep, Channel<LifeMsg, 3i32, 4i64>:life,
+                         bool:crash) {
+    LifeMsg:up = relay await life.recv(raw duration_ms(3000i64));
+    pick (up) {
+        (LifeMsg.Up(g)) { if (g != 17i32) { !!! BadLife; } },
+        (*) { !!! BadLife; }
+    }
+    relay await restore(ep, 0i64, false);
+    Channel<SubmitResp, 3i32, 2i64>:ch = channel() ?! Unreachable;
+    relay await submit(ep, ch, 1i64);
+    SubmitResp:resp = relay await ch.recv(raw duration_ms(3000i64));
+    pick (resp) {
+        (SubmitResp.RefusedNotLeader(id)) { if (id != 0i32) { !!! BadReply; } },
+        (*) { !!! BadReply; }
+    }
+    Channel<bool, 3i32, 1i64>:done = channel() ?! Unreachable;
+    relay await put(ep, NodeMsg.TakeSnapshot(SnapCmd{ reply: done }));
+    if (relay await done.recv(raw duration_ms(3000i64))) { !!! BadReply; }
+    relay await put(ep, NodeMsg.Tick(1i64));
+    if (crash) { relay await put(ep, NodeMsg.CrashNow); }
+    else { relay ep.inbox.close(); }
+    relay await ack(ep);
+    LifeMsg:ended = relay await life.recv(raw duration_ms(3000i64));
+    pick (ended) {
+        (LifeMsg.Down(g, c)) {
+            if (g != 17i32 || c != crash) { !!! BadLife; }
+        },
+        (*) { !!! BadLife; }
+    }
+    pass NIL;
+};
+
+async func:restart = NIL(NodeEndpoints:ep, bool:control) {
+    relay await restore(ep, 8i64, control);
+    int32:i = 0i32;
+    while (i < 3i32) decreases 3i32 - i {
+        relay await put(ep, NodeMsg.CrashNow);
+        relay await put(ep, NodeMsg.Tick(1i64));
+        relay await down(ep, true);
+        relay await restore(ep, 8i64, false);
+        relay await ack(ep);
+        i = i + 1i32;
+    }
+    relay await put(ep, NodeMsg.Shutdown);
+    relay await down(ep, false);
+    pass NIL;
+};
+
+async func:applied = NIL(NodeEndpoints:ep, int64:idx) {
+    SmIn:m = relay await ep.sm.recv(raw duration_ms(3000i64));
+    if (m.from != 2i32) { !!! BadEvent; }
+    pick (m.msg) {
+        (SmMsg.Apply(a)) {
+            if (a.idx != idx || a.entry.id != idx || a.entry.term != 4i64 ||
+                !raw matches(a.entry.data, 7u8)) { !!! BadEvent; }
+        },
+        (*) { !!! BadEvent; }
+    }
+    pass NIL;
+};
+
+async func:log_event = NIL(NodeEndpoints:ep, int32:code) {
+    Event:ev = relay await event(ep);
+    pick (ev) {
+        (Event.Log(c)) { if (c != code) { !!! BadEvent; } },
+        (*) { !!! BadEvent; }
+    }
+    pass NIL;
+};
+
+async func:claim = NIL(NodeEndpoints:ep, int32:id) {
+    Event:ev = relay await event(ep);
+    pick (ev) {
+        (Event.LeaderChanged(leader, term)) {
+            if (leader != id || term != 9i64) { !!! BadEvent; }
+        },
+        (*) { !!! BadEvent; }
+    }
+    pass NIL;
+};
+
+async func:peer = NIL(NodeEndpoints:ep) {
+    relay await put(ep, NodeMsg.Peer(Envelope{ from: 1i32, to: 2i32,
+        msg: PeerMsg.RequestVote(RequestVote{ term: 9i64,
+            candidate: 1i32, last_idx: 0i64, last_term: 0i64 }) }));
+    pass NIL;
+};
+
+async func:check_batch = NIL(NodeEndpoints:ep) {
+    NetMsg:m = relay await ep.out.recv(raw duration_ms(3000i64));
+    pick (m) {
+        (NetMsg.Send(env)) {
+            if (env.from != 2i32 || env.to != 1i32) { !!! BadEvent; }
+            pick (env.msg) {
+                (PeerMsg.InstallSnapshot(s)) {
+                    if (s.term != 9i64 || s.last_idx != 3i64 ||
+                        !raw matches(s.data, 17u8)) { !!! BadEvent; }
+                },
+                (*) { !!! BadEvent; }
+            }
+        },
+        (*) { !!! BadEvent; }
+    }
+    relay await applied(ep, 4i64);
+    relay await applied(ep, 5i64);
+    relay await claim(ep, 2i32);
+    relay await log_event(ep, 42i32);
+    Event:ev = relay await event(ep);
+    pick (ev) {
+        (Event.SufficientLogs(id)) { if (id != 1i32) { !!! BadEvent; } },
+        (*) { !!! BadEvent; }
+    }
+    pass NIL;
+};
+
+async func:accepted = NIL(NodeEndpoints:ep, Channel<SubmitResp, 3i32, 2i64>:ch,
+                           int64:idx) {
+    relay await submit(ep, ch, idx);
+    SubmitResp:r = relay await ch.recv(raw duration_ms(3000i64));
+    pick (r) {
+        (SubmitResp.Appended(i)) { if (i != idx) { !!! BadReply; } },
+        (*) { !!! BadReply; }
+    }
+    pass NIL;
+};
+
+async func:committed = NIL(Channel<SubmitResp, 3i32, 2i64>:ch, int64:idx) {
+    SubmitResp:r = relay await ch.recv(raw duration_ms(3000i64));
+    pick (r) {
+        (SubmitResp.Committed(i)) { if (i != idx) { !!! BadReply; } },
+        (*) { !!! BadReply; }
+    }
+    pass NIL;
+};
+
+async func:unanswered = NIL(Channel<SubmitResp, 3i32, 2i64>:ch) {
+    Result<SubmitResp>:r = await ch.recv(raw duration_ms(0i64));
+    if (!r.is_error) { !!! BadReply; }
+    if (r.err != DeadlineExceeded) { !!! BadReply; }
+    pass NIL;
+};
+
+async func:stop = NIL(NodeEndpoints:ep) {
+    relay await put(ep, NodeMsg.Shutdown);
+    relay await down(ep, false);
+    pass NIL;
+};
+
+async func:outcomes = NIL(NodeEndpoints:ep) {
+    Channel<SubmitResp, 3i32, 2i64>:a = channel() ?! Unreachable;
+    Channel<SubmitResp, 3i32, 2i64>:b = channel() ?! Unreachable;
+    Channel<SubmitResp, 3i32, 2i64>:c = channel() ?! Unreachable;
+    Channel<SubmitResp, 3i32, 2i64>:big = channel() ?! Unreachable;
+    relay await accepted(ep, a, 1i64);
+    relay await accepted(ep, b, 2i64);
+    relay await accepted(ep, c, 3i64);
+    relay await committed(c, 3i64);
+    // The failing handler fills every list. Only Log may get out.
+    relay await submit(ep, big, 99i64);
+    relay await log_event(ep, 1i32);
+    relay await unanswered(big);
+    relay await unanswered(a);
+    relay await unanswered(b);
+    relay await put(ep, NodeMsg.Tick(1i64));
+    relay await check_batch(ep);
+    relay await ack(ep);
+    relay await committed(a, 1i64);
+    SubmitResp:r = relay await b.recv(raw duration_ms(3000i64));
+    pick (r) {
+        (SubmitResp.Overwritten(i)) { if (i != 2i64) { !!! BadReply; } },
+        (*) { !!! BadReply; }
+    }
+    // The same outcomes again must find no waiting clients.
+    relay await put(ep, NodeMsg.Tick(1i64));
+    relay await check_batch(ep);
+    relay await ack(ep);
+    relay await unanswered(a);
+    relay await unanswered(b);
+    relay await stop(ep);
+    pass NIL;
+};
+
+async func:failure = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store) {
+    Channel<SubmitResp, 3i32, 2i64>:ch = channel() ?! Unreachable;
+    relay await accepted(ep, ch, 1i64);
+    relay await peer(ep);
+    relay await down(ep, true);
+    relay await restore(ep, 0i64, false);
+    relay await put(ep, NodeMsg.Tick(3i64));
+    // The new Node must see the durable term and the cleared vote.
+    relay await claim(ep, -1i32);
+    relay await ack(ep);
+    relay await unanswered(ch);
+    Result<NetMsg>:m = await ep.out.recv(raw duration_ms(0i64));
+    if (!m.is_error) { !!! BadEvent; }
+    if (m.err != DeadlineExceeded) { !!! BadEvent; }
+    {
+        Guard<Store>:g = relay await store.acquire(raw duration_ms(500i64));
+        if (g.value.term != 9i64 || g.value.vote != -1i32 ||
+            g.value.fail_after != -1i64) { !!! BadImage; }
+    }
+    relay await stop(ep);
+    pass NIL;
+};
+
+async func:take = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
+                      bool:oversize, bool:failure_due) {
+    Channel<bool, 3i32, 1i64>:done = channel() ?! Unreachable;
+    relay await put(ep, NodeMsg.TakeSnapshot(SnapCmd{ reply: done }));
+    relay await applied(ep, 8i64);
+    SmIn:m = relay await ep.sm.recv(raw duration_ms(3000i64));
+    if (m.from != 2i32) { !!! BadEvent; }
+    pick (move(m.msg)) {
+        (SmMsg.SnapReq(req)) {
+            if (req.last_idx != 8i64 || req.last_term != 4i64 ||
+                req.members.len != 8i64 || req.members[3i64] != 2u8) { !!! BadEvent; }
+            // The node is waiting for bytes. Its guard must be free.
+            {
+                Guard<Store>:g = relay await store.acquire(raw duration_ms(500i64));
+                if (g.value.has_snapshot) { !!! BadImage; }
+            }
+            // A deadline while awaiting the snapshot is not a refusal.
+            if (oversize) { relay await sleep(raw duration_ms(1100i64)); }
+            buffer:bytes = raw payload(42u8);
+            if (oversize) { bytes = buffer_new(65i64); }
+            relay await req.reply.send(SnapData{ data: move(bytes) }, raw duration_ms(1000i64));
+        },
+        (*) { !!! BadEvent; }
+    }
+    if (failure_due) {
+        relay await down(ep, true);
+        relay await restore(ep, 0i64, false);
+        Result<bool>:r = await done.recv(raw duration_ms(0i64));
+        if (!r.is_error) { !!! BadReply; }
+        if (r.err != DeadlineExceeded) { !!! BadReply; }
+    } else {
+        bool:stored = relay await done.recv(raw duration_ms(3000i64));
+        if (stored == oversize) { !!! BadReply; }
+        relay await log_event(ep, 42i32);
+    }
+    pass NIL;
+};
+
+async func:removal = NIL(NodeEndpoints:ep) {
+    Channel<SubmitResp, 3i32, 2i64>:ch = channel() ?! Unreachable;
+    relay await accepted(ep, ch, 1i64);
+    relay await put(ep, NodeMsg.Tick(2i64));
+    Event:ev = relay await event(ep);
+    pick (ev) {
+        (Event.Membership(id, added)) {
+            if (id != 2i32 || added) { !!! BadEvent; }
+        },
+        (*) { !!! BadEvent; }
+    }
+    relay await log_event(ep, 42i32);
+    relay await down(ep, false);
+    relay await committed(ch, 1i64);
+    pass NIL;
+};
+
+// Hold each queue full past a send deadline. During the two
+// suspended payload sends the store must be independently readable.
+async func:durable = NIL(Mutex<Store, 1i32>->:store) {
+    relay await sleep(raw duration_ms(1100i64));
+    Guard<Store>:g = relay await store.acquire(raw duration_ms(500i64));
+    if (g.value.term != 9i64 || g.value.vote != 2i32) { !!! BadImage; }
+    pass NIL;
+};
+
+async func:pressure = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store) {
+    int64:i = 0i64;
+    while (i < 128i64) decreases 128i64 - i {
+        relay await ep.out.send(NetMsg.Tick(i), raw duration_ms(0i64));
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < 64i64) decreases 64i64 - i {
+        relay await ep.sm.send(SmIn{ from: 1i32, msg: SmMsg.Restore(SnapRestore{
+            last_idx: i, last_term: 3i64, data: buffer_new(0i64) }) }, raw duration_ms(0i64));
+        i = i + 1i64;
+    }
+    relay await peer(ep);
+    relay await durable(store);
+    i = 0i64;
+    while (i < 128i64) decreases 128i64 - i {
+        discard(relay await ep.out.recv(raw duration_ms(1000i64)));
+        i = i + 1i64;
+    }
+    relay await durable(store);
+    i = 0i64;
+    while (i < 64i64) decreases 64i64 - i {
+        discard(relay await ep.sm.recv(raw duration_ms(1000i64)));
+        i = i + 1i64;
+    }
+    relay await check_batch(ep);
+
+    // No room for the advisory Log. The ack must survive until
+    // we start reading again, and must be next after the fillers.
+    i = 0i64;
+    while (i < 64i64) decreases 64i64 - i {
+        relay await ep.events.send(EventIn{ from: 2i32, event: Event.Log(0i32) },
+                                   raw duration_ms(0i64));
+        i = i + 1i64;
+    }
+    relay await put(ep, NodeMsg.Tick(4i64));
+    relay await durable(store);
+    i = 0i64;
+    while (i < 64i64) decreases 64i64 - i {
+        relay await log_event(ep, 0i32);
+        i = i + 1i64;
+    }
+    relay await ack(ep);
+    relay await stop(ep);
+    pass NIL;
+};
+
+async func:run = NIL(uint8:k) {
+    Config:conf = Config{ id: 2i32, election_ms: 100i64, request_ms: 10i64,
+        seed: 19i64, bootstrap: raw members(), limits: Limits{ max_batch: 4i32,
+            max_payload: 8i64, max_snapshot: 64i64, max_nodes: 3i32 } };
+    relay config_check(@conf);
+    Store:s = raw store_new(conf.limits);
+    bool:seeded = k == ('r' => uint8) || k == ('C' => uint8);
+    if (seeded) {
+        relay persist_term(@s, 9i64);
+        relay persist_vote(@s, 1i32);
+        relay store_save_snapshot(@s, 8i64, 4i64, raw members(), raw payload(42u8), false);
+        Entry:tail = Entry{ term: 8i64, id: 21i64, kind: EntryKind.Normal,
+                            node: 0i32, data: raw payload(7u8) };
+        relay store_offer(@s, @tail, 9i64);
+        drop store_fail_after(@s, 0i64);
+    }
+    if (k == ('f' => uint8)) { drop store_fail_after(@s, 1i64); }
+    if (k == ('x' => uint8)) { drop store_fail_after(@s, 0i64); }
+    Mutex<Store, 1i32>:store = mutex(move(s)) ?! Unreachable;
+    Channel<NodeMsg, 2i32, 64i64>:box = channel() ?! Unreachable;
+    Channel<NetMsg, 2i32, 128i64>:out = channel() ?! Unreachable;
+    Channel<SmIn, 2i32, 64i64>:sm = channel() ?! Unreachable;
+    Channel<EventIn, 2i32, 64i64>:events = channel() ?! Unreachable;
+    Channel<LifeMsg, 3i32, 4i64>:life = channel() ?! Unreachable;
+    NodeEndpoints:ep = NodeEndpoints{ inbox: box, out: out, sm: sm, events: events };
+    if (k == ('d' => uint8) || k == ('c' => uint8)) {
+        drop node_incarnation(move(conf), 17i32, ep, @store, life);
+        relay await direct(ep, life, k == ('c' => uint8));
+    } else {
+        drop node_supervisor(move(conf), ep, @store, life);
+        if (seeded) {
+            relay await restart(ep, k == ('C' => uint8));
+        } else if (k == ('t' => uint8)) {
+            // No intervening waits in the driver's teardown sequence.
+            relay await put(ep, NodeMsg.Tick(1i64));
+        } else {
+            relay await restore(ep, 0i64, false);
+            if (k == ('o' => uint8)) { relay await outcomes(ep); }
+            else if (k == ('f' => uint8)) { relay await failure(ep, @store); }
+            else if (k == ('e' => uint8)) {
+                // A contract error has no Down and must reach the failsafe
+                // with its own identity while the life channel is open.
+                relay await put(ep, NodeMsg.Tick(99i64));
+                relay await sleep(raw duration_ms(500i64));
+                !!! BadLife;
+            }
+            else if (k == ('p' => uint8)) { relay await pressure(ep, @store); }
+            else if (k == ('m' => uint8)) { relay await removal(ep); }
+            else if (k == ('s' => uint8)) {
+                relay await take(ep, @store, true, false);
+                relay await take(ep, @store, false, false);
+                relay await put(ep, NodeMsg.CrashNow);
+                relay await down(ep, true);
+                relay await restore(ep, 8i64, false);
+                relay await stop(ep);
+            } else if (k == ('x' => uint8)) {
+                relay await take(ep, @store, false, true);
+                relay await stop(ep);
+            } else { !!! Unreachable; }
+        }
+        relay box.close();
+        relay life.close();
+        relay sm.close();
+        relay out.close();
+        relay events.close();
+    }
+    if (seeded) {
+        Guard<Store>:g = relay await store.acquire(raw duration_ms(500i64));
+        Store:img = raw store_image(@g.value);
+        if (img.term != 9i64 || img.vote != 1i32 || img.fail_after != 0i64 ||
+            img.entries.count != 1i64 || img.entries[0i64].id != 21i64 ||
+            !raw matches(img.entries[0i64].data, 7u8)) { !!! BadImage; }
+    }
+    pass NIL;
+};
+
+async func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    uint8:k = argv[1i64].ptr[0i64];
+    Result<NIL>:r = await run(k);
+    if (r.is_error) {
+        pick (r.err) {
+            (DeadlineExceeded) { exit 101i32; },
+            (ChannelClosed) { exit 102i32; },
+            (StaleHandle) { exit 103i32; },
+            (*) { exit 104i32; }
+        }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadRestore) { exit 1i32; },
+        (BadEvent) { exit 2i32; },
+        (BadLife) { exit 3i32; },
+        (BadReply) { exit 4i32; },
+        (BadImage) { exit 5i32; },
+        (Control) { exit 90i32; },
+        (BadConfig) { exit 201i32; },
+        (LogRange) { exit 202i32; },
+        (Malformed) { exit 203i32; },
+        (StoreFailed, OverLimit) { exit 204i32; },
+        (ChannelClosed, DeadlineExceeded, StaleHandle) { exit 205i32; },
+        (IntOverflow, DivByZero, DivOverflow, OutOfBounds, HeapOom,
+         HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         Unreachable, DecreasesViolated, LimitViolated) { exit 206i32; },
+        (*) { exit 207i32; }
+    }
+    exit 207i32;
+};

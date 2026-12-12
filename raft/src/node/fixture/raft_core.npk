@@ -1,0 +1,103 @@
+// Test double used only by run_harness.sh. These scripts exercise
+// the shell with effects the declaration stub cannot produce.
+mod:raft_core;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+
+pub struct:Node = { int32:self_id; int64:term; int32:vote; };
+
+pub func:node_new = Node(Config:conf, move Store:img) {
+    if (conf.bootstrap.count != 2i64 || conf.bootstrap[1i64].id != 2i32 ||
+        conf.seed != 19i64 || conf.election_ms != 100i64 ||
+        conf.request_ms != 10i64 || conf.limits.max_nodes != 3i32) { fail BadConfig; }
+    pass Node{ self_id: conf.id, term: img.term, vote: img.vote };
+};
+
+func:emit = NIL(Effects->:fx, int64:idx) never fails {
+    buffer:b = buffer_new(2i64);
+    b[0i64] = 7u8;
+    b[1i64] = 255u8;
+    Entry:e = Entry{ term: 4i64, id: idx, kind: EntryKind.Normal,
+                     node: 0i32, data: move(b) };
+    drop list_push(@fx.sm, SmIn{ from: 2i32, msg: SmMsg.Apply(
+        ApplyItem{ idx: idx, entry: move(e) }) });
+    pass NIL;
+};
+
+func:batch = NIL(Effects->:fx) never fails {
+    buffer:b = buffer_new(2i64);
+    b[0i64] = 17u8;
+    b[1i64] = 255u8;
+    drop list_push(@fx.send, Envelope{ from: 2i32, to: 1i32,
+        msg: PeerMsg.InstallSnapshot(InstallSnapshot{ term: 9i64, leader: 2i32,
+            last_idx: 3i64, last_term: 4i64, members: buffer_new(0i64), data: move(b) }) });
+    drop emit(fx, 4i64);
+    drop emit(fx, 5i64);
+    drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.Log(42i32) });
+    drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.LeaderChanged(2i32, 9i64) });
+    drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.SufficientLogs(1i32) });
+    drop list_push(@fx.committed, 1i64);
+    drop list_push(@fx.overwritten, 2i64);
+    pass NIL;
+};
+
+pub func:node_on_submit = SubmitResp(Node->:n, Store->:s, move Entry:e, Effects->:fx) {
+    if (e.data.len != 2i64 || e.data[0i64] != 7u8) { fail Malformed; }
+    if (e.id == 99i64) {
+        drop batch(fx);
+        fail OverLimit;
+    }
+    if (e.id == 3i64) { drop list_push(@fx.committed, 3i64); }
+    pass SubmitResp.Appended(e.id);
+};
+
+pub func:node_on_peer = NIL(Node->:n, Store->:s, move Envelope:env, Effects->:fx) {
+    if (env.from != 1i32 || env.to != n.self_id) { fail Malformed; }
+    // The first write survives a failed second write. No part of
+    // this batch may escape the handler on that failure.
+    drop batch(fx);
+    relay persist_term(s, 9i64);
+    relay persist_vote(s, 2i32);
+    pass NIL;
+};
+
+pub func:node_on_tick = NIL(Node->:n, Store->:s, int64:elapsed_ms, Effects->:fx) {
+    if (elapsed_ms == 1i64) {
+        drop batch(fx);
+    } else if (elapsed_ms == 2i64) {
+        drop list_push(@fx.events, EventIn{ from: n.self_id,
+            event: Event.Membership(n.self_id, false) });
+        drop list_push(@fx.events, EventIn{ from: n.self_id, event: Event.Log(42i32) });
+        drop list_push(@fx.committed, 1i64);
+    } else if (elapsed_ms == 3i64) {
+        drop list_push(@fx.events, EventIn{ from: n.self_id,
+            event: Event.LeaderChanged(n.vote, n.term) });
+        drop list_push(@fx.committed, 1i64);
+    } else if (elapsed_ms == 4i64) {
+        drop list_push(@fx.events, EventIn{ from: n.self_id, event: Event.Log(42i32) });
+    } else { fail LogRange; }
+    pass NIL;
+};
+
+pub func:node_on_take_snapshot = bool(Node->:n, Store->:s, Effects->:fx) {
+    drop emit(fx, 8i64);
+    // Deliberately short-lived placeholder. Only the endpoint
+    // installed by the shell can receive the state machine's reply.
+    Channel<SnapData, 3i32, 1i64>:unused = channel() ?! Unreachable;
+    List<Member>:ms = raw list_init::<Member>(1i64);
+    drop list_push(@ms, Member{ id: 2i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true });
+    drop list_push(@fx.sm, SmIn{ from: n.self_id, msg: SmMsg.SnapReq(SnapReq{
+        last_idx: 8i64, last_term: 4i64, members: raw members_pack(@ms), reply: unused }) });
+    pass true;
+};
+
+pub func:node_on_snapshot_data = bool(Node->:n, Store->:s, move SnapData:d, Effects->:fx) {
+    drop list_push(@fx.events, EventIn{ from: n.self_id, event: Event.Log(42i32) });
+    if (d.data.len > s.limits.max_snapshot) { pass false; }
+    List<Member>:ms = raw list_init::<Member>(1i64);
+    drop list_push(@ms, Member{ id: 2i32, voting: true, active: true,
+        voting_committed: true, addition_committed: true });
+    relay store_save_snapshot(s, 8i64, 4i64, move(ms), move(d.data), false);
+    pass true;
+};
