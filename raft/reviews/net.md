@@ -50,3 +50,21 @@ indexed element as a moveable place that is vacant after the move.
 Fails closed; the part's in-place slot update is a sound workaround.
 The minimal repro is in the part's NOTES.md; carried to management
 with this review for the compiler manager.
+
+## Seam tests: net (Astra) — SOUND, 2026-12-12
+
+Astra's independent suite, written from §6 alone, delivered at
+73b84689 (`raft/tests/seams/net/`). Re-run by the reviewer on cloud3
+at the pin against the production modules: 15/15 ordinary traces
+exit 0 at -O0 and -O2, planted control 90 at both levels, shuffle
+replay and stream sensitivity PASS at both levels, and the shuffle
+traces match byte for byte between builds. The suite drives only
+the §6 inbox and three §1 mailboxes, with an independent oracle RNG
+for the mixed draws; the quota traces observe exactly the computed
+rule's outcomes (3 delivered with 61 slots occupied, 0 with a full
+mailbox, full backlog delivered on the next window), and the
+snapshot-plus-batch trace fills the 32 MiB link bound exactly,
+evicting only the preceding small message. No possible compiler
+faults observed. With this suite, the net part stands SOUND
+including its seam tests; the §6 quota amendment recommendation
+above stands as the one open contract item.
