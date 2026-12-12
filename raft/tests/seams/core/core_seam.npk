@@ -337,6 +337,19 @@ func:ae_reply = bool(Effects->:f, int64:t, bool:ok) never fails {
     pass false;
 };
 
+// A leader counts current_idx towards a quorum. A successful reply
+// must describe just the range proved by this RPC, even when empty.
+func:matched_range = bool(Effects->:f, int64:first, int64:last) never fails {
+    if (f.send.count != 1i64) { pass false; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.AppendEntriesResp(r)) {
+            pass r.success && r.first_idx == first && r.current_idx == last;
+        },
+        (*) {}
+    }
+    pass false;
+};
+
 // R1. Only index 2 is checked by this short batch past prev=1.
 // A stale third entry must survive uncommitted until its replacement.
 func:short_batch = int32() never fails {
@@ -354,6 +367,7 @@ func:short_batch = int32() never fails {
     if (!(raw ae_reply(@f, 7i64, true)) || n.state != NodeState.Follower ||
         n.leader != 2i32 || s.term != 7i64 || s.vote != -1i32 || n.voted_for != -1i32 ||
         !(raw claims(@f, 2i32, 7i64))) { pass 1i32; }
+    if (!(raw matched_range(@f, 2i64, 2i64))) { pass 7i32; }
     if (n.commit_idx != 2i64 || n.last_applied != 0i64 || f.sm.count != 0i64 ||
         f.committed.count != 2i64 ||
         !((f.committed[0i64] == 1i64 && f.committed[1i64] == 2i64) ||
@@ -365,6 +379,7 @@ func:short_batch = int32() never fails {
         !(raw applied(@a, 1i64, 2i64, 4i64, EntryKind.Normal, 22i64))) { pass 3i32; }
     Effects:h = raw receive(@n, @s, 2i32, raw append(7i64, 2i64, 4i64, 3i64, buffer_new(0i64)));
     if (!(raw ae_reply(@h, 7i64, true)) || n.commit_idx != 2i64 || h.committed.count != 0i64) { pass 4i32; }
+    if (!(raw matched_range(@h, 3i64, 2i64))) { pass 8i32; }
     Effects:g = raw receive(@n, @s, 2i32, raw append(7i64, 2i64, 4i64, 3i64,
         raw one(raw command(7i64, 44i64))));
     if (!(raw ae_reply(@g, 7i64, true)) || g.overwritten.count != 1i64 || g.overwritten[0i64] != 3i64 ||
@@ -625,6 +640,56 @@ func:restored = bool(Effects->:f, int64:idx, int64:term) never fails {
     pass false;
 };
 
+// §1 fixes the encoding of every id and all four flags. Compare the
+// request with the complete saved list, including its order.
+func:requested_members = bool(Effects->:f, int64:i, Store->:s) never fails {
+    if (i >= f.sm.count || f.sm[i].from != 1i32 || !s.has_snapshot) { pass false; }
+    buffer:expected = raw members_pack(@s.snap_members);
+    pick (f.sm[i].msg) {
+        (SmMsg.SnapReq(q)) {
+            if (q.last_idx != s.snap_idx || q.last_term != s.snap_term ||
+                q.members.len != expected.len) { pass false; }
+            for (int64:j in 0i64...expected.len) {
+                if (q.members[j] != expected[j]) { pass false; }
+            }
+            pass true;
+        },
+        (*) {}
+    }
+    pass false;
+};
+
+// The promotion is already in the live configuration at begin. Both
+// request and image must include the learner at 1 and omit the vote at 2.
+func:take_members = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop offer(@s, raw special(7i64, EntryKind.AddNonVoting, 4i32));
+    drop offer(@s, raw special(7i64, EntryKind.AddVoting, 4i32));
+    Node:n = raw restart(@s);
+    n.commit_idx = 1i64;
+    Effects:f = raw empty();
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
+    Peer:p = raw node_peer(@n, 4i32);
+    if (!p.voting || n.cfg_change_idx != 2i64 || f.sm.count != 2i64 ||
+        !(raw applied(@f, 0i64, 1i64, 7i64, EntryKind.AddNonVoting, 4i64))) { pass 2i32; }
+    Effects:g = raw empty();
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @g) ?! ValidCall)) { pass 3i32; }
+    if (s.snap_idx != 1i64 || s.snap_term != 7i64 || s.snap_members.count != 4i64) { pass 4i32; }
+    for (int32:id in 1i32..4i32) {
+        bool:found = false;
+        for (int64:i in 0i64...s.snap_members.count) {
+            Member:m = s.snap_members[i];
+            bool:voter = id != 4i32;
+            if (m.id == id && m.active && m.addition_committed &&
+                m.voting == voter && m.voting_committed == voter) { found = true; }
+        }
+        if (!found) { pass 5i32; }
+    }
+    if (!(raw requested_members(@f, 1i64, @s))) { pass 6i32; }
+    pass 0i32;
+};
+
 // R2. The bytes describe index 1. While they are being built, a
 // membership entry takes effect and commits at 2. Saving today's
 // membership or compacting through today's commit would lose history.
@@ -657,6 +722,7 @@ func:take = int32() never fails {
     Peer:p = raw node_peer(@n, 4i32);
     if (n.snapshot_in_progress || n.log.base != 1i64 || n.log.base_term != 5i64 ||
         n.commit_idx != 2i64 || p.id != 4i32 || !(raw stored(@s, 1i64, 5i64, 3i32))) { pass 9i32; }
+    if (!(raw requested_members(@f, 1i64, @s))) { pass 12i32; }
     if (s.entries.count != 1i64 || n.log.entries.count != 1i64 ||
         s.entries[0i64].kind != EntryKind.AddNonVoting || n.log.entries[0i64].node != 4i32) { pass 10i32; }
     Node:again = raw restart(@s);
@@ -671,12 +737,13 @@ func:oversize_take = int32() never fails {
     Effects:f = raw empty();
     if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
     SubmitResp:r = raw change(@n, @s, EntryKind.Demote, 3i32);
-    // §4 requires a refusal during the take but leaves its tag open.
+    // §4. The demotion is legal and can be retried after the take.
     pick (r) {
-        (SubmitResp.RefusedCfgBusy, SubmitResp.RefusedBadCfg) {},
+        (SubmitResp.RefusedCfgBusy) {},
         (*) { pass 2i32; }
     }
-    if (n.cfg_change_idx != 0i64 || n.log.entries.count != 1i64) { pass 6i32; }
+    if (!n.snapshot_in_progress || n.cfg_change_idx != 0i64 ||
+        n.log.entries.count != 1i64 || s.entries.count != 1i64) { pass 6i32; }
     Effects:g = raw empty();
     drop store_fail_after(@s, 0i64);
     if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(129i64) }, @g) ?! ValidCall) { pass 3i32; }
@@ -864,6 +931,54 @@ func:retry = int32(bool:submit) never fails {
     Peer:resent = raw node_peer(@n, 2i32);
     if (!(raw sent_snapshot(@h, 8i64, 4i64)) || resent.snap_sent_idx != 8i64 ||
         resent.snap_age_ms != 0i64) { pass 5i32; }
+    pass 0i32;
+};
+
+// §4. Acknowledging the empty heartbeat proves the floor, but only
+// progress *past* it could clear the record before the install answer.
+func:floor_ack = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw lagging(@s, false);
+    Effects:start = raw tick(@n, @s, 10i64);
+    Peer:sent = raw node_peer(@n, 2i32);
+    if (!(raw sent_snapshot(@start, 8i64, 4i64)) || sent.snap_sent_idx != 8i64 ||
+        sent.next_idx != 8i64 || sent.match_idx != 0i64) { pass 1i32; }
+    Effects:probe = raw tick(@n, @s, 10i64);
+    if (!(raw heartbeat(@probe, 2i32, 8i64, 4i64))) { pass 2i32; }
+    Effects:reply = raw receive(@n, @s, 2i32, PeerMsg.AppendEntriesResp(AppendEntriesResp{
+        term: 7i64, success: true, current_idx: 8i64, first_idx: 9i64 }));
+    Peer:p = raw node_peer(@n, 2i32);
+    if (p.match_idx != 8i64 || p.next_idx != 9i64 || p.snap_sent_idx != 8i64) { pass 3i32; }
+    // Any immediate retry and the scheduled sends must stay empty,
+    // even with a live suffix ready at next_idx.
+    for (int64:i in 0i64...reply.send.count) {
+        if (reply.send[i].to == 2i32 && !(raw heartbeat(@reply, 2i32, 8i64, 4i64))) { pass 4i32; }
+    }
+    Effects:due = raw tick(@n, @s, 10i64);
+    if (!(raw heartbeat(@due, 2i32, 8i64, 4i64))) { pass 5i32; }
+    Effects:add = raw empty();
+    SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @add) ?! ValidCall;
+    Peer:pending = raw node_peer(@n, 2i32);
+    if (!(raw appended(r, 10i64)) || !(raw heartbeat(@add, 2i32, 8i64, 4i64)) ||
+        pending.snap_sent_idx != 8i64 || pending.next_idx != 9i64) { pass 6i32; }
+
+    discard(raw receive(@n, @s, 2i32, raw answered(7i64, true, 8i64)));
+    Peer:done = raw node_peer(@n, 2i32);
+    if (done.snap_sent_idx != 0i64 || done.match_idx != 8i64 || done.next_idx != 9i64) { pass 7i32; }
+    Effects:after = raw tick(@n, @s, 10i64);
+    int64:i = raw target(@after, 2i32);
+    if (i < 0i64) { pass 8i32; }
+    pick (after.send[i].msg) {
+        (PeerMsg.AppendEntries(a)) {
+            if (a.term != 7i64 || a.leader != 1i32 || a.prev_idx != 8i64 ||
+                a.prev_term != 4i64) { pass 9i32; }
+            List<Entry>:es = entries_unpack(a.entries) ?! ValidCall;
+            if (es.count != 2i64 || es[0i64].kind != EntryKind.NoOp || es[0i64].term != 7i64 ||
+                es[1i64].kind != EntryKind.Normal || es[1i64].term != 7i64 ||
+                es[1i64].id != 42i64 || !(raw payload(es[1i64].data))) { pass 10i32; }
+        },
+        (*) { pass 11i32; }
+    }
     pass 0i32;
 };
 
@@ -1065,6 +1180,7 @@ func:main = int32(cstring[]:argv) {
     if (k == ('j' => uint8)) { exit raw join_peer(); }
     if (k == ('l' => uint8)) { exit raw leave(); }
     if (k == ('k' => uint8)) { exit raw take(); }
+    if (k == ('K' => uint8)) { exit raw take_members(); }
     if (k == ('o' => uint8)) { exit raw oversize_take(); }
     if (k == ('u' => uint8)) { exit raw superseded(); }
     if (k == ('i' => uint8)) { exit raw install_tail(true); }
@@ -1073,6 +1189,7 @@ func:main = int32(cstring[]:argv) {
     if (k == ('z' => uint8)) { exit raw behind_apply(); }
     if (k == ('y' => uint8)) { exit raw retry(false); }
     if (k == ('Y' => uint8)) { exit raw retry(true); }
+    if (k == ('J' => uint8)) { exit raw floor_ack(); }
     if (k == ('R' => uint8)) { exit raw resume_peer(raw answered(7i64, true, 8i64), 8i64); }
     if (k == ('S' => uint8)) { exit raw resume_peer(raw answered(7i64, false, 9i64), 9i64); }
     if (k == ('P' => uint8)) { exit raw resume_peer(raw ack(7i64, 9i64), 9i64); }
