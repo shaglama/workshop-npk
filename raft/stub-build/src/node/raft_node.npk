@@ -37,7 +37,8 @@ func:fx_new = Effects() never fails {
                   sm: raw list_init::<SmIn>(4i64),
                   events: raw list_init::<EventIn>(4i64),
                   committed: raw list_init::<int64>(4i64),
-                  overwritten: raw list_init::<int64>(4i64) };
+                  overwritten: raw list_init::<int64>(4i64),
+                  unknown: raw list_init::<int64>(4i64) };
 };
 
 // Build the Node from the store image, under the guard.

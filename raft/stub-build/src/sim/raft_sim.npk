@@ -109,7 +109,7 @@ pub async func:sm_run = NIL(Channel<SmIn, 2i32, 64i64>:inbox,
                     }
                 },
                 (SmMsg.SnapReq(req)) {
-                    SnapData:d = SnapData{ data: buffer_new(0i64) };
+                    SnapData:d = SnapData{ last_idx: 0i64, data: buffer_new(0i64) };
                     discard(await req.reply.send(move(d),
                         raw duration_ms(5000i64)) ?| NIL);
                 },
