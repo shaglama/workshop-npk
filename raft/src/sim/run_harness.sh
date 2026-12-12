@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(cd "$here/.." && pwd)
+pin="$src/../../pin"
+work=$(mktemp -d "$here/.build-XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+export TMPDIR="$work"
+cd "$work"
+ln -s "$pin/lib" lib
+mkdir common store log core node net sim
+for part in common store log core node net sim; do
+    cp "$src/$part/raft_$part.npk" "$part/"
+done
+cp "$here/sim_harness.npk" sim/
+echo "Compiler $(cat "$pin/COMMIT")"
+sha256sum "$pin/npkc" "$pin/npkrt.o"
+build() {
+    "$pin/npkc" sim/sim_harness.npk -o test.ll
+    for level in 0 2; do
+        ir=test.ll
+        if [[ $level == 2 ]]; then
+            opt-20 -O2 test.ll -o test.bc
+            ir=test.bc
+        fi
+        llc-20 "-O$level" -filetype=obj -relocation-model=static "$ir" -o test.o
+        ld.lld-20 -static -o "sim$level" test.o "$pin/npkrt.o"
+    done
+}
+failed=0
+check() {
+    local key=$1 label=$2 expected=${3:-0} level status
+    for level in 0 2; do
+        status=0
+        timeout 15 "./sim$level" "$key" || status=$?
+        if [[ $status == "$expected" ]]; then
+            echo "-O$level $label PASS (exit $status)"
+        else
+            echo "-O$level $label FAIL (exit $status, expected $expected)" >&2
+            failed=1
+        fi
+    done
+}
+build
+check a default
+check b solo
+check c faulty
+check d id 3
+check r restart-replay
+check s restart-snapshot
+check p partition-heal
+check m membership
+check z empty-budget
+check q burst
+check l stall 6
+check v node-limit 105
+check w unordered-script 104
+echo "Checker challenges"
+cp "$here/fixture/raft_node.npk" node/
+build
+check 1 skipped-index 1
+check 2 divergent-command 2
+check 4 separate-leader-lives 4
+check 5 lost-on-restart 5
+check 7 unknown
+check 8 phantom-commit 5
+check 9 trap 211
+check 0 down-without-ack
+echo "Same-seed playback"
+cp "$src/node/raft_node.npk" node/
+cat "$here/fixture/trace.inc" >> common/raft_common.npk
+sed '/drop remove_queued(@net.links\[item.link\], item.slot);/i\                relay trace_packet(net.now, net.links[item.link].slots[item.slot].env);
+' "$src/net/raft_net.npk" > net/raft_net.npk
+sed "/if (!raw durable/r $here/fixture/image.inc" "$here/raft_sim.npk" > sim/raft_sim.npk
+grep -q trace_packet net/raft_net.npk
+grep -q trace_number sim/raft_sim.npk
+build
+for key in c p m; do
+    for level in 0 2; do
+        for attempt in 1 2; do
+            timeout 15 "./sim$level" "$key" > "$key-$level-$attempt"
+            test -s "$key-$level-$attempt"
+            cmp "$key-0-1" "$key-$level-$attempt"
+        done
+    done
+    echo "$key identical deliveries and stores at both levels"
+    sha256sum "$key-0-1"
+done
+# Discard every advisory event in the build copy. A joining
+# learner must still be promoted and later retired.
+sed '/if (raw advisory(ev.event)) { relay await advise(ep.events, ev, d); }/d' \
+    "$src/node/raft_node.npk" > node/raft_node.npk
+! cmp -s "$src/node/raft_node.npk" node/raft_node.npk || exit 1
+build
+for level in 0 2; do
+    timeout 15 "./sim$level" m > "no-advice-$level"
+    cmp m-0-1 "no-advice-$level"
+    echo "-O$level membership without advisories PASS"
+done
+exit "$failed"

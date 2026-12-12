@@ -1,0 +1,89 @@
+// Deliberately faulty endpoints for checker challenges. The election
+// interval selects the trace. No protocol logic is copied here.
+mod:raft_node;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+
+pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
+
+async func:event = NIL(NodeEndpoints:ep, int32:id, Event:ev) {
+    relay await ep.events.send(EventIn{ from: id, event: ev }, raw duration_ms(5000i64));
+    pass NIL;
+};
+
+async func:reset = NIL(NodeEndpoints:ep, int32:id) {
+    relay await ep.sm.send(SmIn{ from: id, msg: SmMsg.Restore(SnapRestore{
+        last_idx: 0i64, last_term: 0i64, data: buffer_new(0i64) }) }, raw duration_ms(5000i64));
+    pass NIL;
+};
+
+async func:inject = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
+                        int32:id, int64:mode) {
+    int64:idx = is (mode == 1i64) : 2i64 : 1i64;
+    int64:command = is (mode == 2i64) : id => int64 : 1i64;
+    Entry:e = Entry{ term: 1i64, id: command, kind: EntryKind.Normal,
+                    node: 0i32, data: buffer_new(0i64) };
+    {
+        Guard<Store>:g = relay await store.acquire(raw duration_ms(5000i64));
+        relay store_offer(@g.value, @e, 1i64);
+    }
+    relay await ep.sm.send(SmIn{ from: id, msg: SmMsg.Apply(ApplyItem{
+        idx: idx, entry: move(e) }) }, raw duration_ms(5000i64));
+    pass NIL;
+};
+
+pub async func:node_supervisor = NIL(move Config:conf, NodeEndpoints:ep,
+    Mutex<Store, 1i32>->:store, Channel<LifeMsg, 3i32, 4i64>:life) {
+    int32:id = conf.id;
+    int64:mode = conf.election_ms;
+    int64:tick = 0i64;
+    relay await reset(ep, id);
+    while (true) unbounded {
+        Result<NodeMsg>:r = await ep.inbox.recv(raw duration_ms(5000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { pass NIL; }
+            fail r.err;
+        }
+        NodeMsg:m = move(r.value);
+        pick (move(m)) {
+            (NodeMsg.Tick(ms)) {
+                tick = tick + 1i64;
+                if (tick == 1i64) {
+                    // Node 2 reports node 1 as leader. Only node 1's
+                    // own claim is election evidence.
+                    relay await event(ep, id, Event.LeaderChanged(1i32, 1i64));
+                    if (mode == 1i64 || mode == 2i64 || mode == 5i64) {
+                        relay await inject(ep, store, id, mode);
+                    }
+                    if (mode == 9i64) { !!! Unreachable; }
+                }
+                if (mode == 4i64 && id == 2i32 && tick == 3i64) {
+                    relay await event(ep, id, Event.LeaderChanged(2i32, 1i64));
+                }
+                if (mode == 10i64 && id == 2i32 && tick == 2i64) {
+                    relay await event(ep, id, Event.Down(false));
+                    pass NIL;
+                }
+                relay await event(ep, id, Event.TickAck);
+            },
+            (NodeMsg.Submit(s)) {
+                relay await s.reply.send(SubmitResp.Appended(1i64), raw duration_ms(5000i64));
+                if (mode == 7i64) {
+                    relay await s.reply.send(SubmitResp.Unknown(1i64), raw duration_ms(5000i64));
+                } else {
+                    relay await s.reply.send(SubmitResp.Committed(1i64), raw duration_ms(5000i64));
+                }
+            },
+            (NodeMsg.CrashNow) {
+                if (mode == 5i64) {
+                    Guard<Store>:g = relay await store.acquire(raw duration_ms(5000i64));
+                    relay store_pop(@g.value);
+                }
+                relay await event(ep, id, Event.Down(true));
+                relay await reset(ep, id);
+            },
+            (*) { #unreachable(); }
+        }
+    }
+    pass NIL;
+};
