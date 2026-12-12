@@ -1659,6 +1659,20 @@ link must still leave room for the next batch, or the
 oldest-first eviction below throws the snapshot itself away
 and a lagging peer never catches up.
 
+A queued message's size — the measure the bound and the
+oldest-first eviction are judged in — is its encoded size:
+the envelope's 8 bytes (from, to), the message's fixed
+fields at their §1 widths (int64 8, int32 4, bool 1), and
+the byte lengths of its buffers. The entries buffer already
+carries each entry's 29-byte header and payload, so a batch
+at the payload cap queues at the cap plus its headers
+(16 MiB of payload in 32 entries queues at 16 MiB + 928
+bytes, plus the AppendEntries fixed 44) — inside the bound
+with the snapshot room the bound was sized for. Settled by
+Muse (Meta) 2026-12-12, closing the gap logged when parts
+3–4 were queued (the batch cap counts payload bytes only;
+the queue counts encoded bytes).
+
 ```
 pub async func:net_run = NIL(
     Channel<NetMsg, 2i32, 128i64>:inbox,
