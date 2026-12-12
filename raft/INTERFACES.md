@@ -372,6 +372,9 @@ pub enum:SubmitResp = {
     RefusedCfgBusy;             // a voting change is already in flight
     RefusedBadCfg;              // the change itself is illegal (remove of a
                                 // voter, unknown or duplicate node)
+    RefusedOverLimit;           // the submission exceeds a stated limit;
+                                // refused at once, nothing is appended
+                                // (section 5)
     Committed(int64);
     Overwritten(int64);
     Unknown(int64);             // replaced by an installed snapshot;
@@ -985,7 +988,11 @@ recommendation against disruptive servers). While the node
 knows a current leader and `timeout_elapsed` is below the
 election timeout, a RequestVote is refused — the vote is not
 granted and the term is not raised; `observe_term` does not
-run for it.
+run for it. The check runs only when the RequestVote's sender
+is not the node's known leader, and it never runs on a leader:
+a node that is itself leading answers by the ordinary rule
+(the C's behaviour — its leader holds no current_leader of its
+own and steps down by the term rule).
 
 The handlers. Each takes the store by pointer (the shell
 holds the guard; §5) and appends to `fx`. None of them sends,
@@ -1596,7 +1603,11 @@ incarnation's fate, by kind:
 
 - `OverLimit` (from `node_on_peer` or `node_on_submit`): the
   shell reports it through an `Event.Log` code on ep.events
-  and the incarnation CONTINUES. One oversize message — a
+  and the incarnation CONTINUES. When the failure came from
+  `node_on_submit`, the shell first sends
+  `SubmitResp.RefusedOverLimit` on the submit's reply endpoint
+  at once — section 1 promises every Submit an immediate
+  outcome — and then reports the event as above. One oversize message — a
   peer's fault, or a host's — must not end a life; the
   message is refused, the node is not punished for it. The
   snapshot paths never raise it to the shell: the take path

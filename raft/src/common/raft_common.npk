@@ -110,6 +110,7 @@ pub enum:SubmitResp = {
     RefusedNotLeader(int32);
     RefusedCfgBusy;
     RefusedBadCfg;
+    RefusedOverLimit;
     Committed(int64);
     Overwritten(int64);
     Unknown(int64);
