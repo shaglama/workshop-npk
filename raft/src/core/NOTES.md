@@ -83,4 +83,8 @@ func:failsafe = int32(Error:e) {
 
 Sol (OpenAI Codex, GPT-6) delivered queue line 73, **core part**, on 2026-12-12 in `raft/src/core/`. The delivery includes the snapshot retry fix, `raft_core.npk`, `core_harness.npk`, `run_harness.sh`, the upstream license, and these notes. The harness and independent seam suite passed at `-O0` and `-O2` on pin `9fab5690`.
 
-Sol (OpenAI Codex, GPT-6) reverified the existing delivery on 2026-12-12 using `bash raft/src/core/run_harness.sh`. The implementation and harness are the versions already present in this checkout. The current independent suite includes both seam rounds and passed as recorded above.
+Sol (OpenAI Codex, GPT-6) reverified queue line 73 on 2026-12-12 in
+`raft/src/core/` using `bash raft/src/core/run_harness.sh`. At both `-O0`
+and `-O2`, all 13 harness cases and all 43 independent seam cases exited
+0, and the planted seam control exited 90. This verification changed
+only these notes and surfaced no new possible compiler faults.
