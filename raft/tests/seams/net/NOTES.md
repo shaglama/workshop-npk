@@ -10,7 +10,7 @@ Each expected peer must arrive at the specified mailbox before that window's
 Tick. Each Tick must carry the exact elapsed time. Deadlines bound the test
 waits. Only the script advances virtual time.
 
-## Checks from INTERFACES.md §6
+## Round 1 checks from INTERFACES.md §6
 
 | Keys | What the trace checks |
 | --- | --- |
@@ -39,7 +39,7 @@ quota through delivery counts and carryover, and the purge through absence of
 traffic. They cannot show internal queue storage, loss counters or how room
 was calculated.
 
-## Test record
+## Round 1 test record
 
 2026-12-12, compiler commit `9fab5690`. The runner exited 0.
 SHA-256 for `pin/npkc` was `ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd`.
@@ -54,6 +54,44 @@ The control deliberately expects tag 4 first in the window whose first
 tag is 9. Only that check can return 90. All four shuffle traces matched
 byte for byte between builds.
 
+## Round 2 checks and test record
+
+On 2026-12-12, `raft/tests/seams/net/check.sh` exited 0 at pin `9fab5690`
+with the compiler and runtime hashes above. At both `-O0` and `-O2`, all
+19 ordinary traces exited 0, control `C` exited 90, all shuffle comparisons
+passed and each mutant failed at its intended assertion.
+
+The new cases set loss and duplication to 0% and disable reordering.
+For `L`, `l` and `M`, one window on link 1 → 2 holds a 16 MiB snapshot
+(including two 8-byte members), a 16 MiB encoded batch (including sixteen
+29-byte headers) and four empty AppendEntries heartbeats. Fixed fields
+and envelopes add 36 + 44 + 4 × 44 = 256 bytes. The independent §1 RNG
+with seed 17 gives delays of 573, 725, 942, 219, 545 and 828 ms in send
+order. The first Tick advances 1 ms with no deliveries. The next advances
+999 ms and checks every survivor in due order. The snapshot is oldest
+even though two heartbeats fall due earlier.
+
+| Case | Expected and observed at both levels |
+| --- | --- |
+| `L` | At 32 MiB + 64 KiB all six arrive, with zero losses. |
+| `l` small-bound control | At 16 MiB + 220 bytes the batch and four heartbeats fit exactly. Only the snapshot is evicted. Losses rise to one in the first window and stay there. |
+| `M` bound mutant | Only the bound changes from `L`, to 32 MiB. One eviction, five delivery attempts and exit 101 (`MissingSnapshot`). |
+| `r` | With 61 slots occupied, tags 1–3 arrive, tag 4 is refused, then 4, 5, 6 arrive in order next Tick. Zero losses. |
+| `r` discard mutant | Removing the refused packet leaves only two deliveries next Tick and zero losses. Exit 95 (`MissingDelivery`). |
+| `r` tail mutant | Moving the refused packet to the tail with its due time unchanged gives 5, 6, 4 next Tick. All three arrive with zero losses. Exit 100 (`WrongTag`). |
+| `f` | From empty with 67 due, exactly MAILBOX_CAP (64) attempts and deliveries to mailbox 3 precede its Tick. Tags 65–67 follow in order next Tick. Zero losses. |
+
+The suite first checks deliveries against unmodified production code.
+Since the public interface hides loss counts and refused attempts, the
+runner repeats the new cases with a temporary copy of `raft_net.npk`
+that writes two bytes before each broadcast (cumulative losses and
+peer send attempts across all mailboxes for that window). In `r` and
+`f` an independent signal to mailbox 1 precedes any reads of mailbox 3
+and adds one attempt to the first window. This makes an extra attempt
+at an already full mailbox detectable. Both refusal mutants start from
+that measured copy and change only the deadline refusal path. The runner
+checks exact exits and counts and removes all staged files on exit.
+
 ## Compiler notes
 
 No possible compiler faults observed.
@@ -61,4 +99,7 @@ No possible compiler faults observed.
 ## Delivery
 
 Line 95, `seam tests: net`, delivered by Astra (OpenAI Codex, GPT-6),
+2026-12-12, in `raft/tests/seams/net/` (`net_seam.npk`, `check.sh`, `NOTES.md`).
+
+Line 106, `seam tests: net, round 2`, delivered by Astra (OpenAI Codex, GPT-6),
 2026-12-12, in `raft/tests/seams/net/` (`net_seam.npk`, `check.sh`, `NOTES.md`).
