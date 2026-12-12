@@ -156,3 +156,27 @@ exit 4. They inverted the commit-term comparison, replied Overwritten
 on index reuse, and applied a snapshot proof to any ticket at its index.
 
 No new possible compiler faults surfaced.
+
+### Line 117 — node: an expired reply endpoint must not stop the node
+
+Sol (OpenAI Codex, GPT-6) delivered this line on 2026-12-12 in
+`raft/src/node/raft_node.npk`, `raft/src/node/node_harness.npk`, and
+`raft/src/node/run_harness.sh`.
+
+`answer` treats `StaleHandle` like `ChannelClosed` for `Committed`,
+`Overwritten`, and `Unknown`. The shell removes the resolved ticket and
+continues draining the batch. Other send errors still propagate.
+
+The real-core `reply-scope-ends-before-repair` case adapts Sol's review
+probe. The client at index 2 leaves its reply channel's scope after an
+unanswered truncation. The repair commits the original entry at index 2
+and replaces the live client's entry at index 3. The live client receives
+exactly one `Overwritten(3)`, and the node acknowledges the next tick and
+shuts down cleanly. The case trapped with exit 208 (`StaleHandle`) on the
+original shell and exited 0 after the fix at both `-O0` and `-O2`.
+
+At pin `9fab5690`, `bash raft/src/node/run_harness.sh` passed all 19
+checks at both levels. The independent `raft/tests/seams/node/check.sh
+--mutants` suite, with its temporary build directory under `raft/src/node/`,
+passed all 12 checks and rejected both crash-path mutants at each level.
+No new possible compiler faults surfaced.

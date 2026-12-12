@@ -55,7 +55,17 @@ async func:advise = NIL(Channel<EventIn, 2i32, 64i64>:ch,
 async func:answer = NIL(Channel<SubmitResp, 3i32, 2i64>:ch, SubmitResp:resp) {
     Result<NIL>:r = await ch.send(resp, raw duration_ms(1000i64));
     if (r.is_error) {
-        if (r.err != ChannelClosed) { fail r.err; }
+        if (r.err == ChannelClosed) { pass NIL; }
+        if (r.err == StaleHandle) {
+            // A pending ticket can outlive the scope that created its reply channel.
+            pick (resp) {
+                (SubmitResp.Committed(_)) { pass NIL; },
+                (SubmitResp.Overwritten(_)) { pass NIL; },
+                (SubmitResp.Unknown(_)) { pass NIL; },
+                (*) { }
+            }
+        }
+        fail r.err;
     }
     pass NIL;
 };

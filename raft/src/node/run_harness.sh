@@ -55,6 +55,7 @@ check C restore-control 90
 check t teardown
 check a overwrite-and-commit
 check b truncated-entry-commits
+check v reply-scope-ends-before-repair
 check u reused-index
 check j snapshot-proved-replacement
 check J snapshot-detached-ticket
