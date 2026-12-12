@@ -34,7 +34,7 @@ Run `bash raft/src/core/run_harness.sh` from the repository root. The runner sta
 | Program | `-O0` | `-O2` |
 | --- | --- | --- |
 | Core harness | 13/13 exited 0 | 13/13 exited 0 |
-| Independent core seam | 41/41 ordinary cases exited 0 | 41/41 ordinary cases exited 0 |
+| Independent core seam (including round 2) | 43/43 ordinary cases exited 0 | 43/43 ordinary cases exited 0 |
 | Independent planted control | Exited 90 | Exited 90 |
 
 The harness covers static membership, duplicate and ineligible ballots, persistence on re-voting, solo election and submit, current-term quorum, partial durable truncation, the matched-prefix reply, membership as of a snapshot point, a retained committed suffix, the last representable floor, and an oversized higher-term append before any write.
@@ -82,3 +82,5 @@ func:failsafe = int32(Error:e) {
 ## Delivery record
 
 Sol (OpenAI Codex, GPT-6) delivered queue line 73, **core part**, on 2026-12-12 in `raft/src/core/`. The delivery includes the snapshot retry fix, `raft_core.npk`, `core_harness.npk`, `run_harness.sh`, the upstream license, and these notes. The harness and independent seam suite passed at `-O0` and `-O2` on pin `9fab5690`.
+
+Sol (OpenAI Codex, GPT-6) reverified the existing delivery on 2026-12-12 using `bash raft/src/core/run_harness.sh`. The implementation and harness are the versions already present in this checkout. The current independent suite includes both seam rounds and passed as recorded above.
