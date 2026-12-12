@@ -431,7 +431,9 @@ func:replicate_to = NIL(Node->:n, Store->:s, int64:i, Effects->:fx) {
 
     int64:prev = next - 1i64;
     buffer:packed = buffer_new(0i64);
-    if (p.snap_sent_idx != 0i64 && next <= n.log.base) {
+    // A floor acknowledgement can advance next_idx without clearing
+    // the in-flight snapshot. Keep sending floor heartbeats until it clears.
+    if (p.snap_sent_idx != 0i64) {
         prev = n.log.base;
     } else if (next <= n.log.base || p.match_idx == LAST_INDEX) {
         // The floor is already matched. At LAST_INDEX it has no successor.

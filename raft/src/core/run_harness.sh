@@ -14,10 +14,10 @@ ln -s "$raft/src" src
 echo "Compiler commit $(cat "$pin/COMMIT")"
 sha256sum "$pin/npkc" "$pin/npkrt.o"
 "$pin/npkc" src/core/core_harness.npk -o harness.ll
-cases=(m s e v q p r a f o i n)
+cases=(m s e v q p r a f h o i n)
 labels=(
     static-membership single-voter election-votes vote-retry quorum partial-pop
-    matched-prefix-response as-of-snapshot terminal-floor oversize-higher-term
+    matched-prefix-response as-of-snapshot terminal-floor snapshot-floor-ack oversize-higher-term
     install-before-commit nonvoters
 )
 failed=0

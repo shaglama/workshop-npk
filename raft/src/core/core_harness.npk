@@ -338,6 +338,42 @@ func:terminal_floor = int32() never fails {
     pass 0i32;
 };
 
+// A heartbeat can confirm the snapshot floor before the snapshot reply
+// arrives. Only progress past that point clears the in-flight record.
+func:snapshot_floor_ack = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 9i64) ?! UnexpectedError);
+    drop put_snapshot(@s, 8i64, 7i64, 2i32, 2i32);
+    drop offer(@s, raw entry(9i64, 11i64, EntryKind.Normal, 0i32));
+    Node:n = raw restart(@s, 1i32, 2i32, 2i32);
+    n.state = NodeState.Leader;
+    n.leader = 1i32;
+    n.peers[1i64].next_idx = 8i64;
+    discard(raw tick(@n, @s, 10i64));
+    Effects:f = raw deliver(@n, @s, 2i32, raw append_reply(9i64, true, 8i64, 9i64));
+    Peer:p = raw node_peer(@n, 2i32);
+    if (p.snap_sent_idx != 8i64 || p.match_idx != 8i64 || p.next_idx != 9i64 ||
+        f.send.count != 1i64) { pass 1i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.AppendEntries(a)) {
+            if (a.prev_idx != 8i64 || a.prev_term != 7i64 || a.entries.len != 0i64) { pass 2i32; }
+        },
+        (*) { pass 3i32; }
+    }
+    discard(raw deliver(@n, @s, 2i32, PeerMsg.InstallSnapshotResp(InstallSnapshotResp{
+        term: 9i64, success: true, last_idx: 8i64 })));
+    Effects:g = raw tick(@n, @s, 10i64);
+    if (g.send.count != 1i64) { pass 4i32; }
+    pick (g.send[0i64].msg) {
+        (PeerMsg.AppendEntries(a)) {
+            List<Entry>:batch = entries_unpack(a.entries) ?! UnexpectedError;
+            if (a.prev_idx != 8i64 || batch.count != 1i64 || batch[0i64].id != 11i64) { pass 5i32; }
+        },
+        (*) { pass 6i32; }
+    }
+    pass 0i32;
+};
+
 func:oversize_higher_term = int32() never fails {
     Store:s = raw store_new(raw limits());
     discard(persist_term(@s, 7i64) ?! UnexpectedError);
@@ -412,6 +448,7 @@ func:main = int32(cstring[]:argv) {
     if (key == ('r' => uint8)) { exit raw match_reply(); }
     if (key == ('a' => uint8)) { exit raw as_of_snapshot(); }
     if (key == ('f' => uint8)) { exit raw terminal_floor(); }
+    if (key == ('h' => uint8)) { exit raw snapshot_floor_ack(); }
     if (key == ('o' => uint8)) { exit raw oversize_higher_term(); }
     if (key == ('i' => uint8)) { exit raw install_before_commit(); }
     if (key == ('n' => uint8)) { exit raw nonvoters(); }

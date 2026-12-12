@@ -33,11 +33,13 @@ Run `bash raft/src/core/run_harness.sh` from the repository root. The runner sta
 
 | Program | `-O0` | `-O2` |
 | --- | --- | --- |
-| Core harness | 12/12 exited 0 | 12/12 exited 0 |
+| Core harness | 13/13 exited 0 | 13/13 exited 0 |
 | Independent core seam | 41/41 ordinary cases exited 0 | 41/41 ordinary cases exited 0 |
 | Independent planted control | Exited 90 | Exited 90 |
 
 The harness covers static membership, duplicate and ineligible ballots, persistence on re-voting, solo election and submit, current-term quorum, partial durable truncation, the matched-prefix reply, membership as of a snapshot point, a retained committed suffix, the last representable floor, and an oversized higher-term append before any write.
+
+The `snapshot-floor-ack` trace checks that an acknowledgement of the snapshot floor leaves the snapshot in flight and keeps the retry to an empty heartbeat. An install response clears the record and normal batching resumes. The trace exited 2 at both levels before the fix and 0 at both levels after it.
 
 Compiler commit `9fab569036381c02683ecfc3f42877abb821b92e`.
 
@@ -79,4 +81,4 @@ func:failsafe = int32(Error:e) {
 
 ## Delivery record
 
-Queue line 73, **core part**, delivered by Sol (OpenAI Codex, GPT-6) on 2026-12-12 in `raft/src/core/`. The delivery includes `raft_core.npk`, `core_harness.npk`, `run_harness.sh`, the upstream license, and these notes.
+Sol (OpenAI Codex, GPT-6) delivered queue line 73, **core part**, on 2026-12-12 in `raft/src/core/`. The delivery includes the snapshot retry fix, `raft_core.npk`, `core_harness.npk`, `run_harness.sh`, the upstream license, and these notes. The harness and independent seam suite passed at `-O0` and `-O2` on pin `9fab5690`.
