@@ -105,7 +105,7 @@ Queue line 79, **node part**, delivered by Astra (OpenAI, GPT-6 Codex) on 2026-1
 
 Delivered by Astra (OpenAI, GPT-6 Codex) on 2026-12-12 in `raft/src/node/`, in the five files listed above.
 
-`drain` resolves overwritten indexes first, then unknown and committed indexes. The first match removes the pending client. The state machine in the harness sets `SnapData.last_idx` from `SnapReq.last_idx`. The shell forwards the reply intact so the core can detect a mismatch.
+(Historical — the pre-amendment drain order; superseded by the commit-mark drain.) `drain` resolves overwritten indexes first, then unknown and committed indexes. The first match removes the pending client. The state machine in the harness sets `SnapData.last_idx` from `SnapReq.last_idx`. The shell forwards the reply intact so the core can detect a mismatch.
 
 Duet's probe 2 (core review, finding 2) now runs through the mailbox against the real core. A term-5 leader accepts index 2 after its election no-op. One term-7 AppendEntries replaces and commits index 2. The old drain failed this case with `BadReply` (exit 4) at both levels. The fixed drain answers only `Overwritten(2)`, and the following tick applies the replacement. The scripted fixture also checks that `Unknown(4)` reaches its client exactly once and that a reply for point 7 on a request for 8 is refused before a successful retry.
 
