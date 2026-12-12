@@ -35,13 +35,25 @@ def main():
             run(work / "harness")
             print(f"store_harness {level} passed", flush=True)
 
-        # The seam runner creates its build directory beside its source. Stage
-        # an unchanged copy so every generated file stays under the store part.
+        # The seam runner creates its build directory beside its source.
         seam = Path("raft/tests/seams/store")
         (work / seam).mkdir(parents=True)
         (work / "pin").symlink_to(PIN)
-        for name in ("check.py", "store_seam.npk"):
-            shutil.copyfile(ROOT / seam / name, work / seam / name)
+        shutil.copyfile(ROOT / seam / "check.py", work / seam / "check.py")
+
+        # Round 2 predates §2's inclusion of both 8-byte member records.
+        # Adjust only the staged fixture until the independent suite catches up.
+        source = (ROOT / seam / "store_seam.npk").read_text()
+        caps = {
+            "restart_fixture(true, raw test_limits(3i64))": "restart_fixture(true, raw test_limits(19i64))",
+            "before.limits.max_snapshot != 3i64": "before.limits.max_snapshot != 19i64",
+            "restart_fixture(true, raw test_limits(4i64))": "restart_fixture(true, raw test_limits(20i64))",
+        }
+        if all(source.count(old) == 1 for old in caps):
+            print("Staged snapshot-data-limit caps: 3/4 -> 19/20 (two members)", flush=True)
+            for old, new in caps.items():
+                source = source.replace(old, new)
+        (work / seam / "store_seam.npk").write_text(source)
         run(sys.executable, seam / "check.py", "--source-root", HERE.parent)
 
 

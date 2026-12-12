@@ -1,7 +1,7 @@
 // In-memory implementation of the willemt/raft persistence callbacks,
 // altered for INTERFACES.md §2: synchronous writes and owned images.
 mod:raft_store;
-use "../common/raft_common.npk".{Entry, Member, Limits, StoreFailed,
+use "../common/raft_common.npk".{Entry, Member, Limits, StoreFailed, OverLimit,
     entry_clone, buffer_copy, limits_check_snapshot};
 
 pub struct:Store = {
@@ -96,6 +96,9 @@ pub func:store_save_snapshot = NIL(Store->:s, int64:last_idx, int64:last_term,
                                    move List<Member>:members, move buffer:data,
                                    bool:keep_tail) {
     relay limits_check_snapshot(s.limits, data.len);
+    // Each encoded member needs 8 bytes (§1). Check the remaining space
+    // without forming a potentially overflowing total.
+    if (members.count > (s.limits.max_snapshot - data.len) / 8i64) { fail OverLimit; }
     if (last_idx < s.base) { fail StoreFailed; }
     relay begin_write(s);
 
