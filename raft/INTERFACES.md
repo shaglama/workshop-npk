@@ -391,9 +391,12 @@ pub enum:SubmitResp = {
     Overwritten(int64);         // a different entry committed at this
                                 // index (section 4); decided only at
                                 // commitment, never by truncation
-    Unknown(int64);             // replaced by an installed snapshot;
-                                // this node cannot tell whether it
-                                // was applied (section 4, R5)
+    Unknown(int64);             // the entry left the log without a
+                                // deciding mark — replaced by an
+                                // installed snapshot (section 4, R5),
+                                // or displaced by a new append at
+                                // its index (section 5); this node
+                                // cannot tell whether it was applied
 };
 
 pub struct:Submit = {
@@ -1079,6 +1082,20 @@ pub func:node_on_peer = NIL(Node->:n, Store->:s,
     // case success = 0: its get-entry finds nothing below the
     // held range, raft_server.c l.434-453.)
 
+pub func:node_on_peer_with_snapshot = SnapshotDiscard(Node->:n, Store->:s,
+                            move Envelope:env, Effects->:fx);
+    // The same dispatch, returning the install's discard
+    // record: the point the snapshot covers (through) and,
+    // for each local entry it replaced, that entry's index
+    // and local term (the R5 proofs). Only an
+    // InstallSnapshot fills the record; every other message
+    // returns it empty. Callers that track tickets — the
+    // shell (section 5) — must call this entry point: the
+    // plain node_on_peer above wraps it and discards the
+    // record, and without the proofs a ticket the install
+    // dropped can only be answered Unknown, never
+    // Overwritten.
+
 pub func:node_on_tick = NIL(Node->:n, Store->:s,
                             int64:elapsed_ms, Effects->:fx);
     // raft_periodic: advances timeout_elapsed, runs the
@@ -1486,11 +1503,15 @@ pub async func:node_incarnation = NIL(
     // arms bind payloads that hold channels (Submit.reply,
     // SnapCmd.reply) and send on them, which a lending pick
     // forbids (TYPE-066; CONTROL_REFERENCE, the pick rules).
-    //   Peer(env)   -> node_on_peer;   Tick(ms) -> node_on_tick;
+    //   Peer(env)   -> node_on_peer_with_snapshot (the drain
+    //                  below consumes its discard record; the
+    //                  plain node_on_peer wrapper drops it);
+    //                  Tick(ms) -> node_on_tick;
     //   Submit(s)   -> node_on_submit; the immediate SubmitResp
     //                  is sent on s.reply at once, and if it was
-    //                  Appended the shell records (idx, s.reply)
-    //                  in its pending table;
+    //                  Appended the shell records (idx, the
+    //                  entry's term, s.reply) in its pending
+    //                  table;
     //   TakeSnapshot(c) -> node_on_take_snapshot; on false,
     //                  c.reply receives false at once. On true,
     //                  the shell creates the SnapReq's reply
@@ -1531,14 +1552,23 @@ pub async func:node_incarnation = NIL(
     // the reply endpoint; a different term answers
     // Overwritten. An index with no mark yet stays pending:
     // truncation alone never answers a ticket (section 4).
+    // The Peer arm's discard record is matched against the
+    // table the same way: a proof whose index and term match
+    // a ticket's answers Overwritten, and every ticket the
+    // install dropped without a matching proof is answered
+    // Unknown (R5).
     // fx.unknown is passed through as Unknown; section 7's
     // checker treats it as neither a loss nor a commit. If
-    // an Appended would land on an index that already holds
-    // a live ticket, the old ticket is answered Unknown at
-    // once, never Overwritten; no normal path reaches this
-    // (truncation always leaves the tail at or past the
-    // index, and a crash drops the table), but the guard is
-    // cheap.
+    // an Appended lands on an index that already holds a
+    // live ticket, the old ticket is answered Unknown at
+    // once, never Overwritten, and the new ticket takes its
+    // place. A normal path reaches this: a ticket survives
+    // truncation now (section 4), and the append that
+    // replaces its entry reuses the index — the real-core
+    // reused-index case runs through it. The old entry has
+    // no deciding mark, so Unknown is the only honest
+    // answer; the replacement's ticket is decided by its
+    // own mark in turn.
     // A recv that fails ChannelClosed is Shutdown by another
     // road (the driver closes the mailbox at the run's end).
     // A recv that fails DeadlineExceeded is the backstop

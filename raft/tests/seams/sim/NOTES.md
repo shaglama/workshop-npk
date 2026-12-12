@@ -93,7 +93,7 @@ hashes below are run results, rather than fixed oracles.
 | 419 | 333 | `ac9d773651a66825e15b77470be667633184f7f508c44d979fe378f082c7bb39` |
 | 813 | 302 | `765ec6c81edb4d61e7fb48ef21d61a692a2f9d3d457d17b5e2364e2f57077e8f` |
 
-## Round 2 — Figure 8
+## Round 2 — truncated then committed
 
 `check.py` runs `cluster.npk` case `8` with five real voting nodes,
 the real network and the §7 simulator. The script uses seed 3435,
@@ -132,6 +132,35 @@ temporary node copy when needed. Without the parentheses the amended
 stub selects `.idx` on `Result<CommitMark>` (TYPE-019 at line 212).
 This follows the pin's operator precedence. No new compiler fault
 surfaced.
+
+## Round 3 — Figure 8(c), (e) and (d)
+
+Cases `e` and `d` share the five-voter setup, seed and timing of
+case `8`. Both set `max_batch` to 1 so a retry can carry E alone.
+R6 supplies the common first entry in term 2, S5's competing entry
+in term 3, and each new leader's entry at index 3. Directed link
+changes keep S1's original incarnation and client ticket alive.
+
+| Tick | Checked evidence |
+|---|---|
+| 30–46 | S1 wins term 2. S2 acknowledges E (Normal ID 42, term 2, index 2). S5 wins term 3 with S3 and S4. |
+| 62–65 | S3 and S4 elect S1 in term 4. Both reject its initial no-op probe because they lack E. Each receives E alone on retry. The script then cuts both outbound links. |
+| 66–68 | Both acknowledgements reach S1. Its match indexes for S3 and S4 are 2, its commit index is 1 and its sole ticket remains pending. S1 and those two voters form a fresh majority even without counting S2's earlier copy. |
+| 70–71, case `e` | The released term-4 no-op reaches a quorum at index 3. S1 advances commit to 3 and the client receives `Committed(2)`. All five logs end with terms [2, 2, 4]. |
+| 76–85, case `d` | S5 campaigns with last term 3 and wins term 5 with S3 and S4. S1 accepts S5's replacement at index 2 on tick 80. The ticket stays pending through tick 84. S1 learns commit 3 on tick 85 and answers `Overwritten(2)`. All five logs end with terms [2, 3, 5]. |
+
+In a private build copy, `check.py` runs the simulator's
+`observe.sh` to supply code 7 with ordered commit evidence.
+The seam samples S1 just before each TickAck, checks the actual
+replies and delivered packets, and compares every node's applied
+history and final durable entries with the branch's expected log.
+Both branches completed 115 ticks and 15 applies at both levels.
+
+For a negative control I removed the current-term condition in
+`advance_commit` in a temporary copy, leaving `point > n.commit_idx`.
+Case `e` still ended with the correct log, but at both levels the
+seam rejected tick 66 with commit 2 and zero pending tickets.
+The old entry had been committed by count alone.
 
 ## Contract observations
 
@@ -223,3 +252,11 @@ Astra (OpenAI Codex, GPT-6), 2026-12-12. Queue line 114,
 Both commands above exited 0 at pin `9fab5690` with the hashes above,
 including the expected control exits and documented stub gaps at
 `-O0` and `-O2`.
+
+Astra (OpenAI Codex, GPT-6), 2026-12-12. Queue line 119,
+**seam tests: sim, round 3 — a paper-faithful Figure 8**, delivered
+in `raft/tests/seams/sim/` (`cluster.npk`, `check.py` and these notes).
+Both commands above exited 0 at pin `9fab5690` with the hashes above.
+The retained round-2 regression and both new branches passed at
+`-O0` and `-O2`. The stub gaps were unchanged. No new compiler
+faults observed.

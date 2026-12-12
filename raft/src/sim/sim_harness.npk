@@ -98,6 +98,28 @@ async func:run = int32(uint8:k) {
     if (k == ('a' => uint8)) {
         standard = true;
         min = 90i64;
+    } else if (k == ('C' => uint8)) {
+        // Sol's probe. The sole voter commits index 2 inside Submit.
+        // Crash before Tick and stop before the next election. Only
+        // the election no-op at index 1 can reach Apply.
+        sc = raw config(1i32, 1i32, 22i64, 11i64);
+        drop add(@s, 21i64, 1i32, raw submit(5i64, EntryKind.Normal, 0i32));
+        drop add(@s, 21i64, 1i32, SimOp.Crash);
+    } else if (k == ('B' => uint8) || k == ('S' => uint8)) {
+        // S1 appends alone. The other two commit a different term's
+        // no-op at 2. Repair S1 by batch or by R5 discard at index 2.
+        sc = raw config(3i32, 3i32, 80i64, 11i64);
+        for (int32:peer in 2i32..3i32) {
+            drop add(@s, 22i64, 1i32, SimOp.LinkDown(peer));
+            drop add(@s, 22i64, peer, SimOp.LinkDown(1i32));
+        }
+        drop add(@s, 22i64, 1i32, raw submit(5i64, EntryKind.Normal, 0i32));
+        if (k == ('S' => uint8)) { drop add(@s, 55i64, 0i32, SimOp.Snapshot); }
+        for (int32:peer in 2i32..3i32) {
+            drop add(@s, 60i64, 1i32, SimOp.LinkUp(peer));
+            drop add(@s, 60i64, peer, SimOp.LinkUp(1i32));
+        }
+        min = is (k == ('S' => uint8)) : 5i64 : 6i64;
     } else if (k == ('b' => uint8) || k == ('d' => uint8)) {
         sc = raw config(1i32, 1i32, 40i64, 11i64);
         drop add(@s, 21i64, 1i32, raw submit(5i64, EntryKind.Normal, 0i32));
@@ -162,6 +184,8 @@ async func:run = int32(uint8:k) {
         }
         min = 161i64;
     } else if (k == ('g' => uint8) || k == ('t' => uint8) || k == ('i' => uint8) ||
+               k == ('n' => uint8) || k == ('y' => uint8) || k == ('j' => uint8) ||
+               k == ('e' => uint8) || k == ('h' => uint8) || k == ('o' => uint8) ||
                k == ('x' => uint8) || k == ('u' => uint8)) {
         // Node 1 answers at tick 1. Node 2 alone applies at the last tick.
         sc = raw config(2i32, 2i32, 4i64, 1234i64);
@@ -199,7 +223,8 @@ async func:run = int32(uint8:k) {
         if (k == ('l' => uint8) && r.ticks_run != 44i64) { pass 87i32; }
         pass r.fail_code;
     }
-    if ((k == ('s' => uint8) || k == ('r' => uint8) || k == ('q' => uint8) || k == ('m' => uint8)) &&
+    if ((k == ('s' => uint8) || k == ('r' => uint8) || k == ('q' => uint8) ||
+         k == ('m' => uint8) || k == ('C' => uint8) || k == ('S' => uint8) || k == ('B' => uint8)) &&
         r.applied_total != min) { pass 86i32; }
     if (r.fail_code != 0i32 || r.ticks_run != ticks) { pass 88i32; }
     if (r.applied_total < min) { pass 89i32; }

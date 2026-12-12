@@ -147,6 +147,21 @@ def observe_figure(sim):
                 """ + anchor)
 
 
+def observe_majority(node):
+    # Sample the leader after the tick and its preceding deliveries
+    # have drained, just before its ack. S1 lives through the run.
+    anchor = "    if (tick) {\n        relay await notify(ep.events,"
+    replace_once(node, anchor, """    if (tick && n.self_id == 1i32) {
+        Peer:three = raw node_peer(n, 3i32);
+        Peer:four = raw node_peer(n, 4i32);
+        relay seam_pair(77i64, raw node_term(n));
+        relay seam_int(raw node_commit(n));
+        relay seam_pair(three.match_idx, four.match_idx);
+        relay seam_int(d.pending.count);
+    }
+""" + anchor)
+
+
 def observe_barrier(sim):
     anchor = "        bool:owed = !d.nodes[slot].acked;"
     replace_once(sim, anchor, """        pick (e.event) {
@@ -201,20 +216,25 @@ def records(data):
             yield (tag, *numbers(2))
         elif tag == "F":
             yield (tag, *numbers(4))
+        elif tag == "M":
+            yield (tag, *numbers(5))
         elif tag in "ABCTJXPKOU":
             yield (tag, number())
         else:
             raise ValueError(f"unknown trace tag {tag!r}")
 
 
+# §1 wire records. The only Figure 8 command is E, with submit()'s payload.
+HEADER = struct.Struct(">qqBiq")
+E = HEADER.pack(2, 42, 0, 0, 3) + b"\xc3\x5a\x00"
+
+
+def noop(term):
+    return HEADER.pack(term, 0, 1, 0, 0)
+
+
 def verify_figure(data, early):
-    # §1 wire records. The only command is E, with the payload from submit().
-    header = struct.Struct(">qqBiq")
-    entry = header.pack(2, 42, 0, 0, 3) + b"\xc3\x5a\x00"
-
-    def noop(term):
-        return header.pack(term, 0, 1, 0, 0)
-
+    entry = E
     rows = list(records(data))
     require([r for r in rows if r[0] == "L"] ==
             [("L", 1, 2), ("L", 5, 3), ("L", 5, 5), ("L", 2, 6)],
@@ -297,7 +317,97 @@ def figure_eight(work):
                     reference = trace
                 require(trace == reference, "Figure 8: protocol trace changed beyond the final reply")
                 outcome = "early Overwritten control" if early else "Committed after repair"
-                print(f"-O{level} Figure 8 {outcome} PASS (exit {expected})", flush=True)
+                print(f"-O{level} truncated then committed: {outcome} PASS (exit {expected})", flush=True)
+
+
+def verify_majority(data, key):
+    rows = list(records(data))
+    release = key == "e"
+    leaders = [("L", 1, 2), ("L", 5, 3), ("L", 1, 4)]
+    if not release:
+        leaders.append(("L", 5, 5))
+    require([r for r in rows if r[0] == "L"] == leaders, "Figure 8: wrong election sequence")
+    for _, leader, term in leaders[1:]:
+        votes = [r[2] for r in rows if r[0] == "D" and r[3:] == (leader, 2, term, 1)]
+        require(sorted(votes) == [3, 4], f"term {term}: wrong votes for S{leader}: {votes}")
+
+    # Times in D are milliseconds. M samples S1 once per settled tick
+    # (term, commit, match[S3], match[S4], pending ticket count).
+    samples = [r[1:] for r in rows if r[0] == "M"]
+    require(len(samples) == 115, "Figure 8: missing S1 ticks")
+    require(("D", 360, 1, 2, 3, 2, 1, 1, 2, 1, E) in rows and
+            ("D", 370, 2, 1, 4, 2, 1, 2, 2) in rows, "S2 did not accept E in term 2")
+    for peer in (3, 4):
+        require(("D", 630, 1, peer, 3, 4, 1, 2, 2, 1, noop(4)) in rows and
+                ("D", 640, peer, 1, 4, 4, 0, 1, 1) in rows,
+                f"S{peer} did not reject the initial term-4 probe")
+        require(("D", 650, 1, peer, 3, 4, 1, 1, 2, 1, E) in rows and
+                ("D", 660, peer, 1, 4, 4, 1, 2, 2) in rows,
+                f"S{peer} did not acknowledge E alone in term 4")
+    for tick in range(66, 69):
+        require(samples[tick - 1] == (4, 1, 2, 2, 1),
+                f"Figure 8(c): expected majority for E, commit 1 and one pending ticket "
+                f"at tick {tick}, got {samples[tick - 1]}")
+
+    if release:
+        # (e) Only the current-term quorum licenses commitment of E.
+        for peer in (3, 4):
+            require(("D", 700, 1, peer, 3, 4, 1, 2, 2, 1, noop(4)) in rows and
+                    ("D", 710, peer, 1, 4, 4, 1, 3, 3) in rows,
+                    f"S{peer} did not acknowledge the released no-op")
+        decision, final = 71, ("K", 2)
+        history = [(1, 2, 0), (2, 2, 42), (3, 4, 0)]
+        image = noop(2) + E + noop(4)
+    else:
+        # (d) The same two voters now prefer S5's higher last term.
+        for peer in (3, 4):
+            require(("D", 760, 5, peer, 1, 5, 5, 2, 3) in rows,
+                    f"S5 did not campaign with its term-3 entry on S{peer}")
+        require(("D", 800, 5, 1, 3, 5, 5, 1, 2, 1, noop(3)) in rows and
+                ("D", 810, 1, 5, 4, 5, 1, 2, 2) in rows and
+                ("D", 850, 5, 1, 3, 5, 5, 3, 5, 3, b"") in rows,
+                "S1 must accept the replacement before learning it committed")
+        decision, final = 85, ("O", 2)
+        history = [(1, 2, 0), (2, 3, 0), (3, 5, 0)]
+        image = noop(2) + noop(3) + noop(5)
+
+    # Check the original ticket through the last undecided tick, including
+    # truncation in (d), and independently check the actual client replies.
+    for tick in range(36, decision):
+        state = samples[tick - 1]
+        require(state[1] == 1 and state[-1] == 1, f"early decision at tick {tick}: {state}")
+    require(all(s[1] == 3 and s[-1] == 0 for s in samples[decision - 1:]),
+            f"S1 failed to commit through index 3 and resolve E at tick {decision}")
+    replies = [r for r in rows if r[0] in "PKOU"]
+    require(replies == [("P", 2), final] and
+            sum(r[0] == "M" for r in rows[:rows.index(final)]) in (decision - 1, decision),
+            f"Figure 8({key}): expected {final} at tick {decision}, got {replies}")
+    for node in range(1, 6):
+        require([r[2:] for r in rows if r[:2] == ("F", node)] == history,
+                f"S{node}: unexpected applied history in Figure 8({key})")
+    require({r[1]: r[-3] for r in rows if r[0] == "I"} == dict.fromkeys(range(1, 6), image),
+            f"Figure 8({key}): wrong durable suffix")
+    require(rows[-1] == ("R", 115, 15), f"Figure 8({key}): incomplete report {rows[-1]}")
+
+
+def paper_branches(work):
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        stage = Path(folder)
+        (stage / "lib").symlink_to(PIN / "lib")
+        shutil.copytree(work / "src", stage / "src")
+        shutil.copyfile(work / "cluster.npk", stage / "cluster.npk")
+        # Code 7 requires the sim's ordered commit evidence for Overwritten.
+        subprocess.run(["bash", RAFT / "src/sim/observe.sh"], cwd=stage / "src", check=True)
+        sim = stage / "src/sim/raft_sim.npk"
+        observe_figure(sim)
+        observe_images(sim)
+        observe_deliveries(stage / "src/net/raft_net.npk")
+        observe_majority(stage / "src/node/raft_node.npk")
+        build(stage, "cluster")
+        for level in LEVELS:
+            for key, label in (("e", "release no-op"), ("d", "S5 replaces E")):
+                verify_majority(run(stage, "cluster", level, key), key)
+                print(f"-O{level} Figure 8(c) → ({key}) {label} PASS", flush=True)
 
 
 def verify_playback(data):
@@ -413,6 +523,7 @@ def main():
         with common.open("a") as file:
             file.write((HERE / "fixture/trace.inc").read_text())
         figure_eight(work)
+        paper_branches(work)
         build(work, "cluster")
         baseline = {}
         for level in LEVELS:

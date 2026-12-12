@@ -64,11 +64,11 @@ func:pair = NIL(List<SimAction>->:s, int64:t, int32:a, int32:b, bool:up) never f
     pass NIL;
 };
 
-// Figure 8. Each t counts completed ticks. A ballot sent on tick t
+// Each t counts completed ticks. A ballot sent on tick t
 // arrives on t+1 and its answer on t+2. Cutting the candidate's
 // outbound links between those deliveries lets votes in but keeps
 // the new leader's R6 no-op away from the voters.
-func:figure_eight = List<SimAction>() never fails {
+func:figure_start = List<SimAction>() never fails {
     List<SimAction>:s = raw list_init::<SimAction>(0i64);
     // No leader in term 1. S1 wins term 2 and replicates its no-op
     // at index 1 everywhere. Only S2 can receive the command E.
@@ -80,8 +80,14 @@ func:figure_eight = List<SimAction>() never fails {
     drop list_push(@s, SimAction{ tick: 35i64, node: 1i32, op: raw submit(42i64) });
 
     // S5 wins term 3 with S3 and S4. Its index 2 stays local.
-    // S3's term-4 ballot unseats S5 but cannot win a quorum.
     for (int32:i in 3i32..4i32) { drop pair(@s, 36i64, 5i32, i, true); }
+    pass s;
+};
+
+// Round 2 regression. S1 loses E locally, then learns it committed.
+func:truncated_then_committed = List<SimAction>() never fails {
+    List<SimAction>:s = raw figure_start();
+    // S3's term-4 ballot unseats S5 but cannot win a quorum.
     for (int32:i in 3i32..4i32) { drop link(@s, 45i64, 5i32, i, false); }
     drop pair(@s, 67i64, 1i32, 2i32, false);
 
@@ -100,12 +106,50 @@ func:figure_eight = List<SimAction>() never fails {
     pass s;
 };
 
+// Figure 8(c). Keep S1 alive through both leadership changes so
+// the original client can still learn the decision at index 2.
+func:figure_eight = List<SimAction>(bool:release_noop) never fails {
+    List<SimAction>:s = raw figure_start();
+    // S5's term-3 ballot unseats S1. Only S3 and S4 can vote yes.
+    drop link(@s, 36i64, 5i32, 1i32, true);
+    drop pair(@s, 45i64, 1i32, 2i32, false);
+    drop link(@s, 45i64, 5i32, 1i32, false);
+    for (int32:i in 3i32..4i32) { drop link(@s, 45i64, 5i32, i, false); }
+
+    // S1 wins term 4 from S3 and S4. S5 hears the ballot but
+    // keeps its newer term-3 entry. S2 still has its copy of E.
+    for (int32:i in 3i32..4i32) { drop pair(@s, 58i64, 1i32, i, true); }
+    drop link(@s, 58i64, 1i32, 5i32, true);
+    drop link(@s, 61i64, 1i32, 5i32, false);
+    // Both probes fail at prev=(2,2). A one-entry batch lets
+    // each retry carry just E. Cut after both retries arrive,
+    // keeping the return paths open for both index-2 acks.
+    for (int32:i in 3i32..4i32) { drop link(@s, 65i64, 1i32, i, false); }
+    if (release_noop) {
+        // Figure 8(e). Release the term-4 no-op on the next heartbeat.
+        for (int32:i in 2i32..5i32) { drop pair(@s, 68i64, 1i32, i, true); }
+    } else {
+        // Figure 8(d). S5 wins term 5 with S3 and S4, replaces E
+        // and commits its term-3 entry through its own new no-op.
+        drop pair(@s, 73i64, 5i32, 1i32, true);
+        for (int32:i in 3i32..4i32) { drop link(@s, 73i64, 5i32, i, true); }
+        drop pair(@s, 78i64, 5i32, 2i32, true);
+    }
+    pass s;
+};
+
 async func:scenario = int32(uint8:key) {
-    if (key == ('8' => uint8)) {
+    if (key == ('8' => uint8) || key == ('e' => uint8) || key == ('d' => uint8)) {
         SimConfig:conf = raw config(5i32, 115i64, 3435i64, false);
         conf.node_cfg.election_ms = 100i64;
         conf.node_cfg.request_ms = 40i64;
-        List<SimAction>:script = raw figure_eight();
+        List<SimAction>:script = raw list_init::<SimAction>(0i64);
+        if (key == ('8' => uint8)) {
+            script = raw truncated_then_committed();
+        } else {
+            conf.node_cfg.limits.max_batch = 1i32;
+            script = raw figure_eight(key == ('e' => uint8));
+        }
         SimReport:r = relay await run_script(move(conf), move(script));
         relay seam_int(82i64);
         relay seam_int(r.ticks_run);

@@ -251,7 +251,10 @@ struct:Status = {
     EntryKind:change;
     int64:changed_at;
 };
-enum:Outcome = { Pending; Committed; Overwritten; Unknown; };
+enum:Outcome = { Pending; Committed; Overwritten; Unknown; Refused; };
+// Only a mark from this ticket's reply stream can decide it. For
+// R5 the term identifies the discarded entry, not its replacement.
+struct:Evidence = { int64:idx; int64:term; bool:replacement; };
 struct:Ticket = {
     Channel<SubmitResp, 3i32, 2i64>:reply;
     int32:from;
@@ -261,6 +264,7 @@ struct:Ticket = {
     EntryKind:kind;
     int32:target;
     Outcome:outcome;
+    Evidence:seen;
 };
 struct:Driver = {
     SimReport:report;
@@ -325,9 +329,47 @@ func:observe = NIL(Driver->:d, EventIn:e) never fails {
     pass NIL;
 };
 
-// The shell sends the immediate outcome even on refusal. Only
-// Appended creates an outstanding ticket. Final outcomes already in
-// the channel at the last ack belong to this barrier.
+func:note_evidence = NIL(Driver->:d, int64:i, Evidence:e) never fails {
+    // A second observation cannot supersede the first decision.
+    if (d.tickets[i].seen.idx == 0i64) { d.tickets[i].seen = e; }
+    pass NIL;
+};
+
+func:proves_overwrite = bool(Ticket:t, int64:idx) never fails {
+    if (idx <= 0i64 || idx != t.idx || t.seen.idx != idx) { pass false; }
+    if (t.seen.replacement) { pass t.seen.term == t.term; }
+    pass t.seen.term != t.term;
+};
+
+// The simulator build inserts a typed observation before the shell
+// resolves the ticket (see observe.sh). An ordinary §5 endpoint has
+// no such evidence. An unsupported Overwritten fails closed.
+async func:poll_reply = NIL(Driver->:d, int64:i) {
+    Channel<SubmitResp, 3i32, 2i64>:ch = d.tickets[i].reply;
+    while (d.tickets[i].outcome == Outcome.Pending) unbounded {
+        Result<SubmitResp>:r = await ch.recv(raw duration_ms(0i64));
+        if (r.is_error) {
+            if (r.err != DeadlineExceeded) { fail r.err; }
+            pass NIL;
+        }
+        SubmitResp:resp = r.value;
+        pick (resp) {
+            // SIM_OBSERVATION
+            (SubmitResp.Committed(idx)) {
+                if (idx != d.tickets[i].idx) { drop reject(d, LOST); }
+                d.tickets[i].outcome = Outcome.Committed;
+            },
+            (SubmitResp.Overwritten(idx)) {
+                if (!raw proves_overwrite(d.tickets[i], idx)) { drop reject(d, FALSE_OVERWRITTEN); }
+                d.tickets[i].outcome = Outcome.Overwritten;
+            },
+            (SubmitResp.Unknown(idx)) { d.tickets[i].outcome = Outcome.Unknown; },
+            (*) { drop reject(d, FALSE_OVERWRITTEN); pass NIL; }
+        }
+    }
+    pass NIL;
+};
+
 async func:drain = NIL(Driver->:d) {
     // Only poll unresolved channels. Walk backwards so filling a
     // hole from the tail never skips an unexamined channel.
@@ -335,27 +377,28 @@ async func:drain = NIL(Driver->:d) {
     while (j > 0i64) decreases j {
         j = j - 1i64;
         int64:i = d.open_tickets[j];
-        Channel<SubmitResp, 3i32, 2i64>:ch = d.tickets[i].reply;
-        Result<SubmitResp>:r = await ch.recv(raw duration_ms(0i64));
-        if (r.is_error) {
-            if (r.err != DeadlineExceeded) { fail r.err; }
-        } else {
-            SubmitResp:resp = r.value;
+        relay await poll_reply(d, i);
+        if (d.tickets[i].outcome != Outcome.Pending) {
             // The pin's list_swap_remove provenance refusal also
             // reaches this aggregate (see NOTES.md).
             int64:last = d.open_tickets[d.open_tickets.count - 1i64];
             d.open_tickets[j] = last;
             discard(raw list_pop(@d.open_tickets));
-            pick (resp) {
-                (SubmitResp.Committed(idx)) {
-                    if (idx != d.tickets[i].idx) { drop reject(d, LOST); }
-                    d.tickets[i].outcome = Outcome.Committed;
-                },
-                (SubmitResp.Overwritten(idx)) { d.tickets[i].outcome = Outcome.Overwritten; },
-                (SubmitResp.Unknown(idx)) { d.tickets[i].outcome = Outcome.Unknown; },
-                (*) { #unreachable(); }
-            }
         }
+    }
+    pass NIL;
+};
+
+// After the joins even a late second final is visible. Check every
+// channel once, including those retired by an immediate refusal.
+async func:finish_replies = NIL(Driver->:d) {
+    relay await drain(d);
+    for (int64:i in 0i64...d.tickets.count) {
+        Channel<SubmitResp, 3i32, 2i64>:ch = d.tickets[i].reply;
+        Result<SubmitResp>:extra = await ch.recv(raw duration_ms(0i64));
+        if (extra.is_error) {
+            if (extra.err != DeadlineExceeded) { fail extra.err; }
+        } else { drop reject(d, FALSE_OVERWRITTEN); }
     }
     pass NIL;
 };
@@ -421,16 +464,20 @@ async func:command = NIL(Driver->:d, NodeEndpoints:ep, int32:id,
     relay await ep.inbox.send(NodeMsg.Submit(Submit{ entry: move(copy), reply: ch }),
                               raw duration_ms(60000i64));
     SubmitResp:resp = relay await ch.recv(raw duration_ms(60000i64));
+    Ticket:t = Ticket{ reply: ch, from: id, idx: 0i64, term: term,
+        id: e.id, kind: e.kind, target: e.node, outcome: Outcome.Refused,
+        seen: Evidence{ idx: 0i64, term: 0i64, replacement: false } };
     pick (resp) {
         (SubmitResp.Appended(idx)) {
-            int64:i = d.tickets.count;
-            drop list_push(@d.open_tickets, i);
-            drop list_push(@d.tickets, Ticket{ reply: ch, from: id, idx: idx,
-                term: term, id: e.id, kind: e.kind, target: e.node,
-                outcome: Outcome.Pending });
+            drop list_push(@d.open_tickets, d.tickets.count);
+            t.idx = idx;
+            t.outcome = Outcome.Pending;
         },
-        (*) { }
+        (SubmitResp.RefusedNotLeader(known)) { },
+        (SubmitResp.RefusedCfgBusy, SubmitResp.RefusedBadCfg, SubmitResp.RefusedOverLimit) { },
+        (*) { drop reject(d, FALSE_OVERWRITTEN); }
     }
+    drop list_push(@d.tickets, t);
     pass NIL;
 };
 
@@ -596,7 +643,10 @@ async func:run_ticks = NIL(SimConfig->:sc, List<SimAction>->:script, bool:auto_s
     int64:idle = 0i64;
     int64:t = 0i64;
     // The configured budget bounds virtual time, even on a partition.
-    while (t < sc.ticks && d.report.ok) decreases sc.ticks - t {
+    // Keep collecting history after a bad reply. In particular the
+    // Figure 8 control must still reach the subsequent apply.
+    while (t < sc.ticks && (d.report.ok || d.report.fail_code == FALSE_OVERWRITTEN))
+        decreases sc.ticks - t {
         int32:host = raw leader(d);
         for (int64:i in 0i64...d.nodes.count) {
             int32:target = (i =>! int32) + 1i32;
@@ -803,6 +853,7 @@ async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script,
         relay await spawn_and_run(0i32, @sc, @script, auto_submit, p, @eps, @stores, @lifes, @d);
     }
     // All joins have completed. No incarnation can mutate an image.
+    relay await finish_replies(@d);
     CheckMsg?:violation = raw false_overwrite(@d);
     if (violation != NIL) {
         CheckMsg:check = violation ??! Unreachable;
