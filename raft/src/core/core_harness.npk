@@ -1,0 +1,430 @@
+// Copyright (c) 2013, Willem-Hendrik Thiart
+// SPDX-License-Identifier: BSD-3-Clause
+// Synchronous adaptations of the willemt/raft CuTest fixture shape,
+// extended for the corrected rules and the modeled durability boundary.
+mod:core_harness;
+use "./raft_core.npk".*;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+
+error:UnexpectedError;
+
+func:limits = Limits() never fails {
+    pass Limits{ max_batch: 3i32, max_payload: 8i64, max_snapshot: 128i64, max_nodes: 6i32 };
+};
+
+func:members = List<Member>(int32:voters, int32:count) never fails {
+    List<Member>:ms = raw list_init::<Member>(count => int64);
+    for (int32:i in 1i32..count) {
+        bool:voting = i <= voters;
+        drop list_push(@ms, Member{ id: i, voting: voting, active: true,
+            voting_committed: voting, addition_committed: true });
+    }
+    pass ms;
+};
+
+func:restart = Node(Store->:s, int32:self, int32:voters, int32:count) never fails {
+    Config:c = Config{ id: self, election_ms: 100i64, request_ms: 10i64,
+        seed: 67i64, limits: s.limits, bootstrap: raw members(voters, count) };
+    pass node_new(c, raw store_image(s)) ?! UnexpectedError;
+};
+
+func:effects = Effects() never fails {
+    pass Effects{ send: raw list_init::<Envelope>(0i64), sm: raw list_init::<SmIn>(0i64),
+        events: raw list_init::<EventIn>(0i64), committed: raw list_init::<int64>(0i64),
+        overwritten: raw list_init::<int64>(0i64) };
+};
+
+func:entry = Entry(int64:t, int64:id, EntryKind:k, int32:target) never fails {
+    pass Entry{ term: t, id: id, kind: k, node: target, data: buffer_new(0i64) };
+};
+
+func:offer = NIL(Store->:s, move Entry:e) never fails {
+    discard(store_offer(s, @e, s.base + s.entries.count + 1i64) ?! UnexpectedError);
+    pass NIL;
+};
+
+func:tick = Effects(Node->:n, Store->:s, int64:ms) never fails {
+    Effects:f = raw effects();
+    discard(node_on_tick(n, s, ms, @f) ?! UnexpectedError);
+    pass f;
+};
+
+func:message = Envelope(int32:from, int32:to, move PeerMsg:m) never fails {
+    pass Envelope{ from: from, to: to, msg: move(m) };
+};
+
+func:deliver = Effects(Node->:n, Store->:s, int32:from, move PeerMsg:m) never fails {
+    Effects:f = raw effects();
+    discard(node_on_peer(n, s, raw message(from, n.self_id, move(m)), @f) ?! UnexpectedError);
+    pass f;
+};
+
+func:request_vote = PeerMsg(int64:term, int32:who) never fails {
+    pass PeerMsg.RequestVote(RequestVote{ term: term, candidate: who, last_idx: 0i64, last_term: 0i64 });
+};
+
+func:vote_reply = PeerMsg(int64:term, bool:granted) never fails {
+    pass PeerMsg.RequestVoteResp(RequestVoteResp{ term: term, granted: granted });
+};
+
+func:append = PeerMsg(int64:t, int64:prev, int64:term, int64:commit, move buffer:b) never fails {
+    pass PeerMsg.AppendEntries(AppendEntries{ term: t, leader: 2i32,
+        prev_idx: prev, prev_term: term, leader_commit: commit, entries: move(b) });
+};
+
+func:one = buffer(move Entry:e) never fails {
+    List<Entry>:batch = raw list_init::<Entry>(1i64);
+    drop list_push(@batch, move(e));
+    pass raw entries_pack(@batch);
+};
+
+func:append_reply = PeerMsg(int64:term, bool:success, int64:last, int64:first) never fails {
+    pass PeerMsg.AppendEntriesResp(AppendEntriesResp{ term: term, success: success,
+        current_idx: last, first_idx: first });
+};
+
+func:put_snapshot = NIL(Store->:s, int64:point, int64:term, int32:voters, int32:count) never fails {
+    discard(store_save_snapshot(s, point, term, raw members(voters, count),
+        buffer_new(1i64), false) ?! UnexpectedError);
+    pass NIL;
+};
+
+// TestRaft_server_add_node_makes_non_voting_node_voting and
+// TestRaft_server_add_node_with_already_existing_id_is_not_allowed.
+func:static_membership = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s, 1i32, 1i32, 2i32);
+    if (!(node_add_peer(@n, 2i32, false, true) ?! UnexpectedError)) { pass 1i32; }
+    if (node_add_peer(@n, 2i32, false, true) ?! UnexpectedError) { pass 2i32; }
+    if (node_add_peer(@n, 3i32, true, true) ?! UnexpectedError) { pass 3i32; }
+    for (int32:id in 3i32..6i32) {
+        if (!(node_add_peer(@n, id, false, false) ?! UnexpectedError)) { pass 4i32; }
+    }
+    Result<bool>:r = node_add_peer(@n, 7i32, false, false);
+    if (!r.is_error) { pass 5i32; }
+    if (r.err != OverLimit || n.peers.count != 6i64) { pass 6i32; }
+    if (node_add_peer(@n, 6i32, false, false) ?! UnexpectedError) { pass 7i32; }
+    Peer:p = raw node_peer(@n, 2i32);
+    if (!p.voting || !p.voting_committed || !p.active) { pass 8i32; }
+    pass 0i32;
+};
+
+// TestRaft_server_election_timeout_does_promote_us_to_leader_if_there_is_only_1_voting_node
+// and TestRaft_server_recv_entry_auto_commits_if_we_are_the_only_node.
+// R6 inserts a no-op at 1, shifting the C command's index from 1 to 2.
+func:single_voter = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s, 1i32, 1i32, 1i32);
+    n.election_rand = 60i64;
+    Effects:early = raw tick(@n, @s, 59i64);
+    if (early.send.count != 0i64 || n.state != NodeState.Follower || s.term != 0i64) { pass 1i32; }
+    Effects:won = raw tick(@n, @s, 1i64);
+    if (n.state != NodeState.Leader || s.term != 1i64 || s.vote != 1i32 ||
+        s.entries.count != 1i64 || s.entries[0i64].kind != EntryKind.NoOp ||
+        n.commit_idx != 1i64 || n.last_applied != 1i64 || won.sm.count != 1i64 ||
+        won.committed.count != 1i64 || won.send.count != 0i64) { pass 2i32; }
+    Effects:f = raw effects();
+    SubmitResp:r = node_on_submit(@n, @s, raw entry(0i64, 11i64, EntryKind.Normal, 0i32), @f) ?! UnexpectedError;
+    pick (r) {
+        (SubmitResp.Appended(idx)) { if (idx != 2i64) { pass 3i32; } },
+        (*) { pass 4i32; }
+    }
+    if (s.entries[1i64].id != 11i64 || n.commit_idx != 2i64 ||
+        f.committed.count != 1i64 || n.last_applied != 1i64) { pass 5i32; }
+    Effects:later = raw tick(@n, @s, 0i64);
+    if (later.sm.count != 1i64 || n.last_applied != 2i64) { pass 6i32; }
+    pick (later.sm[0i64].msg) {
+        (SmMsg.Apply(a)) { if (a.idx != 2i64 || a.entry.id != 11i64) { pass 7i32; } },
+        (*) { pass 8i32; }
+    }
+    pass 0i32;
+};
+
+// TestRaft_server_recv_requestvote_response_dont_increase_votes_for_me_when_not_granted,
+// its unequal-term case and its increase_votes_for_me case.
+func:election_votes = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s, 1i32, 4i32, 5i32);
+    Effects:f = raw tick(@n, @s, n.election_rand);
+    if (f.send.count != 3i64 || n.state != NodeState.Candidate || s.vote != 1i32) { pass 1i32; }
+    Effects:absent = raw deliver(@n, @s, 5i32, raw vote_reply(1i64, true));
+    discard(raw deliver(@n, @s, 3i32, raw vote_reply(0i64, true)));
+    discard(raw deliver(@n, @s, 3i32, raw vote_reply(1i64, false)));
+    discard(raw deliver(@n, @s, 2i32, raw vote_reply(1i64, true)));
+    discard(raw deliver(@n, @s, 2i32, raw vote_reply(1i64, true)));
+    if (n.state != NodeState.Candidate || s.entries.count != 0i64 || absent.send.count != 0i64) { pass 2i32; }
+    Effects:won = raw deliver(@n, @s, 3i32, raw vote_reply(1i64, true));
+    if (n.state != NodeState.Leader || won.send.count != 4i64 ||
+        s.entries.count != 1i64 || n.commit_idx != 0i64) { pass 3i32; }
+    for (int64:i in 0i64...won.send.count) {
+        if (won.send[i].from != 1i32 || won.send[i].to == 1i32) { pass 4i32; }
+        pick (won.send[i].msg) {
+            (PeerMsg.AppendEntries(a)) {
+                if (a.prev_idx != 0i64 || a.prev_term != 0i64) { pass 5i32; }
+                List<Entry>:es = entries_unpack(a.entries) ?! UnexpectedError;
+                if (es.count != 1i64 || es[0i64].kind != EntryKind.NoOp) { pass 6i32; }
+            },
+            (*) { pass 7i32; }
+        }
+    }
+    pass 0i32;
+};
+
+// TestRaft_server_recv_requestvote_reset_timeout. A replay of the same
+// ballot uses the already durable vote and leaves the failure arm pending.
+func:vote_retry = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    Effects:first = raw deliver(@n, @s, 2i32, raw request_vote(2i64, 2i32));
+    if (first.send.count != 1i64 || s.term != 2i64 || s.vote != 2i32) { pass 1i32; }
+    n.timeout_elapsed = 55i64;
+    drop store_fail_after(@s, 0i64);
+    Effects:again = raw deliver(@n, @s, 2i32, raw request_vote(2i64, 2i32));
+    if (again.send.count != 1i64 || n.timeout_elapsed != 0i64 || s.fail_after != 0i64) { pass 2i32; }
+    pick (again.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(v)) { if (!v.granted || v.term != 2i64) { pass 3i32; } },
+        (*) { pass 4i32; }
+    }
+    Effects:f = raw effects();
+    Result<NIL>:r = node_on_peer(@n, @s, raw message(3i32, 1i32, raw request_vote(3i64, 3i32)), @f);
+    if (!r.is_error) { pass 5i32; }
+    if (r.err != StoreFailed || s.term != 2i64 || s.vote != 2i32 ||
+        n.current_term != 2i64 || n.voted_for != 2i32 || f.send.count != 0i64) { pass 6i32; }
+    pass 0i32;
+};
+
+func:quorum = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop offer(@s, raw entry(6i64, 11i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(6i64, 22i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(7i64, 0i64, EntryKind.NoOp, 0i32));
+    Node:n = raw restart(@s, 1i32, 4i32, 5i32);
+    n.state = NodeState.Leader;
+    n.leader = 1i32;
+    Effects:back = raw deliver(@n, @s, 2i32, raw append_reply(7i64, false, 1i64, 1i64));
+    Peer:lagged = raw node_peer(@n, 2i32);
+    if (lagged.next_idx != 2i64 || back.send.count != 1i64) { pass 1i32; }
+    pick (back.send[0i64].msg) {
+        (PeerMsg.AppendEntries(a)) { if (a.prev_idx != 1i64 || a.prev_term != 6i64) { pass 2i32; } },
+        (*) { pass 3i32; }
+    }
+    discard(raw deliver(@n, @s, 3i32, raw append_reply(7i64, true, 2i64, 1i64)));
+    discard(raw deliver(@n, @s, 4i32, raw append_reply(7i64, true, 2i64, 1i64)));
+    discard(raw deliver(@n, @s, 5i32, raw append_reply(7i64, true, 3i64, 1i64)));
+    if (n.commit_idx != 0i64) { pass 4i32; }
+    discard(raw deliver(@n, @s, 3i32, raw append_reply(7i64, false, 1i64, 1i64)));
+    Peer:late = raw node_peer(@n, 3i32);
+    if (late.match_idx != 2i64 || late.next_idx != 3i64) { pass 5i32; }
+    discard(raw deliver(@n, @s, 2i32, raw append_reply(7i64, true, 3i64, 2i64)));
+    if (n.commit_idx != 0i64) { pass 6i32; }
+    Effects:won = raw deliver(@n, @s, 3i32, raw append_reply(7i64, true, 3i64, 3i64));
+    if (n.commit_idx != 3i64 || won.committed.count != 3i64 ||
+        won.committed[0i64] != 1i64 || won.committed[2i64] != 3i64 || n.last_applied != 0i64) { pass 7i32; }
+    pass 0i32;
+};
+
+// A failed second pop leaves the first durable deletion applied to the
+// volatile membership as well. The retained Demote is still in flight.
+func:partial_pop = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 5i64) ?! UnexpectedError);
+    drop offer(@s, raw entry(3i64, 22i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(4i64, 0i64, EntryKind.Demote, 3i32));
+    drop offer(@s, raw entry(5i64, 0i64, EntryKind.AddNonVoting, 4i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    drop store_fail_after(@s, 1i64);
+    Effects:f = raw effects();
+    Result<NIL>:r = node_on_peer(@n, @s, raw message(2i32, 1i32, raw append(5i64, 1i64, 3i64,
+        1i64, raw one(raw entry(5i64, 31i64, EntryKind.Normal, 0i32)))), @f);
+    if (!r.is_error) { pass 1i32; }
+    if (r.err != StoreFailed || f.send.count != 0i64 || s.entries.count != 2i64 ||
+        n.log.entries.count != 2i64 || n.cfg_change_idx != 2i64) { pass 2i32; }
+    Peer:learner = raw node_peer(@n, 4i32);
+    Peer:demoted = raw node_peer(@n, 3i32);
+    if (learner.id != 0i32 || demoted.voting) { pass 3i32; }
+    Effects:retry = raw deliver(@n, @s, 2i32, raw append(5i64, 1i64, 3i64, 1i64,
+        raw one(raw entry(5i64, 31i64, EntryKind.Normal, 0i32))));
+    Peer:restored = raw node_peer(@n, 3i32);
+    if (!restored.voting || !restored.voting_committed || n.cfg_change_idx != 0i64 ||
+        retry.overwritten.count != 1i64 || retry.overwritten[0i64] != 2i64 ||
+        s.entries[1i64].id != 31i64) { pass 4i32; }
+    pass 0i32;
+};
+
+// R1. A success reports the matched prefix, so a stale suffix cannot
+// be credited to the leader's quorum after loss or reordering.
+func:match_reply = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop offer(@s, raw entry(6i64, 11i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(6i64, 22i64, EntryKind.Normal, 0i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    Effects:f = raw deliver(@n, @s, 2i32, raw append(7i64, 1i64, 6i64, 2i64, buffer_new(0i64)));
+    if (n.commit_idx != 1i64 || s.entries.count != 2i64 || f.send.count != 1i64) { pass 1i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.AppendEntriesResp(a)) {
+            if (!a.success || a.current_idx != 1i64 || a.first_idx != 2i64) { pass 2i32; }
+        },
+        (*) { pass 3i32; }
+    }
+    pass 0i32;
+};
+
+// TestRaft_leader_snapshot_end_fails_if_snapshot_not_in_progress and
+// TestRaft_leader_snapshot_end_succeeds_if_log_compacted, with the
+// snapshot request and saved members both describing the R2 point.
+func:as_of_snapshot = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop offer(@s, raw entry(7i64, 11i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(7i64, 0i64, EntryKind.Demote, 3i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    n.commit_idx = 1i64;
+    Effects:f = raw effects();
+    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(0i64) }, @f) ?! UnexpectedError) { pass 1i32; }
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! UnexpectedError) || f.sm.count != 2i64) { pass 2i32; }
+    pick (f.sm[1i64].msg) {
+        (SmMsg.SnapReq(req)) {
+            List<Member>:ms = members_unpack(req.members) ?! UnexpectedError;
+            if (req.last_idx != 1i64 || ms.count != 3i64 || !ms[2i64].voting) { pass 3i32; }
+        },
+        (*) { pass 4i32; }
+    }
+    n.commit_idx = 2i64;
+    discard(raw tick(@n, @s, 0i64));
+    Effects:done = raw effects();
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(104i64) }, @done) ?! UnexpectedError)) {
+        pass 5i32;
+    }
+    if (s.snap_idx != 1i64 || n.log.base != 1i64 || s.snap_members.count != 3i64 ||
+        !s.snap_members[2i64].voting || n.last_applied != 2i64 ||
+        n.log.entries.count != 1i64 || n.cfg_change_idx != 0i64) { pass 6i32; }
+    Peer:demoted = raw node_peer(@n, 3i32);
+    if (demoted.voting || demoted.voting_committed) { pass 7i32; }
+    pass 0i32;
+};
+
+// TestRaft_follower_recv_appendentries_is_successful_when_previous_log_idx_equals_snapshot_last_idx.
+// The legal last index is also a valid previous index for a heartbeat.
+func:terminal_floor = int32() never fails {
+    int64:point = 9223372036854775807i64;
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 9i64) ?! UnexpectedError);
+    drop put_snapshot(@s, point, 8i64, 3i32, 3i32);
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    Effects:f = raw deliver(@n, @s, 2i32, raw append(9i64, point, 8i64, point, buffer_new(0i64)));
+    if (f.send.count != 1i64 || n.commit_idx != point) { pass 1i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.AppendEntriesResp(r)) { if (!r.success || r.current_idx != point) { pass 2i32; } },
+        (*) { pass 3i32; }
+    }
+    n.state = NodeState.Leader;
+    n.leader = 1i32;
+    n.peers[1i64].match_idx = point;
+    Effects:g = raw tick(@n, @s, 10i64);
+    if (g.send.count != 2i64) { pass 4i32; }
+    pick (g.send[0i64].msg) {
+        (PeerMsg.AppendEntries(a)) {
+            if (a.prev_idx != point || a.prev_term != 8i64 || a.entries.len != 0i64) { pass 5i32; }
+        },
+        (*) { pass 6i32; }
+    }
+    pick (g.send[1i64].msg) {
+        (PeerMsg.InstallSnapshot(a)) { if (a.last_idx != point || a.last_term != 8i64) { pass 7i32; } },
+        (*) { pass 8i32; }
+    }
+    pass 0i32;
+};
+
+func:oversize_higher_term = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    discard(persist_vote(@s, 2i32) ?! UnexpectedError);
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    Effects:f = raw effects();
+    Envelope:env = raw message(2i32, 1i32, raw append(8i64, 0i64, 0i64, 1i64,
+        raw one(Entry{ term: 8i64, id: 4i64, kind: EntryKind.Normal, node: 0i32, data: buffer_new(9i64) })));
+    Result<NIL>:r = node_on_peer(@n, @s, move(env), @f);
+    if (!r.is_error) { pass 1i32; }
+    if (r.err != OverLimit || n.current_term != 7i64 || s.term != 7i64 || s.vote != 2i32 ||
+        n.leader != 0i32 || f.send.count != 0i64 || f.events.count != 0i64) { pass 2i32; }
+    pass 0i32;
+};
+
+// A restored matching floor may be ahead of apply while still behind
+// commit. The retained committed suffix must apply after Restore.
+func:install_before_commit = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop offer(@s, raw entry(6i64, 11i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(7i64, 0i64, EntryKind.Demote, 3i32));
+    drop offer(@s, raw entry(7i64, 22i64, EntryKind.Normal, 0i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    n.commit_idx = 3i64;
+    List<Member>:ms = raw members(3i32, 3i32);
+    Effects:f = raw deliver(@n, @s, 2i32, PeerMsg.InstallSnapshot(InstallSnapshot{
+        term: 7i64, leader: 2i32, last_idx: 1i64, last_term: 6i64,
+        members: raw members_pack(@ms), data: buffer_new(3i64) }));
+    if (s.snap_idx != 1i64 || n.commit_idx != 3i64 || n.last_applied != 1i64 ||
+        n.cfg_change_idx != 2i64 || f.sm.count != 1i64 || f.committed.count != 0i64) { pass 1i32; }
+    pick (f.sm[0i64].msg) {
+        (SmMsg.Restore(r)) {
+            if (r.last_idx != 1i64 || r.last_term != 6i64 || r.data.len != 3i64) { pass 2i32; }
+        },
+        (*) { pass 3i32; }
+    }
+    Effects:g = raw tick(@n, @s, 0i64);
+    if (g.sm.count != 2i64 || n.cfg_change_idx != 0i64 || n.last_applied != 3i64 ||
+        s.entries.count != 2i64 || n.log.entries.count != 2i64) { pass 4i32; }
+    Peer:p = raw node_peer(@n, 3i32);
+    if (p.voting || p.voting_committed) { pass 5i32; }
+    pass 0i32;
+};
+
+func:nonvoters = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:learner = raw restart(@s, 2i32, 1i32, 2i32);
+    Effects:quiet = raw tick(@learner, @s, learner.election_rand);
+    if (s.term != 0i64 || learner.state != NodeState.Follower || quiet.send.count != 0i64) { pass 1i32; }
+    Effects:f = raw deliver(@learner, @s, 1i32, raw request_vote(2i64, 1i32));
+    if (s.term != 2i64 || s.vote != -1i32 || f.send.count != 1i64) { pass 2i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(r)) { if (r.granted || r.term != 2i64) { pass 3i32; } },
+        (*) { pass 4i32; }
+    }
+    Node:joining = raw restart(@s, 5i32, 1i32, 2i32);
+    Effects:g = raw tick(@joining, @s, joining.election_rand);
+    if (s.term != 2i64 || joining.state != NodeState.Follower || g.send.count != 0i64) { pass 5i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    uint8:key = argv[1i64].ptr[0i64];
+    if (key == ('m' => uint8)) { exit raw static_membership(); }
+    if (key == ('s' => uint8)) { exit raw single_voter(); }
+    if (key == ('e' => uint8)) { exit raw election_votes(); }
+    if (key == ('v' => uint8)) { exit raw vote_retry(); }
+    if (key == ('q' => uint8)) { exit raw quorum(); }
+    if (key == ('p' => uint8)) { exit raw partial_pop(); }
+    if (key == ('r' => uint8)) { exit raw match_reply(); }
+    if (key == ('a' => uint8)) { exit raw as_of_snapshot(); }
+    if (key == ('f' => uint8)) { exit raw terminal_floor(); }
+    if (key == ('o' => uint8)) { exit raw oversize_higher_term(); }
+    if (key == ('i' => uint8)) { exit raw install_before_commit(); }
+    if (key == ('n' => uint8)) { exit raw nonvoters(); }
+    exit 99i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (UnexpectedError) { exit 200i32; },
+        (BadConfig, OverLimit, LogRange, StoreFailed, Malformed) { exit 201i32; },
+        (HeapOom, HeapBadRequest, StackExhausted, OutOfBounds, IntOverflow, DivByZero,
+         DivOverflow, WildLeak, DecreasesViolated, LimitViolated, Unreachable, MachineFault) { exit 202i32; },
+        (*) { exit 203i32; }
+    }
+    exit 203i32;
+};

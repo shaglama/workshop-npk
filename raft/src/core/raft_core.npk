@@ -1,0 +1,889 @@
+// Copyright (c) 2013, Willem-Hendrik Thiart
+// SPDX-License-Identifier: BSD-3-Clause
+// Ported from willemt/raft's raft_server.c, raft_node.c and
+// raft_server_properties.c, with the corrections in INTERFACES.md §4.
+mod:raft_core;
+use "../common/raft_common.npk".*;
+use "../log/raft_log.npk".*;
+use "../store/raft_store.npk".*;
+
+pub enum:NodeState = { Follower; Candidate; Leader; };
+
+pub struct:Peer = {
+    int32:id;
+    int64:next_idx;
+    int64:match_idx;
+    bool:voting;
+    bool:active;
+    bool:voting_committed;
+    bool:addition_committed;
+    bool:has_sufficient_log;
+    bool:voted_for_me;
+    int64:snap_sent_idx;
+    int64:snap_age_ms;
+};
+
+pub struct:Node = {
+    int64:current_term;
+    int32:voted_for;
+    NodeState:state;
+    int32:leader;
+    Log:log;
+    int64:commit_idx;
+    int64:last_applied;
+    int64:timeout_elapsed;
+    int64:election_timeout;
+    int64:election_rand;
+    int64:request_timeout;
+    List<Peer>:peers;
+    int32:self_id;
+    int64:cfg_change_idx;
+    bool:snapshot_in_progress;
+    int64:snap_idx;
+    int64:snap_term;
+    Rng:rng;
+    // Membership at log.base, from bootstrap or the durable snapshot.
+    // The live log supplies all changes above this checkpoint.
+    List<Member>:base_members;
+};
+
+fixed int64:LAST_INDEX = 9223372036854775807i64;
+fixed int64:MEMBER_BYTES = 8i64;
+
+fixed int32:LOG_CANDIDATE = 1i32;
+fixed int32:LOG_LEADER = 2i32;
+fixed int32:LOG_FOLLOWER = 3i32;
+fixed int32:LOG_VOTE_GRANTED = 4i32;
+fixed int32:LOG_VOTE_REFUSED = 5i32;
+fixed int32:LOG_APPEND_REFUSED = 6i32;
+fixed int32:LOG_TRUNCATED = 7i32;
+fixed int32:LOG_SNAPSHOT_SAVED = 8i32;
+fixed int32:LOG_SNAPSHOT_INSTALLED = 9i32;
+fixed int32:LOG_SNAPSHOT_OVERSIZE = 10i32;
+
+func:min_index = int64(int64:a, int64:b) never fails {
+    pass is (a < b) : a : b;
+};
+
+func:max_index = int64(int64:a, int64:b) never fails {
+    pass is (a > b) : a : b;
+};
+
+// The last index remains a usable heartbeat/snapshot point after the log
+// reaches it. Peer.next_idx saturates there; match_idx distinguishes a
+// confirmed last entry from one that still needs to be sent.
+func:next_index = int64(int64:idx) never fails {
+    if (idx == LAST_INDEX) { pass idx; }
+    pass idx + 1i64;
+};
+
+func:elapsed = int64(int64:prior, int64:ms) never fails {
+    if (ms <= 0i64) { pass prior; }
+    if (prior > LAST_INDEX - ms) { pass LAST_INDEX; }
+    pass prior + ms;
+};
+
+func:peer_index = int64(List<Peer>->:ps, int32:id) never fails {
+    for (int64:i in 0i64...ps.count) {
+        if ((<-ps)[i].id == id) { pass i; }
+    }
+    pass -1i64;
+};
+
+func:new_peer = Peer(Member:m, int64:next) never fails {
+    pass Peer{ id: m.id, next_idx: next, match_idx: 0i64,
+               voting: m.voting, active: m.active,
+               voting_committed: m.voting_committed, addition_committed: m.addition_committed,
+               has_sufficient_log: false, voted_for_me: false, snap_sent_idx: 0i64, snap_age_ms: 0i64 };
+};
+
+func:member_of = Member(Peer:p) never fails {
+    pass Member{ id: p.id, voting: p.voting, active: p.active,
+                 voting_committed: p.voting_committed, addition_committed: p.addition_committed };
+};
+
+func:member_copies = List<Member>(List<Member>:ms) never fails {
+    List<Member>:out = raw list_init::<Member>(ms.count);
+    for (int64:i in 0i64...ms.count) { drop list_push(@out, ms[i]); }
+    pass out;
+};
+
+func:static_member = Member(int32:id, bool:voting) never fails {
+    pass Member{ id: id, voting: voting, active: true,
+                 voting_committed: voting, addition_committed: true };
+};
+
+func:is_config = bool(EntryKind:k) never fails {
+    pass k == EntryKind.AddNonVoting || k == EntryKind.AddVoting ||
+         k == EntryKind.Demote || k == EntryKind.Remove;
+};
+
+func:is_voting_change = bool(EntryKind:k) never fails {
+    pass k == EntryKind.AddVoting || k == EntryKind.Demote;
+};
+
+// Apply the configuration immediately on append. A pending Remove marks
+// the record inactive; apply removes it, and truncation can restore it.
+// An inactive id may reappear during replay of a remove/rejoin sequence.
+func:append_membership = bool(List<Peer>->:ps, EntryKind:k, int32:id, int64:next) never fails {
+    int64:i = raw peer_index(ps, id);
+    if (k == EntryKind.AddNonVoting || k == EntryKind.AddVoting) {
+        if (i < 0i64 || !(<-ps)[i].active) {
+            Peer:p = raw new_peer(Member{ id: id, voting: k == EntryKind.AddVoting, active: true,
+                voting_committed: false, addition_committed: false }, next);
+            if (i < 0i64) { drop list_push(ps, p); }
+            else { (<-ps)[i] = p; }
+            pass true;
+        }
+        if (k == EntryKind.AddVoting) { (<-ps)[i].voting = true; }
+    } else if (i >= 0i64) {
+        if (k == EntryKind.Demote) { (<-ps)[i].voting = false; }
+        else if (k == EntryKind.Remove) {
+            (<-ps)[i].voting = false;
+            (<-ps)[i].active = false;
+        }
+    }
+    pass false;
+};
+
+func:apply_membership = NIL(List<Peer>->:ps, EntryKind:k, int32:id) never fails {
+    int64:i = raw peer_index(ps, id);
+    if (i < 0i64) { pass NIL; }
+    if (k == EntryKind.AddNonVoting || k == EntryKind.AddVoting) {
+        (<-ps)[i].addition_committed = true;
+        if (k == EntryKind.AddVoting) { (<-ps)[i].voting_committed = true; }
+    } else if (k == EntryKind.Demote) {
+        (<-ps)[i].voting_committed = false;
+        (<-ps)[i].has_sufficient_log = false;
+    } else if (k == EntryKind.Remove && !(<-ps)[i].active) {
+        for (int64:j in i...(ps.count - 1i64)) {
+            (<-ps)[j] = (<-ps)[j + 1i64];
+        }
+        discard(raw list_pop(ps));
+    }
+    pass NIL;
+};
+
+// Rebuild membership from the checkpoint, applying the prefix through
+// applied and replaying the remaining entries as appends only.
+func:membership_at = List<Peer>(Node->:n, int64:point, int64:applied) never fails {
+    List<Peer>:ps = raw list_init::<Peer>(n.base_members.count);
+    int64:next = raw next_index(raw log_current_idx(@n.log));
+    for (int64:i in 0i64...n.base_members.count) {
+        drop list_push(@ps, raw new_peer(n.base_members[i], next));
+    }
+    for (int64:i in 0i64...(point - n.log.base)) {
+        EntryKind:k = n.log.entries[i].kind;
+        if (raw is_config(k)) {
+            int32:id = n.log.entries[i].node;
+            discard(raw append_membership(@ps, k, id, next));
+            if (n.log.base + i + 1i64 <= applied) { drop apply_membership(@ps, k, id); }
+        }
+    }
+    pass ps;
+};
+
+func:replay_membership = NIL(Node->:n, bool:preserve_progress) never fails {
+    List<Peer>:ps = raw membership_at(n, raw log_current_idx(@n.log), n.last_applied);
+    if (preserve_progress) {
+        for (int64:i in 0i64...ps.count) {
+            int64:j = raw peer_index(@n.peers, ps[i].id);
+            if (j >= 0i64) {
+                Peer:prior = n.peers[j];
+                ps[i].next_idx = prior.next_idx;
+                ps[i].match_idx = prior.match_idx;
+                ps[i].has_sufficient_log = prior.has_sufficient_log && ps[i].active;
+                ps[i].voted_for_me = prior.voted_for_me;
+                ps[i].snap_sent_idx = prior.snap_sent_idx;
+                ps[i].snap_age_ms = prior.snap_age_ms;
+            }
+        }
+    }
+    n.peers = move(ps);
+    n.cfg_change_idx = 0i64;
+    int64:i = n.log.entries.count;
+    int64:applied = n.last_applied - n.log.base;
+    while (i > applied) decreases i - applied {
+        if (raw is_voting_change(n.log.entries[i - 1i64].kind)) {
+            n.cfg_change_idx = n.log.base + i;
+            break;
+        }
+        i = i - 1i64;
+    }
+    pass NIL;
+};
+
+func:snapshot_members = List<Member>(Node->:n, int64:point) never fails {
+    List<Peer>:ps = raw membership_at(n, point, point);
+    List<Member>:ms = raw list_init::<Member>(ps.count);
+    for (int64:i in 0i64...ps.count) {
+        if (ps[i].active) { drop list_push(@ms, raw member_of(ps[i])); }
+    }
+    pass ms;
+};
+
+func:reset_election_timer = NIL(Node->:n) never fails {
+    n.timeout_elapsed = 0i64;
+    int64:jitter = raw rng_below(@n.rng, n.election_timeout);
+    n.election_rand = raw elapsed(n.election_timeout, jitter);
+    pass NIL;
+};
+
+pub func:node_new = Node(Config:conf, move Store:img) {
+    if (conf.bootstrap.count > conf.limits.max_nodes => int64) { fail BadConfig; }
+    Config:checked = Config{ id: conf.id, election_ms: conf.election_ms,
+        request_ms: conf.request_ms, seed: conf.seed, limits: conf.limits,
+        bootstrap: raw member_copies(conf.bootstrap) };
+    relay config_check(@checked);
+    int64:term = img.term;
+    int32:vote = img.vote;
+    int64:point = 0i64;
+    int64:point_term = 0i64;
+    List<Member>:base_members = raw list_init::<Member>(0i64);
+    if (img.has_snapshot) {
+        point = img.snap_idx;
+        point_term = img.snap_term;
+        base_members = raw member_copies(img.snap_members);
+    } else {
+        for (int64:i in 0i64...checked.bootstrap.count) {
+            Member:m = checked.bootstrap[i];
+            checked.bootstrap[i] = raw static_member(m.id, m.voting);
+        }
+        base_members = move(checked.bootstrap);
+    }
+    Log:lg = Log{ entries: move(img.entries), base: point, base_term: point_term, limits: conf.limits };
+    Node:n = Node{ current_term: term, voted_for: vote, state: NodeState.Follower,
+        leader: 0i32, log: move(lg), commit_idx: point, last_applied: point,
+        timeout_elapsed: 0i64, election_timeout: conf.election_ms, election_rand: conf.election_ms,
+        request_timeout: conf.request_ms, peers: raw list_init::<Peer>(0i64), self_id: conf.id,
+        cfg_change_idx: 0i64, snapshot_in_progress: false, snap_idx: 0i64, snap_term: 0i64,
+        rng: raw rng_new(conf.seed), base_members: move(base_members) };
+    drop reset_election_timer(@n);
+    drop replay_membership(@n, false);
+    pass n;
+};
+
+pub func:node_add_peer = bool(Node->:n, int32:id, bool:self, bool:voting) {
+    if (id <= 0i32 || self != (id == n.self_id)) { pass false; }
+    int64:i = raw peer_index(@n.peers, id);
+    Member:m = raw static_member(id, voting);
+    if (i >= 0i64) {
+        if (!n.peers[i].active || n.peers[i].voting || !voting) { pass false; }
+        n.peers[i].voting = true;
+        n.peers[i].voting_committed = true;
+    } else {
+        relay limits_check_nodes(n.log.limits, n.peers.count + 1i64);
+        if (id > n.log.limits.max_nodes) { pass false; }
+        int64:next = raw next_index(raw log_current_idx(@n.log));
+        drop list_push(@n.peers, raw new_peer(m, next));
+    }
+    // Static edits belong to the base as well as the current configuration.
+    for (int64:j in 0i64...n.base_members.count) {
+        if (n.base_members[j].id == id) {
+            n.base_members[j] = m;
+            pass true;
+        }
+    }
+    drop list_push(@n.base_members, m);
+    pass true;
+};
+
+pub func:node_state = NodeState(Node->:n) never fails { pass n.state; };
+pub func:node_term = int64(Node->:n) never fails { pass n.current_term; };
+pub func:node_commit = int64(Node->:n) never fails { pass n.commit_idx; };
+pub func:node_last_applied = int64(Node->:n) never fails { pass n.last_applied; };
+pub func:node_leader = int32(Node->:n) never fails { pass n.leader; };
+
+pub func:node_peer = Peer(Node->:n, int32:id) never fails {
+    int64:i = raw peer_index(@n.peers, id);
+    if (i >= 0i64) { pass n.peers[i]; }
+    pass raw new_peer(Member{ id: 0i32, voting: false, active: false,
+        voting_committed: false, addition_committed: false }, 0i64);
+};
+
+pub func:node_is_voting = bool(Node->:n) never fails {
+    Peer:p = raw node_peer(n, n.self_id);
+    pass p.active && p.voting;
+};
+
+func:report = NIL(Effects->:fx, int32:self, Event:event) never fails {
+    drop list_push(@fx.events, EventIn{ from: self, event: event });
+    pass NIL;
+};
+
+func:send = NIL(Effects->:fx, int32:self, int32:to, move PeerMsg:msg) never fails {
+    drop list_push(@fx.send, Envelope{ from: self, to: to, msg: move(msg) });
+    pass NIL;
+};
+
+func:set_leader = NIL(Node->:n, int32:id, Effects->:fx) never fails {
+    if (n.leader != id) {
+        n.leader = id;
+        drop report(fx, n.self_id, Event.LeaderChanged(id, n.current_term));
+    }
+    pass NIL;
+};
+
+func:become_follower = NIL(Node->:n, int32:leader, Effects->:fx) never fails {
+    if (n.state != NodeState.Follower) {
+        n.state = NodeState.Follower;
+        drop reset_election_timer(n);
+        drop report(fx, n.self_id, Event.Log(LOG_FOLLOWER));
+    }
+    n.timeout_elapsed = 0i64;
+    drop set_leader(n, leader, fx);
+    pass NIL;
+};
+
+func:raise_term = NIL(Node->:n, Store->:s, int64:term) {
+    relay persist_term(s, term);
+    n.current_term = term;
+    n.voted_for = -1i32;
+    pass NIL;
+};
+
+func:observe_term = NIL(Node->:n, Store->:s, int64:term, Effects->:fx) {
+    if (term > n.current_term) {
+        relay raise_term(n, s, term);
+        drop become_follower(n, 0i32, fx);
+    }
+    pass NIL;
+};
+
+func:note_commit = NIL(Node->:n, int64:point, Effects->:fx) never fails {
+    while (n.commit_idx < point) decreases point - n.commit_idx {
+        n.commit_idx = n.commit_idx + 1i64;
+        drop list_push(@fx.committed, n.commit_idx);
+    }
+    pass NIL;
+};
+
+func:voter_count = int64(Node->:n) never fails {
+    int64:count = 0i64;
+    for (int64:i in 0i64...n.peers.count) {
+        if (n.peers[i].active && n.peers[i].voting) { count = count + 1i64; }
+    }
+    pass count;
+};
+
+func:record_append = NIL(Node->:n, Store->:s, move Entry:e, Effects->:fx) {
+    EntryKind:k = e.kind;
+    int32:id = e.node;
+    relay log_append(@n.log, s, move(e));
+    if (raw is_config(k)) {
+        int64:idx = raw log_current_idx(@n.log);
+        if (raw is_voting_change(k)) { n.cfg_change_idx = idx; }
+        if (raw append_membership(@n.peers, k, id, idx)) {
+            drop report(fx, n.self_id, Event.Membership(id, true));
+        }
+    }
+    pass NIL;
+};
+
+// Use the voters' match indexes as candidate commit points. The greatest
+// majority point subsumes lower candidates, and must belong to this term.
+func:advance_commit = NIL(Node->:n, Effects->:fx) {
+    int64:tail = raw log_current_idx(@n.log);
+    int64:point = n.commit_idx;
+    int64:majority = (raw voter_count(n)) / 2i64 + 1i64;
+    for (int64:i in 0i64...n.peers.count) {
+        if (!n.peers[i].active || !n.peers[i].voting) { continue; }
+        int64:candidate = n.peers[i].match_idx;
+        if (n.peers[i].id == n.self_id) { candidate = tail; }
+        if (candidate <= point || candidate > tail) { continue; }
+        int64:votes = 0i64;
+        for (int64:j in 0i64...n.peers.count) {
+            Peer:p = n.peers[j];
+            if (p.active && p.voting && (p.id == n.self_id || p.match_idx >= candidate)) {
+                votes = votes + 1i64;
+            }
+        }
+        if (votes >= majority) { point = candidate; }
+    }
+    if (point > n.commit_idx && (relay log_term_at(@n.log, point)) == n.current_term) {
+        drop note_commit(n, point, fx);
+    }
+    pass NIL;
+};
+
+func:clear_snapshot_send = NIL(Node->:n, int64:i) never fails {
+    n.peers[i].snap_sent_idx = 0i64;
+    n.peers[i].snap_age_ms = 0i64;
+    pass NIL;
+};
+
+// The common route for every AppendEntries sender, including retries.
+// Check before copying a snapshot and before packing a bounded batch.
+func:replicate_to = NIL(Node->:n, Store->:s, int64:i, Effects->:fx) {
+    Peer:p = n.peers[i];
+    int64:tail = raw log_current_idx(@n.log);
+    int64:next = raw min_index(raw max_index(1i64, p.next_idx), raw next_index(tail));
+    if (next <= n.log.base && p.snap_sent_idx == 0i64 && p.match_idx < n.log.base) {
+        buffer:members = raw members_pack(@s.snap_members);
+        buffer:data = raw buffer_copy(s.snap_data);
+        drop send(fx, n.self_id, p.id, PeerMsg.InstallSnapshot(InstallSnapshot{
+            term: n.current_term, leader: n.self_id, last_idx: s.snap_idx, last_term: s.snap_term,
+            members: move(members), data: move(data) }));
+        n.peers[i].snap_sent_idx = s.snap_idx;
+        n.peers[i].snap_age_ms = 0i64;
+        pass NIL;
+    }
+
+    int64:prev = next - 1i64;
+    buffer:packed = buffer_new(0i64);
+    if (p.snap_sent_idx != 0i64 && next <= n.log.base) {
+        prev = n.log.base;
+    } else if (next <= n.log.base || p.match_idx == LAST_INDEX) {
+        // The floor is already matched. At LAST_INDEX it has no successor.
+        prev = n.log.base;
+        if (p.match_idx == LAST_INDEX) { prev = tail; }
+    } else {
+        List<Entry>:batch = relay log_batch_copy(@n.log, next, n.log.limits.max_batch);
+        packed = raw entries_pack(@batch);
+    }
+    int64:term = relay log_term_at(@n.log, prev);
+    drop send(fx, n.self_id, p.id, PeerMsg.AppendEntries(AppendEntries{
+        term: n.current_term, leader: n.self_id, prev_idx: prev, prev_term: term,
+        leader_commit: n.commit_idx, entries: move(packed) }));
+    pass NIL;
+};
+
+func:replicate = NIL(Node->:n, Store->:s, bool:lagging_only, Effects->:fx) {
+    for (int64:i in 0i64...n.peers.count) {
+        Peer:p = n.peers[i];
+        if (p.id != n.self_id && p.active && (!lagging_only || p.next_idx <= n.log.base)) {
+            relay replicate_to(n, s, i, fx);
+        }
+    }
+    pass NIL;
+};
+
+func:become_leader = NIL(Node->:n, Store->:s, Effects->:fx) {
+    int64:next = raw next_index(raw log_current_idx(@n.log));
+    // Seed next_idx before the R6 no-op so the first round carries it.
+    relay log_append(@n.log, s, Entry{ term: n.current_term, id: 0i64,
+        kind: EntryKind.NoOp, node: 0i32, data: buffer_new(0i64) });
+    n.state = NodeState.Leader;
+    n.timeout_elapsed = 0i64;
+    for (int64:i in 0i64...n.peers.count) {
+        n.peers[i].next_idx = next;
+        n.peers[i].match_idx = 0i64;
+        n.peers[i].voted_for_me = false;
+        n.peers[i].has_sufficient_log = false;
+        drop clear_snapshot_send(n, i);
+    }
+    drop set_leader(n, n.self_id, fx);
+    drop report(fx, n.self_id, Event.Log(LOG_LEADER));
+    relay advance_commit(n, fx);
+    relay replicate(n, s, false, fx);
+    pass NIL;
+};
+
+func:election = NIL(Node->:n, Store->:s, Effects->:fx) {
+    int64:term = n.current_term + 1i64;
+    relay raise_term(n, s, term);
+    drop set_leader(n, 0i32, fx);
+    relay persist_vote(s, n.self_id);
+    n.voted_for = n.self_id;
+    n.state = NodeState.Candidate;
+    drop reset_election_timer(n);
+    drop report(fx, n.self_id, Event.Log(LOG_CANDIDATE));
+    if ((raw voter_count(n)) == 1i64) {
+        relay become_leader(n, s, fx);
+        pass NIL;
+    }
+    int64:last_idx = raw log_current_idx(@n.log);
+    int64:last_term = relay log_term_at(@n.log, last_idx);  // R3, including a fully compacted log.
+    for (int64:i in 0i64...n.peers.count) {
+        n.peers[i].voted_for_me = false;
+        Peer:p = n.peers[i];
+        if (p.id != n.self_id && p.active && p.voting) {
+            drop send(fx, n.self_id, p.id, PeerMsg.RequestVote(RequestVote{
+                term: term, candidate: n.self_id, last_idx: last_idx, last_term: last_term }));
+        }
+    }
+    pass NIL;
+};
+
+func:receive_vote = NIL(Node->:n, Store->:s, int32:from, RequestVote:r, Effects->:fx) {
+    relay observe_term(n, s, r.term, fx);
+    bool:granted = false;
+    Peer:candidate = raw node_peer(n, from);
+    if (r.term == n.current_term && r.candidate == from && candidate.active && candidate.voting &&
+        raw node_is_voting(n) && (n.voted_for == -1i32 || n.voted_for == from)) {
+        int64:last = raw log_current_idx(@n.log);
+        int64:last_term = relay log_term_at(@n.log, last);
+        granted = r.last_term > last_term || (r.last_term == last_term && r.last_idx >= last);
+        if (granted) {
+            if (n.voted_for != from) {
+                relay persist_vote(s, from);
+                n.voted_for = from;
+            }
+            n.timeout_elapsed = 0i64;
+        }
+    }
+    if (granted) { drop report(fx, n.self_id, Event.Log(LOG_VOTE_GRANTED)); }
+    else { drop report(fx, n.self_id, Event.Log(LOG_VOTE_REFUSED)); }
+    drop send(fx, n.self_id, from, PeerMsg.RequestVoteResp(RequestVoteResp{
+        term: n.current_term, granted: granted }));
+    pass NIL;
+};
+
+func:receive_vote_reply = NIL(Node->:n, Store->:s, int32:from, RequestVoteResp:r, Effects->:fx) {
+    relay observe_term(n, s, r.term, fx);
+    if (r.term != n.current_term || n.state != NodeState.Candidate || !r.granted ||
+        from == n.self_id || !(raw node_is_voting(n))) { pass NIL; }
+    int64:i = raw peer_index(@n.peers, from);
+    if (i < 0i64 || !n.peers[i].active || !n.peers[i].voting) { pass NIL; }
+    n.peers[i].voted_for_me = true;
+    int64:votes = 1i64;
+    for (int64:j in 0i64...n.peers.count) {
+        Peer:p = n.peers[j];
+        if (p.id != n.self_id && p.voting && p.active && p.voted_for_me) { votes = votes + 1i64; }
+    }
+    if (votes > (raw voter_count(n)) / 2i64) { relay become_leader(n, s, fx); }
+    pass NIL;
+};
+
+func:append_reply = NIL(Node->:n, Effects->:fx, int32:from, bool:ok, int64:point, int64:first) never fails {
+    if (!ok) { drop report(fx, n.self_id, Event.Log(LOG_APPEND_REFUSED)); }
+    drop send(fx, n.self_id, from, PeerMsg.AppendEntriesResp(AppendEntriesResp{
+        term: n.current_term, success: ok, current_idx: point, first_idx: first }));
+    pass NIL;
+};
+
+func:note_overwrite = NIL(Effects->:fx, int64:retained, int64:old_tail) never fails {
+    int64:i = retained;
+    while (i < old_tail) decreases old_tail - i {
+        i = i + 1i64;
+        drop list_push(@fx.overwritten, i);
+    }
+    pass NIL;
+};
+
+func:truncate = NIL(Node->:n, Store->:s, int64:idx, Effects->:fx) {
+    int64:old_tail = raw log_current_idx(@n.log);
+    Result<NIL>:deleted = log_delete_from(@n.log, s, idx);
+    int64:kept = raw log_current_idx(@n.log);
+    if (kept < old_tail) { drop replay_membership(n, true); }
+    if (deleted.is_error) { fail deleted.err; }
+    drop note_overwrite(fx, kept, old_tail);
+    drop report(fx, n.self_id, Event.Log(LOG_TRUNCATED));
+    pass NIL;
+};
+
+func:receive_append = NIL(Node->:n, Store->:s, int32:from, move AppendEntries:a, Effects->:fx) {
+    int64:encoded_len = a.entries.len;
+    relay limits_check_batch(n.log.limits, 0i64, encoded_len);
+    List<Entry>:batch = relay entries_unpack(a.entries);
+    relay limits_check_batch(n.log.limits, batch.count, encoded_len);
+    for (int64:i in 0i64...batch.count) {
+        relay limits_check_payload(n.log.limits, batch[i].data.len);
+        if (raw is_config(batch[i].kind)) {
+            int32:id = batch[i].node;
+            if (id <= 0i32 || id > n.log.limits.max_nodes) { fail Malformed; }
+        }
+    }
+    relay observe_term(n, s, a.term, fx);
+    int64:tail = raw log_current_idx(@n.log);
+    int64:first = raw next_index(n.log.base);
+    if (a.term < n.current_term) {
+        drop append_reply(n, fx, from, false, tail, first);
+        pass NIL;
+    }
+    drop become_follower(n, a.leader, fx);
+    if (a.prev_idx < n.log.base || a.prev_idx > tail ||
+        (relay log_term_at(@n.log, a.prev_idx)) != a.prev_term) {
+        drop append_reply(n, fx, from, false, tail, first);
+        pass NIL;
+    }
+    int64:matched = a.prev_idx;
+    for (int64:i in 0i64...batch.count) {
+        int64:idx = matched + 1i64;
+        if (idx <= tail) {
+            int64:term = relay log_term_at(@n.log, idx);
+            if (term == batch[i].term) {
+                matched = idx;
+                continue;
+            }
+            // A valid leader cannot conflict with a committed entry.
+            if (idx <= n.commit_idx) {
+                drop append_reply(n, fx, from, false, tail, first);
+                pass NIL;
+            }
+            relay truncate(n, s, idx, fx);
+        }
+        Entry:e = raw entry_clone(@batch[i]);
+        relay record_append(n, s, move(e), fx);
+        matched = idx;
+        tail = idx;
+    }
+    // R1. A successful response also reports only this proved prefix,
+    // since the leader will count it toward its own commit quorum.
+    drop note_commit(n, raw min_index(a.leader_commit, matched), fx);
+    drop append_reply(n, fx, from, true, matched, raw next_index(a.prev_idx));
+    pass NIL;
+};
+
+func:sufficient_logs = NIL(Node->:n, int64:i, Effects->:fx) never fails {
+    Peer:p = n.peers[i];
+    if (p.active && !p.voting && !p.voting_committed && p.addition_committed &&
+        !p.has_sufficient_log && n.cfg_change_idx == 0i64 &&
+        p.match_idx >= raw log_current_idx(@n.log)) {
+        n.peers[i].has_sufficient_log = true;
+        drop report(fx, n.self_id, Event.SufficientLogs(p.id));
+    }
+    pass NIL;
+};
+
+func:record_progress = NIL(Node->:n, int64:i, int64:point, Effects->:fx) {
+    if (point > n.peers[i].match_idx) {
+        n.peers[i].match_idx = point;
+        n.peers[i].next_idx = raw next_index(point);
+        relay advance_commit(n, fx);
+    }
+    drop sufficient_logs(n, i, fx);
+    pass NIL;
+};
+
+func:receive_append_reply = NIL(Node->:n, Store->:s, int32:from, AppendEntriesResp:r, Effects->:fx) {
+    relay observe_term(n, s, r.term, fx);
+    if (r.term != n.current_term || n.state != NodeState.Leader || from == n.self_id) { pass NIL; }
+    int64:i = raw peer_index(@n.peers, from);
+    if (i < 0i64 || !n.peers[i].active) { pass NIL; }
+    Peer:p = n.peers[i];
+    int64:tail = raw log_current_idx(@n.log);
+    if (r.success) {
+        if (r.current_idx < 0i64 || r.current_idx > tail) { pass NIL; }
+        if (p.snap_sent_idx != 0i64 && r.current_idx > p.match_idx && r.current_idx > p.snap_sent_idx) {
+            drop clear_snapshot_send(n, i);
+        }
+        relay record_progress(n, i, r.current_idx, fx);
+        if (r.current_idx > p.match_idx && r.current_idx < tail) { relay replicate_to(n, s, i, fx); }
+    } else if (p.snap_sent_idx == 0i64 && r.current_idx >= p.match_idx) {
+        int64:next = raw max_index(1i64, p.next_idx);
+        int64:back = raw min_index(next - 1i64, raw next_index(r.current_idx));
+        back = raw max_index(back, raw next_index(p.match_idx));
+        // A compacted follower can advertise a floor ahead of this probe.
+        if (r.first_idx > next && r.first_idx <= raw next_index(tail)) { back = r.first_idx; }
+        if (back != next) {
+            n.peers[i].next_idx = back;
+            relay replicate_to(n, s, i, fx);
+        }
+    }
+    pass NIL;
+};
+
+func:install_reply = NIL(Node->:n, Effects->:fx, int32:from, bool:ok, int64:point) never fails {
+    drop send(fx, n.self_id, from, PeerMsg.InstallSnapshotResp(InstallSnapshotResp{
+        term: n.current_term, success: ok, last_idx: point }));
+    pass NIL;
+};
+
+func:snapshot_fits = bool(Limits:lim, int64:data_len, int64:members_len) never fails {
+    pass members_len <= lim.max_snapshot && data_len <= lim.max_snapshot - members_len;
+};
+
+func:receive_snapshot = NIL(Node->:n, Store->:s, int32:from, move InstallSnapshot:a, Effects->:fx) {
+    Limits:lim = n.log.limits;
+    if (!(raw snapshot_fits(lim, a.data.len, a.members.len))) { fail OverLimit; }
+    relay limits_check_nodes(lim, a.members.len / MEMBER_BYTES);
+    List<Member>:ms = relay members_unpack(a.members);
+    for (int64:i in 0i64...ms.count) {
+        if (ms[i].id <= 0i32 || ms[i].id > lim.max_nodes) { fail Malformed; }
+        for (int64:j in 0i64...i) {
+            if (ms[j].id == ms[i].id) { fail Malformed; }
+        }
+    }
+    relay observe_term(n, s, a.term, fx);
+    int64:own_point = n.log.base;
+    if (a.term < n.current_term) {
+        drop install_reply(n, fx, from, false, own_point);
+        pass NIL;
+    }
+    drop become_follower(n, a.leader, fx);
+    int64:point = a.last_idx;
+    if (point <= own_point || point < n.last_applied) {
+        int64:held = own_point;
+        if (point < n.last_applied) { held = raw max_index(own_point, n.last_applied); }
+        drop install_reply(n, fx, from, false, held);
+        pass NIL;
+    }
+    int64:tail = raw log_current_idx(@n.log);
+    int64:term = a.last_term;
+    bool:keep = point <= tail && (relay log_term_at(@n.log, point)) == term;
+    List<Member>:checkpoint = raw member_copies(ms);
+    relay store_save_snapshot(s, point, term, move(ms), move(a.data), keep);
+    if (keep) {
+        drop log_drop_to(@n.log, point, term);
+        drop note_commit(n, point, fx);
+    } else {
+        drop log_drop_all(@n.log, point, term);
+        // No matched local prefix is proved by this install. Only the
+        // dropped live uncommitted indexes can have pending submissions.
+        drop note_overwrite(fx, n.commit_idx, tail);
+        n.commit_idx = point;
+    }
+    n.base_members = move(checkpoint);
+    n.last_applied = point;
+    n.snapshot_in_progress = false;
+    drop replay_membership(n, false);
+    drop list_push(@fx.sm, SmIn{ from: n.self_id, msg: SmMsg.Restore(SnapRestore{
+        last_idx: point, last_term: term, data: raw buffer_copy(s.snap_data) }) });
+    drop report(fx, n.self_id, Event.Log(LOG_SNAPSHOT_INSTALLED));
+    drop install_reply(n, fx, from, true, point);
+    pass NIL;
+};
+
+func:receive_snapshot_reply = NIL(Node->:n, Store->:s, int32:from, InstallSnapshotResp:r, Effects->:fx) {
+    relay observe_term(n, s, r.term, fx);
+    if (r.term != n.current_term || n.state != NodeState.Leader || from == n.self_id) { pass NIL; }
+    int64:i = raw peer_index(@n.peers, from);
+    if (i < 0i64 || !n.peers[i].active) { pass NIL; }
+    drop clear_snapshot_send(n, i);
+    int64:tail = raw log_current_idx(@n.log);
+    if (r.last_idx < 0i64 || r.last_idx > tail) { pass NIL; }
+    // R5. Both results carry a usable point. Older responses never
+    // rewind match_idx or trigger another copy in this handler.
+    int64:point = raw max_index(n.peers[i].match_idx, r.last_idx);
+    n.peers[i].next_idx = raw next_index(point);
+    relay record_progress(n, i, point, fx);
+    pass NIL;
+};
+
+pub func:node_on_peer = NIL(Node->:n, Store->:s, move Envelope:env, Effects->:fx) {
+    int32:from = env.from;
+    pick (move(env.msg)) {
+        (PeerMsg.RequestVote(r)) { relay receive_vote(n, s, from, r, fx); },
+        (PeerMsg.RequestVoteResp(r)) { relay receive_vote_reply(n, s, from, r, fx); },
+        (PeerMsg.AppendEntries(a)) { relay receive_append(n, s, from, move(a), fx); },
+        (PeerMsg.AppendEntriesResp(r)) { relay receive_append_reply(n, s, from, r, fx); },
+        (PeerMsg.InstallSnapshot(a)) { relay receive_snapshot(n, s, from, move(a), fx); },
+        (PeerMsg.InstallSnapshotResp(r)) { relay receive_snapshot_reply(n, s, from, r, fx); }
+    }
+    pass NIL;
+};
+
+// A subsequent re-add may already be visible from an appended entry.
+// Earlier applies still go to the state machine, but their committed
+// flags must not be attached to the newer peer.
+func:readded = bool(Node->:n, int64:idx, int32:id) never fails {
+    int64:start = idx - n.log.base;
+    for (int64:i in start...n.log.entries.count) {
+        if (n.log.entries[i].node == id && n.log.entries[i].kind == EntryKind.AddNonVoting) {
+            pass true;
+        }
+    }
+    pass false;
+};
+
+func:apply_committed = bool(Node->:n, Effects->:fx) {
+    while (n.last_applied < n.commit_idx) decreases n.commit_idx - n.last_applied {
+        int64:idx = n.last_applied + 1i64;
+        Entry:e = relay log_get_copy(@n.log, idx);
+        EntryKind:k = e.kind;
+        int32:id = e.node;
+        n.last_applied = idx;
+        drop list_push(@fx.sm, SmIn{ from: n.self_id, msg: SmMsg.Apply(ApplyItem{
+            idx: idx, entry: move(e) }) });
+        if (!raw is_config(k)) { continue; }
+        if (idx == n.cfg_change_idx) { n.cfg_change_idx = 0i64; }
+        if (!(raw readded(n, idx, id))) { drop apply_membership(@n.peers, k, id); }
+        if (k == EntryKind.Remove) {
+            drop report(fx, n.self_id, Event.Membership(id, false));
+            if (id == n.self_id) {
+                drop become_follower(n, 0i32, fx);
+                pass true;
+            }
+            if (id == n.leader) { drop set_leader(n, 0i32, fx); }
+        }
+    }
+    pass false;
+};
+
+pub func:node_on_tick = NIL(Node->:n, Store->:s, int64:elapsed_ms, Effects->:fx) {
+    n.timeout_elapsed = raw elapsed(n.timeout_elapsed, elapsed_ms);
+    if (n.state == NodeState.Leader) {
+        for (int64:i in 0i64...n.peers.count) {
+            if (n.peers[i].snap_sent_idx != 0i64) {
+                n.peers[i].snap_age_ms = raw elapsed(n.peers[i].snap_age_ms, elapsed_ms);
+                if (n.peers[i].snap_age_ms >= n.election_rand) { drop clear_snapshot_send(n, i); }
+            }
+        }
+        if (n.timeout_elapsed >= n.request_timeout) {
+            n.timeout_elapsed = 0i64;
+            relay replicate(n, s, false, fx);
+        }
+    } else if (!n.snapshot_in_progress && n.timeout_elapsed >= n.election_rand && raw node_is_voting(n)) {
+        relay election(n, s, fx);
+    }
+    if (relay apply_committed(n, fx)) { pass NIL; }
+    if (n.state == NodeState.Leader) {
+        for (int64:i in 0i64...n.peers.count) {
+            if (n.peers[i].id != n.self_id) { drop sufficient_logs(n, i, fx); }
+        }
+    }
+    pass NIL;
+};
+
+func:legal_change = bool(Node->:n, EntryKind:k, int32:id) never fails {
+    if (id <= 0i32 || id > n.log.limits.max_nodes) { pass false; }
+    Peer:p = raw node_peer(n, id);
+    if (k == EntryKind.AddNonVoting) { pass p.id == 0i32; }
+    if (!p.active) { pass false; }
+    if (k == EntryKind.AddVoting || k == EntryKind.Remove) { pass !p.voting; }
+    pass p.voting && (raw voter_count(n)) > 1i64;
+};
+
+pub func:node_on_submit = SubmitResp(Node->:n, Store->:s, move Entry:e, Effects->:fx) {
+    if (n.state != NodeState.Leader) { pass SubmitResp.RefusedNotLeader(n.leader); }
+    relay limits_check_payload(n.log.limits, e.data.len);
+    if (raw is_config(e.kind)) {
+        if (n.commit_idx == 0i64 || (relay log_term_at(@n.log, n.commit_idx)) != n.current_term ||
+            (raw is_voting_change(e.kind) && (n.cfg_change_idx != 0i64 || n.snapshot_in_progress))) {
+            pass SubmitResp.RefusedCfgBusy;
+        }
+        if (!(raw legal_change(n, e.kind, e.node))) { pass SubmitResp.RefusedBadCfg; }
+    }
+    e.term = n.current_term;
+    relay record_append(n, s, move(e), fx);
+    int64:idx = raw log_current_idx(@n.log);
+    relay advance_commit(n, fx);
+    relay replicate(n, s, false, fx);
+    pass SubmitResp.Appended(idx);
+};
+
+pub func:node_on_take_snapshot = bool(Node->:n, Store->:s, Effects->:fx) {
+    if (n.snapshot_in_progress || n.commit_idx <= n.log.base) { pass false; }
+    if (relay apply_committed(n, fx)) { pass false; }
+    int64:point = n.commit_idx;
+    int64:term = relay log_term_at(@n.log, point);
+    List<Member>:ms = raw snapshot_members(n, point);
+    // The shell replaces this scoped endpoint with its own reply channel.
+    Channel<SnapData, 3i32, 1i64>:placeholder = channel() ?! Unreachable;
+    drop list_push(@fx.sm, SmIn{ from: n.self_id, msg: SmMsg.SnapReq(SnapReq{
+        last_idx: point, last_term: term, members: raw members_pack(@ms), reply: placeholder }) });
+    n.snapshot_in_progress = true;
+    n.snap_idx = point;
+    n.snap_term = term;
+    pass true;
+};
+
+pub func:node_on_snapshot_data = bool(Node->:n, Store->:s, move SnapData:d, Effects->:fx) {
+    if (!n.snapshot_in_progress) { pass false; }
+    n.snapshot_in_progress = false;
+    int64:point = n.snap_idx;
+    if (point <= n.log.base) { pass false; }
+    List<Member>:ms = raw snapshot_members(n, point);
+    if (!(raw snapshot_fits(n.log.limits, d.data.len, ms.count * MEMBER_BYTES))) {
+        drop report(fx, n.self_id, Event.Log(LOG_SNAPSHOT_OVERSIZE));
+        pass false;
+    }
+    List<Member>:checkpoint = raw member_copies(ms);
+    relay store_save_snapshot(s, point, n.snap_term, move(ms), move(d.data), true);
+    drop log_drop_to(@n.log, point, n.snap_term);
+    n.base_members = move(checkpoint);
+    drop report(fx, n.self_id, Event.Log(LOG_SNAPSHOT_SAVED));
+    if (n.state == NodeState.Leader) { relay replicate(n, s, true, fx); }
+    pass true;
+};
