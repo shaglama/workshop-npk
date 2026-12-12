@@ -57,13 +57,10 @@ async func:answer = NIL(Channel<SubmitResp, 3i32, 2i64>:ch, SubmitResp:resp) {
     if (r.is_error) {
         if (r.err == ChannelClosed) { pass NIL; }
         if (r.err == StaleHandle) {
-            // A pending ticket can outlive the scope that created its reply channel.
-            pick (resp) {
-                (SubmitResp.Committed(_)) { pass NIL; },
-                (SubmitResp.Overwritten(_)) { pass NIL; },
-                (SubmitResp.Unknown(_)) { pass NIL; },
-                (*) { }
-            }
+            // A pending ticket can outlive the scope that created its
+            // reply channel: an abandoned receiver, exactly like
+            // ChannelClosed. The ticket is resolved; draining continues.
+            pass NIL;
         }
         fail r.err;
     }
