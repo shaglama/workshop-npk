@@ -1,0 +1,1103 @@
+// One synchronous server per trace. Peers exist only as messages.
+// The oracle is INTERFACES.md §4. No channel, clock or transport runs here.
+mod:core_seam;
+use "./src/common/raft_common.npk".*;
+use "./src/store/raft_store.npk".*;
+use "./src/core/raft_core.npk".*;
+
+error:ValidCall;
+
+func:limits = Limits() never fails {
+    pass Limits{ max_batch: 3i32, max_payload: 8i64, max_snapshot: 128i64, max_nodes: 6i32 };
+};
+
+func:members = List<Member>(int32:count) never fails {
+    List<Member>:ms = raw list_init::<Member>(4i64);
+    for (int32:id in 1i32..count) {
+        drop list_push(@ms, Member{ id: id, voting: true, active: true,
+            voting_committed: true, addition_committed: true });
+    }
+    pass ms;
+};
+
+func:config = Config() never fails {
+    pass Config{ id: 1i32, election_ms: 100i64, request_ms: 10i64, seed: 17i64,
+                 limits: raw limits(), bootstrap: raw members(3i32) };
+};
+
+func:restart = Node(Store->:s) never fails {
+    Config:c = raw config();
+    Node:n = node_new(c, raw store_image(s)) ?! ValidCall;
+    pass n;
+};
+
+func:bytes = buffer() never fails {
+    buffer:b = buffer_new(3i64);
+    b[0i64] = 255u8;
+    b[1i64] = 0u8;
+    b[2i64] = 42u8;
+    pass b;
+};
+
+func:payload = bool(buffer:b) never fails {
+    pass b.len == 3i64 && b[0i64] == 255u8 && b[1i64] == 0u8 && b[2i64] == 42u8;
+};
+
+func:command = Entry(int64:term, int64:id) never fails {
+    pass Entry{ term: term, id: id, kind: EntryKind.Normal, node: 0i32, data: raw bytes() };
+};
+
+func:special = Entry(int64:term, EntryKind:k, int32:id) never fails {
+    pass Entry{ term: term, id: 0i64, kind: k, node: id, data: buffer_new(0i64) };
+};
+
+func:offer = NIL(Store->:s, move Entry:e) never fails {
+    int64:idx = s.base + s.entries.count + 1i64;
+    discard(store_offer(s, @e, idx) ?! ValidCall);
+    pass;
+};
+
+func:floor = NIL(Store->:s) never fails {
+    discard(store_save_snapshot(s, 8i64, 4i64, raw members(3i32), raw bytes(), false) ?! ValidCall);
+    pass;
+};
+
+// Direct setup for leader tests independent of the election path.
+// A quorum has already committed and applied term 7's election no-op.
+func:leader = Node(Store->:s) never fails {
+    discard(persist_term(s, 7i64) ?! ValidCall);
+    discard(persist_vote(s, 1i32) ?! ValidCall);
+    drop offer(s, raw special(7i64, EntryKind.NoOp, 0i32));
+    Node:n = raw restart(s);
+    n.state = NodeState.Leader;
+    n.leader = 1i32;
+    n.commit_idx = 1i64;
+    n.last_applied = 1i64;
+    for (int64:i in 0i64...n.peers.count) {
+        n.peers[i].next_idx = 2i64;
+        n.peers[i].match_idx = 1i64;
+    }
+    pass n;
+};
+
+func:empty = Effects() never fails {
+    pass Effects{ send: raw list_init::<Envelope>(2i64), sm: raw list_init::<SmIn>(2i64),
+        events: raw list_init::<EventIn>(2i64), committed: raw list_init::<int64>(2i64),
+        overwritten: raw list_init::<int64>(2i64) };
+};
+
+func:tick = Effects(Node->:n, Store->:s, int64:ms) never fails {
+    Effects:f = raw empty();
+    discard(node_on_tick(n, s, ms, @f) ?! ValidCall);
+    pass f;
+};
+
+func:mail = Envelope(int32:id, move PeerMsg:m) never fails {
+    pass Envelope{ from: id, to: 1i32, msg: move(m) };
+};
+
+func:receive = Effects(Node->:n, Store->:s, int32:id, move PeerMsg:m) never fails {
+    Effects:f = raw empty();
+    discard(node_on_peer(n, s, raw mail(id, move(m)), @f) ?! ValidCall);
+    pass f;
+};
+
+func:vote = PeerMsg(int32:id, int64:t, int64:idx, int64:term) never fails {
+    pass PeerMsg.RequestVote(RequestVote{ term: t, candidate: id, last_idx: idx, last_term: term });
+};
+
+func:grant = PeerMsg(int64:t) never fails {
+    pass PeerMsg.RequestVoteResp(RequestVoteResp{ term: t, granted: true });
+};
+
+func:append = PeerMsg(int64:t, int64:prev, int64:term, int64:commit, move buffer:b) never fails {
+    pass PeerMsg.AppendEntries(AppendEntries{ term: t, leader: 2i32, prev_idx: prev,
+        prev_term: term, leader_commit: commit, entries: move(b) });
+};
+
+func:one = buffer(move Entry:e) never fails {
+    List<Entry>:es = raw list_init::<Entry>(1i64);
+    drop list_push(@es, move(e));
+    pass raw entries_pack(@es);
+};
+
+func:ack = PeerMsg(int64:t, int64:idx) never fails {
+    pass PeerMsg.AppendEntriesResp(AppendEntriesResp{ term: t, success: true,
+        current_idx: idx, first_idx: 1i64 });
+};
+
+func:install = PeerMsg(int64:t, int64:idx, int64:term, int32:count) never fails {
+    List<Member>:ms = raw members(count);
+    pass PeerMsg.InstallSnapshot(InstallSnapshot{ term: t, leader: 2i32, last_idx: idx,
+        last_term: term, members: raw members_pack(@ms), data: raw bytes() });
+};
+
+func:answered = PeerMsg(int64:t, bool:ok, int64:idx) never fails {
+    pass PeerMsg.InstallSnapshotResp(InstallSnapshotResp{ term: t, success: ok, last_idx: idx });
+};
+
+// Match destinations as a set. §4 does not specify the order of peers.
+func:target = int64(Effects->:f, int32:id) never fails {
+    int64:found = -1i64;
+    for (int64:i in 0i64...f.send.count) {
+        if (f.send[i].to == id) {
+            if (found != -1i64 || f.send[i].from != 1i32) { pass -1i64; }
+            found = i;
+        }
+    }
+    pass found;
+};
+
+func:claims = bool(Effects->:f, int32:id, int64:term) never fails {
+    for (int64:i in 0i64...f.events.count) {
+        pick (f.events[i].event) {
+            (Event.LeaderChanged(who, t)) {
+                if (who == id && t == term && f.events[i].from == 1i32) { pass true; }
+            },
+            (*) {}
+        }
+    }
+    pass false;
+};
+
+func:ballot = bool(Effects->:f, int32:id, int64:t, bool:yes) never fails {
+    if (f.send.count != 1i64 || raw target(f, id) != 0i64) { pass false; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(r)) { pass r.term == t && r.granted == yes; },
+        (*) {}
+    }
+    pass false;
+};
+
+func:applied = bool(Effects->:f, int64:i, int64:idx, int64:t, EntryKind:k, int64:id) never fails {
+    if (i >= f.sm.count || f.sm[i].from != 1i32) { pass false; }
+    pick (f.sm[i].msg) {
+        (SmMsg.Apply(a)) {
+            if (a.idx != idx || a.entry.term != t || a.entry.kind != k) { pass false; }
+            if (k == EntryKind.Normal) { pass a.entry.id == id && raw payload(a.entry.data); }
+            pass a.entry.data.len == 0i64 && a.entry.node => int64 == id;
+        },
+        (*) {}
+    }
+    pass false;
+};
+
+func:appended = bool(SubmitResp:r, int64:idx) never fails {
+    pick (r) {
+        (SubmitResp.Appended(i)) { pass i == idx; },
+        (*) {}
+    }
+    pass false;
+};
+
+func:bootstrap = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s);
+    if (n.self_id != 1i32 || n.peers.count != 3i64 || !(raw node_is_voting(@n)) ||
+        raw node_leader(@n) != 0i32 || n.voted_for != -1i32 || n.cfg_change_idx != 0i64 ||
+        n.election_rand < 100i64 || n.election_rand >= 200i64) { pass 1i32; }
+    Peer:p = raw node_peer(@n, 2i32);
+    if (!p.active || !p.voting || !p.addition_committed || !p.voting_committed) { pass 2i32; }
+    Peer:missing = raw node_peer(@n, 4i32);
+    if (missing.id != 0i32) { pass 3i32; }
+    if (!(node_add_peer(@n, 4i32, false, false) ?! ValidCall)) { pass 4i32; }
+    if (node_add_peer(@n, 4i32, false, false) ?! ValidCall) { pass 5i32; }
+    if (!(node_add_peer(@n, 4i32, false, true) ?! ValidCall)) { pass 6i32; }
+    Peer:q = raw node_peer(@n, 4i32);
+    if (!q.voting || n.peers.count != 4i64) { pass 7i32; }
+    Config:bad = raw config();
+    bad.election_ms = 0i64;
+    Result<Node>:r = node_new(bad, raw store_image(@s));
+    if (!r.is_error) { pass 8i32; }
+    if (r.err != BadConfig) { pass 9i32; }
+    pass 0i32;
+};
+
+func:redirect = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw restart(@s);
+    n.leader = 3i32;
+    Effects:f = raw empty();
+    SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 11i64), @f) ?! ValidCall;
+    pick (r) {
+        (SubmitResp.RefusedNotLeader(id)) { if (id != 3i32) { pass 1i32; } },
+        (*) { pass 2i32; }
+    }
+    if (n.log.entries.count != 0i64 || s.entries.count != 0i64 || f.send.count != 0i64) { pass 3i32; }
+    pass 0i32;
+};
+
+// R3. A fully compacted node still has a last term (4). Advertising
+// zero would incorrectly concede the election to an older log.
+func:campaign = int32(bool:control, bool:run) never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 6i64) ?! ValidCall);
+    discard(persist_vote(@s, 3i32) ?! ValidCall);
+    drop floor(@s);
+    Node:n = raw restart(@s);
+    if (n.log.base != 8i64 || n.log.entries.count != 0i64 ||
+        raw node_term(@n) != 6i64 || n.voted_for != 3i32 ||
+        raw node_commit(@n) != 8i64 || raw node_last_applied(@n) != 8i64) { pass 1i32; }
+    // CONTROL. Deliberately expect the election evidence to vanish on restart.
+    if (control && n.log.base_term != 0i64) { pass 90i32; }
+    if (n.log.base_term != 4i64) { pass 2i32; }
+    if (!run) { pass 0i32; }
+    n.election_rand = 123i64;
+    Effects:early = raw tick(@n, @s, 122i64);
+    if (early.send.count != 0i64 || n.state != NodeState.Follower || s.term != 6i64) { pass 3i32; }
+    Effects:f = raw tick(@n, @s, 1i64);
+    if (raw node_state(@n) != NodeState.Candidate || n.current_term != 7i64 ||
+        n.voted_for != 1i32 || s.term != 7i64 || s.vote != 1i32) { pass 4i32; }
+    if (f.send.count != 2i64) { pass 5i32; }
+    for (int32:id in 2i32..3i32) {
+        int64:i = raw target(@f, id);
+        if (i < 0i64) { pass 6i32; }
+        pick (f.send[i].msg) {
+            (PeerMsg.RequestVote(r)) {
+                if (r.candidate != 1i32 || r.term != 7i64 ||
+                    r.last_idx != 8i64 || r.last_term != 4i64) { pass 7i32; }
+            },
+            (*) { pass 8i32; }
+        }
+    }
+    Effects:won = raw receive(@n, @s, 2i32, raw grant(7i64));
+    if (n.state != NodeState.Leader || n.leader != 1i32 ||
+        !(raw claims(@won, 1i32, 7i64))) { pass 9i32; }
+    // R6. The extra index 9 is needed for a current-term commit
+    // before a change of configuration can be safe.
+    if (s.entries.count != 1i64 || n.log.entries.count != 1i64 ||
+        s.entries[0i64].kind != EntryKind.NoOp || s.entries[0i64].term != 7i64 ||
+        s.entries[0i64].node != 0i32 || s.entries[0i64].data.len != 0i64 ||
+        n.log.entries[0i64].kind != EntryKind.NoOp || n.commit_idx != 8i64) { pass 10i32; }
+    Effects:busy = raw empty();
+    SubmitResp:r = node_on_submit(@n, @s, raw special(0i64, EntryKind.Demote, 3i32), @busy) ?! ValidCall;
+    pick (r) {
+        (SubmitResp.RefusedCfgBusy) {},
+        (*) { pass 11i32; }
+    }
+    if (s.entries.count != 1i64 || n.cfg_change_idx != 0i64) { pass 12i32; }
+    Effects:done = raw receive(@n, @s, 2i32, raw ack(7i64, 9i64));
+    if (n.commit_idx != 9i64 || n.last_applied != 8i64 || done.sm.count != 0i64 ||
+        done.committed.count != 1i64 || done.committed[0i64] != 9i64) { pass 13i32; }
+    Effects:a = raw tick(@n, @s, 1i64);
+    if (n.last_applied != 9i64 || a.sm.count != 1i64 ||
+        !(raw applied(@a, 0i64, 9i64, 7i64, EntryKind.NoOp, 0i64))) { pass 14i32; }
+    pass 0i32;
+};
+
+func:votes = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 6i64) ?! ValidCall);
+    drop floor(@s);
+    Node:n = raw restart(@s);
+    // R3 also matters as a voter. A longer log with an older last term loses.
+    Effects:older = raw receive(@n, @s, 2i32, raw vote(2i32, 7i64, 9i64, 3i64));
+    if (!(raw ballot(@older, 2i32, 7i64, false)) || s.term != 7i64 || s.vote != -1i32) { pass 1i32; }
+    Effects:yes = raw receive(@n, @s, 3i32, raw vote(3i32, 7i64, 8i64, 4i64));
+    if (!(raw ballot(@yes, 3i32, 7i64, true)) || n.voted_for != 3i32 || s.vote != 3i32) { pass 2i32; }
+    Node:again = raw restart(@s);
+    Effects:no = raw receive(@again, @s, 2i32, raw vote(2i32, 7i64, 9i64, 5i64));
+    if (!(raw ballot(@no, 2i32, 7i64, false)) || s.vote != 3i32 || again.voted_for != 3i32) { pass 3i32; }
+    pass 0i32;
+};
+
+// The general rule applies even to an unsolicited response of any type.
+func:step_down = int32(move PeerMsg:m) never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    discard(raw receive(@n, @s, 2i32, move(m)));
+    if (n.state != NodeState.Follower || n.current_term != 9i64 ||
+        s.term != 9i64 || s.vote != -1i32 || n.voted_for != -1i32) { pass 1i32; }
+    pass 0i32;
+};
+
+// Term persists first. A failed self-vote prevents a successful election
+// handler, and recovery sees the already persisted term and cleared vote.
+func:election_failure = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 5i64) ?! ValidCall);
+    discard(persist_vote(@s, 3i32) ?! ValidCall);
+    Node:n = raw restart(@s);
+    Effects:f = raw empty();
+    drop store_fail_after(@s, 1i64);
+    Result<NIL>:r = node_on_tick(@n, @s, 200i64, @f);
+    if (!r.is_error) { pass 1i32; }
+    if (r.err != StoreFailed || s.term != 6i64 || s.vote != -1i32) { pass 2i32; }
+    Node:again = raw restart(@s);
+    if (again.current_term != 6i64 || again.voted_for != -1i32) { pass 3i32; }
+    pass 0i32;
+};
+
+func:ae_reply = bool(Effects->:f, int64:t, bool:ok) never fails {
+    if (f.send.count != 1i64 || raw target(f, 2i32) != 0i64) { pass false; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.AppendEntriesResp(r)) { pass r.term == t && r.success == ok; },
+        (*) {}
+    }
+    pass false;
+};
+
+// R1. Only index 2 is checked by this short batch past prev=1.
+// A stale third entry must survive uncommitted until its replacement.
+func:short_batch = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 5i64) ?! ValidCall);
+    drop offer(@s, raw command(3i64, 11i64));
+    drop offer(@s, raw command(4i64, 22i64));
+    drop offer(@s, raw command(5i64, 33i64));
+    Node:n = raw restart(@s);
+    n.state = NodeState.Candidate;
+    n.voted_for = 1i32;
+    discard(persist_vote(@s, 1i32) ?! ValidCall);
+    Effects:f = raw receive(@n, @s, 2i32, raw append(7i64, 1i64, 3i64, 3i64,
+        raw one(raw command(4i64, 22i64))));
+    if (!(raw ae_reply(@f, 7i64, true)) || n.state != NodeState.Follower ||
+        n.leader != 2i32 || s.term != 7i64 || s.vote != -1i32 || n.voted_for != -1i32 ||
+        !(raw claims(@f, 2i32, 7i64))) { pass 1i32; }
+    if (n.commit_idx != 2i64 || n.last_applied != 0i64 || f.sm.count != 0i64 ||
+        f.committed.count != 2i64 ||
+        !((f.committed[0i64] == 1i64 && f.committed[1i64] == 2i64) ||
+          (f.committed[0i64] == 2i64 && f.committed[1i64] == 1i64)) ||
+        f.overwritten.count != 0i64 || s.entries.count != 3i64 || n.log.entries.count != 3i64 ||
+        s.entries[2i64].id != 33i64) { pass 2i32; }
+    Effects:a = raw tick(@n, @s, 1i64);
+    if (a.sm.count != 2i64 || !(raw applied(@a, 0i64, 1i64, 3i64, EntryKind.Normal, 11i64)) ||
+        !(raw applied(@a, 1i64, 2i64, 4i64, EntryKind.Normal, 22i64))) { pass 3i32; }
+    Effects:h = raw receive(@n, @s, 2i32, raw append(7i64, 2i64, 4i64, 3i64, buffer_new(0i64)));
+    if (!(raw ae_reply(@h, 7i64, true)) || n.commit_idx != 2i64 || h.committed.count != 0i64) { pass 4i32; }
+    Effects:g = raw receive(@n, @s, 2i32, raw append(7i64, 2i64, 4i64, 3i64,
+        raw one(raw command(7i64, 44i64))));
+    if (!(raw ae_reply(@g, 7i64, true)) || g.overwritten.count != 1i64 || g.overwritten[0i64] != 3i64 ||
+        g.committed.count != 1i64 || g.committed[0i64] != 3i64 || n.commit_idx != 3i64 ||
+        s.entries.count != 3i64 || n.log.entries.count != 3i64 || s.entries[2i64].id != 44i64 ||
+        n.log.entries[2i64].term != 7i64 || !(raw payload(s.entries[2i64].data))) { pass 5i32; }
+    Effects:b = raw tick(@n, @s, 1i64);
+    if (b.sm.count != 1i64 || !(raw applied(@b, 0i64, 3i64, 7i64, EntryKind.Normal, 44i64)) ||
+        n.last_applied != 3i64) { pass 6i32; }
+    pass 0i32;
+};
+
+func:prev_check = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop floor(@s);
+    drop offer(@s, raw command(5i64, 11i64));
+    Node:n = raw restart(@s);
+    Effects:f = raw receive(@n, @s, 2i32, raw append(7i64, 7i64, 3i64, 9i64, buffer_new(0i64)));
+    if (!(raw ae_reply(@f, 7i64, false))) { pass 1i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.AppendEntriesResp(r)) {
+            if (r.first_idx != 9i64 || r.current_idx != 9i64) { pass 2i32; }
+        },
+        (*) { pass 3i32; }
+    }
+    Effects:g = raw receive(@n, @s, 2i32, raw append(7i64, 8i64, 3i64, 9i64, buffer_new(0i64)));
+    if (!(raw ae_reply(@g, 7i64, false)) || n.commit_idx != 8i64 ||
+        n.log.entries.count != 1i64 || s.entries.count != 1i64) { pass 4i32; }
+    pass 0i32;
+};
+
+// R4. Each active recipient gets its own envelope. Losing either
+// outgoing message in the shell cannot suppress the other one.
+func:replicate = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    Effects:f = raw empty();
+    SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @f) ?! ValidCall;
+    if (!(raw appended(r, 2i64)) || n.commit_idx != 1i64 || s.entries.count != 2i64 ||
+        n.log.entries.count != 2i64 || s.entries[1i64].term != 7i64 ||
+        s.entries[1i64].id != 42i64 || !(raw payload(s.entries[1i64].data))) { pass 1i32; }
+    if (f.send.count != 2i64) { pass 2i32; }
+    for (int32:id in 2i32..3i32) {
+        int64:i = raw target(@f, id);
+        if (i < 0i64) { pass 3i32; }
+        pick (f.send[i].msg) {
+            (PeerMsg.AppendEntries(a)) {
+                if (a.leader != 1i32 || a.term != 7i64 || a.leader_commit != 1i64 ||
+                    a.prev_idx != 1i64 || a.prev_term != 7i64) { pass 4i32; }
+                List<Entry>:es = entries_unpack(a.entries) ?! ValidCall;
+                if (es.count != 1i64 || es[0i64].term != 7i64 || es[0i64].id != 42i64 ||
+                    es[0i64].kind != EntryKind.Normal || !(raw payload(es[0i64].data))) { pass 5i32; }
+            },
+            (*) { pass 6i32; }
+        }
+    }
+    Effects:g = raw receive(@n, @s, 3i32, raw ack(7i64, 2i64));
+    Peer:p = raw node_peer(@n, 3i32);
+    if (n.commit_idx != 2i64 || p.match_idx != 2i64 || p.next_idx != 3i64 ||
+        g.committed.count != 1i64 || g.committed[0i64] != 2i64 || n.last_applied != 1i64) { pass 7i32; }
+    Effects:dup = raw receive(@n, @s, 3i32, raw ack(7i64, 2i64));
+    if (dup.committed.count != 0i64) { pass 8i32; }
+    Effects:a = raw tick(@n, @s, 1i64);
+    if (a.sm.count != 1i64 || !(raw applied(@a, 0i64, 2i64, 7i64, EntryKind.Normal, 42i64))) { pass 9i32; }
+    pass 0i32;
+};
+
+// A voting change is tracked at its own index, including on followers
+// and after reload (R7). One low would release the gate on the wrong apply.
+func:replay = int32(bool:with_floor) never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    int64:base = 0i64;
+    if (with_floor) {
+        discard(store_save_snapshot(@s, 8i64, 4i64, raw members(2i32), raw bytes(), false) ?! ValidCall);
+        base = 8i64;
+    }
+    drop offer(@s, raw special(5i64, EntryKind.AddNonVoting, 4i32));
+    drop offer(@s, raw special(7i64, EntryKind.AddVoting, 4i32));
+    Node:n = raw restart(@s);
+    Peer:p = raw node_peer(@n, 4i32);
+    Peer:q = raw node_peer(@n, 3i32);
+    if (!p.voting || n.cfg_change_idx != base + 2i64) { pass 1i32; }
+    if (n.log.entries.count != 2i64 || n.log.base != base || n.commit_idx != base ||
+        n.last_applied != base || !(raw node_is_voting(@n))) { pass 2i32; }
+    if ((with_floor && q.id != 0i32) || (!with_floor && !q.voting)) { pass 3i32; }
+    pass 0i32;
+};
+
+func:truncate_change = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 6i64) ?! ValidCall);
+    drop offer(@s, raw command(5i64, 11i64));
+    Node:n = raw restart(@s);
+    Effects:f = raw receive(@n, @s, 2i32, raw append(6i64, 1i64, 5i64, 1i64,
+        raw one(raw special(6i64, EntryKind.Demote, 3i32))));
+    Peer:p = raw node_peer(@n, 3i32);
+    if (!(raw ae_reply(@f, 6i64, true)) || p.voting || n.cfg_change_idx != 2i64) { pass 1i32; }
+    discard(raw tick(@n, @s, 1i64));
+    if (n.last_applied != 1i64 || n.cfg_change_idx != 2i64) { pass 2i32; }
+    Effects:g = raw receive(@n, @s, 2i32, raw append(7i64, 1i64, 5i64, 1i64,
+        raw one(raw command(7i64, 22i64))));
+    Peer:q = raw node_peer(@n, 3i32);
+    if (!(raw ae_reply(@g, 7i64, true)) || !q.voting || n.cfg_change_idx != 0i64 ||
+        g.overwritten.count != 1i64 || g.overwritten[0i64] != 2i64 ||
+        s.entries.count != 2i64 || s.entries[1i64].kind != EntryKind.Normal) { pass 3i32; }
+    pass 0i32;
+};
+
+func:change = SubmitResp(Node->:n, Store->:s, EntryKind:k, int32:id) never fails {
+    Effects:f = raw empty();
+    SubmitResp:r = node_on_submit(n, s, raw special(0i64, k, id), @f) ?! ValidCall;
+    pass r;
+};
+
+func:illegal = bool(SubmitResp:r) never fails {
+    pick (r) {
+        (SubmitResp.RefusedBadCfg) { pass true; },
+        (*) {}
+    }
+    pass false;
+};
+
+func:refuse = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    // Removing a voter would bypass the one-voting-change rule.
+    if (!(raw illegal(raw change(@n, @s, EntryKind.Remove, 2i32)))) { pass 1i32; }
+    if (!(raw illegal(raw change(@n, @s, EntryKind.Demote, 4i32)))) { pass 2i32; }
+    if (!(raw illegal(raw change(@n, @s, EntryKind.AddNonVoting, 2i32)))) { pass 3i32; }
+    if (n.log.entries.count != 1i64 || s.entries.count != 1i64 || n.cfg_change_idx != 0i64 ||
+        n.peers.count != 3i64) { pass 4i32; }
+    pass 0i32;
+};
+
+// R10. A caught-up learner is reported to its host. The host issues
+// the promotion as a separate submission, avoiding callback re-entry.
+func:join_peer = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    SubmitResp:r = raw change(@n, @s, EntryKind.AddNonVoting, 4i32);
+    Peer:p = raw node_peer(@n, 4i32);
+    if (!(raw appended(r, 2i64)) || p.id != 4i32 || p.voting ||
+        n.cfg_change_idx != 0i64 || s.entries.count != 2i64) { pass 1i32; }
+    discard(raw receive(@n, @s, 2i32, raw ack(7i64, 2i64)));
+    discard(raw tick(@n, @s, 1i64));
+    Peer:q = raw node_peer(@n, 4i32);
+    if (n.last_applied != 2i64 || !q.addition_committed) { pass 2i32; }
+    Effects:f = raw receive(@n, @s, 4i32, raw ack(7i64, 2i64));
+    bool:seen = false;
+    for (int64:i in 0i64...f.events.count) {
+        pick (f.events[i].event) {
+            (Event.SufficientLogs(id)) {
+                if (id == 4i32 && f.events[i].from == 1i32) { seen = true; }
+            },
+            (*) {}
+        }
+    }
+    Peer:caught = raw node_peer(@n, 4i32);
+    if (!seen || caught.voting || s.entries.count != 2i64 || n.log.entries.count != 2i64) { pass 3i32; }
+    SubmitResp:promote = raw change(@n, @s, EntryKind.AddVoting, 4i32);
+    Peer:voter = raw node_peer(@n, 4i32);
+    if (!(raw appended(promote, 3i64)) || !voter.voting || n.cfg_change_idx != 3i64) { pass 4i32; }
+    SubmitResp:busy = raw change(@n, @s, EntryKind.Demote, 2i32);
+    pick (busy) {
+        (SubmitResp.RefusedCfgBusy) {},
+        (*) { pass 5i32; }
+    }
+    if (s.entries.count != 3i64 || n.cfg_change_idx != 3i64) { pass 6i32; }
+    discard(raw receive(@n, @s, 2i32, raw ack(7i64, 3i64)));
+    if (n.commit_idx != 2i64) { pass 7i32; }
+    discard(raw receive(@n, @s, 4i32, raw ack(7i64, 3i64)));
+    if (n.commit_idx != 3i64 || n.cfg_change_idx != 3i64) { pass 8i32; }
+    discard(raw tick(@n, @s, 1i64));
+    Peer:done = raw node_peer(@n, 4i32);
+    if (!done.voting_committed || n.last_applied != 3i64 || n.cfg_change_idx != 0i64) { pass 9i32; }
+    pass 0i32;
+};
+
+// R9. After demoting self, only peers 2 and 3 vote. Both must
+// acknowledge. Counting self unconditionally would commit on just one.
+// R8. Demotion leaves the incarnation alive. Applying Remove emits
+// the end signal for the shell and drops the leader's own claim.
+func:leave = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    SubmitResp:r = raw change(@n, @s, EntryKind.Demote, 1i32);
+    if (!(raw appended(r, 2i64)) || raw node_is_voting(@n) || n.cfg_change_idx != 2i64) { pass 1i32; }
+    Effects:f = raw receive(@n, @s, 2i32, raw ack(7i64, 2i64));
+    if (f.committed.count != 0i64 || n.commit_idx != 1i64) { pass 2i32; }
+    discard(raw receive(@n, @s, 3i32, raw ack(7i64, 2i64)));
+    if (n.commit_idx != 2i64 || n.cfg_change_idx != 2i64) { pass 3i32; }
+    Effects:a = raw tick(@n, @s, 1i64);
+    if (n.last_applied != 2i64 || n.cfg_change_idx != 0i64 || n.state != NodeState.Leader ||
+        s.entries.count != 2i64 || !(raw applied(@a, 0i64, 2i64, 7i64, EntryKind.Demote, 1i64))) { pass 4i32; }
+    for (int64:i in 0i64...a.events.count) {
+        pick (a.events[i].event) {
+            (Event.Membership(id, added)) {
+                if (id == 1i32 && !added) { pass 8i32; }
+            },
+            (*) {}
+        }
+    }
+    // R10. No automatic Remove on the demotion's apply.
+    SubmitResp:remove = raw change(@n, @s, EntryKind.Remove, 1i32);
+    if (!(raw appended(remove, 3i64)) || n.cfg_change_idx != 0i64) { pass 5i32; }
+    discard(raw receive(@n, @s, 2i32, raw ack(7i64, 3i64)));
+    discard(raw receive(@n, @s, 3i32, raw ack(7i64, 3i64)));
+    Effects:g = raw tick(@n, @s, 1i64);
+    Peer:self_peer = raw node_peer(@n, 1i32);
+    if (n.last_applied != 3i64 || n.leader != 0i32 || n.state == NodeState.Leader ||
+        self_peer.id != 0i32) { pass 6i32; }
+    for (int64:i in 0i64...g.events.count) {
+        pick (g.events[i].event) {
+            (Event.Membership(id, added)) {
+                if (id == 1i32 && !added && g.events[i].from == 1i32) { pass 0i32; }
+            },
+            (*) {}
+        }
+    }
+    pass 7i32;
+};
+
+func:stored = bool(Store->:s, int64:idx, int64:t, int32:count) never fails {
+    if (!s.has_snapshot || s.base != idx || s.snap_idx != idx || s.snap_term != t ||
+        !(raw payload(s.snap_data)) || s.snap_members.count != count => int64) { pass false; }
+    for (int32:id in 1i32..count) {
+        bool:found = false;
+        for (int64:i in 0i64...s.snap_members.count) {
+            Member:m = s.snap_members[i];
+            if (m.id == id && m.voting && m.active && m.voting_committed && m.addition_committed) {
+                found = true;
+            }
+        }
+        if (!found) { pass false; }
+    }
+    pass true;
+};
+
+func:snap_reply = bool(Effects->:f, int64:t, bool:ok, int64:idx) never fails {
+    if (f.send.count != 1i64 || raw target(f, 2i32) != 0i64) { pass false; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.InstallSnapshotResp(r)) {
+            pass r.term == t && r.success == ok && r.last_idx == idx;
+        },
+        (*) {}
+    }
+    pass false;
+};
+
+func:restored = bool(Effects->:f, int64:idx, int64:term) never fails {
+    if (f.sm.count != 1i64 || f.sm[0i64].from != 1i32) { pass false; }
+    pick (f.sm[0i64].msg) {
+        (SmMsg.Restore(r)) { pass r.last_idx == idx && r.last_term == term && raw payload(r.data); },
+        (*) {}
+    }
+    pass false;
+};
+
+// R2. The bytes describe index 1. While they are being built, a
+// membership entry takes effect and commits at 2. Saving today's
+// membership or compacting through today's commit would lose history.
+func:take = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop offer(@s, raw command(5i64, 11i64));
+    Node:n = raw restart(@s);
+    n.commit_idx = 1i64;
+    Effects:f = raw empty();
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
+    if (!n.snapshot_in_progress || n.snap_idx != 1i64 || n.snap_term != 5i64 ||
+        n.last_applied != 1i64 || f.sm.count != 2i64 ||
+        !(raw applied(@f, 0i64, 1i64, 5i64, EntryKind.Normal, 11i64))) { pass 2i32; }
+    pick (f.sm[1i64].msg) {
+        (SmMsg.SnapReq(q)) {
+            if (q.last_idx != 1i64 || q.last_term != 5i64 || f.sm[1i64].from != 1i32) { pass 3i32; }
+        },
+        (*) { pass 4i32; }
+    }
+    Effects:busy = raw empty();
+    if (node_on_take_snapshot(@n, @s, @busy) ?! ValidCall) { pass 5i32; }
+    Effects:waited = raw tick(@n, @s, 200i64);
+    if (n.state != NodeState.Follower || s.term != 7i64 || waited.send.count != 0i64) { pass 6i32; }
+    Effects:g = raw receive(@n, @s, 2i32, raw append(7i64, 1i64, 5i64, 2i64,
+        raw one(raw special(7i64, EntryKind.AddNonVoting, 4i32))));
+    if (!(raw ae_reply(@g, 7i64, true)) || n.commit_idx != 2i64) { pass 7i32; }
+    Effects:finish = raw empty();
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @finish) ?! ValidCall)) { pass 8i32; }
+    Peer:p = raw node_peer(@n, 4i32);
+    if (n.snapshot_in_progress || n.log.base != 1i64 || n.log.base_term != 5i64 ||
+        n.commit_idx != 2i64 || p.id != 4i32 || !(raw stored(@s, 1i64, 5i64, 3i32))) { pass 9i32; }
+    if (s.entries.count != 1i64 || n.log.entries.count != 1i64 ||
+        s.entries[0i64].kind != EntryKind.AddNonVoting || n.log.entries[0i64].node != 4i32) { pass 10i32; }
+    Node:again = raw restart(@s);
+    Peer:learner = raw node_peer(@again, 4i32);
+    if (again.commit_idx != 1i64 || learner.id != 4i32 || learner.voting) { pass 11i32; }
+    pass 0i32;
+};
+
+func:oversize_take = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    Effects:f = raw empty();
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
+    SubmitResp:r = raw change(@n, @s, EntryKind.Demote, 3i32);
+    // §4 requires a refusal during the take but leaves its tag open.
+    pick (r) {
+        (SubmitResp.RefusedCfgBusy, SubmitResp.RefusedBadCfg) {},
+        (*) { pass 2i32; }
+    }
+    if (n.cfg_change_idx != 0i64 || n.log.entries.count != 1i64) { pass 6i32; }
+    Effects:g = raw empty();
+    drop store_fail_after(@s, 0i64);
+    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(129i64) }, @g) ?! ValidCall) { pass 3i32; }
+    if (n.snapshot_in_progress || s.has_snapshot || n.log.base != 0i64 ||
+        s.entries.count != 1i64 || s.fail_after != 0i64) { pass 4i32; }
+    for (int64:i in 0i64...g.events.count) {
+        pick (g.events[i].event) {
+            (Event.Log(code)) { discard(code); pass 0i32; },
+            (*) {}
+        }
+    }
+    pass 5i32;
+};
+
+func:superseded = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop offer(@s, raw command(5i64, 11i64));
+    Node:n = raw restart(@s);
+    n.commit_idx = 1i64;
+    Effects:f = raw empty();
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
+    Effects:g = raw receive(@n, @s, 2i32, raw install(7i64, 8i64, 6i64, 2i32));
+    if (!(raw snap_reply(@g, 7i64, true, 8i64)) || n.snapshot_in_progress) { pass 2i32; }
+    Effects:h = raw empty();
+    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(1i64) }, @h) ?! ValidCall) { pass 3i32; }
+    if (!(raw stored(@s, 8i64, 6i64, 2i32)) || n.log.base != 8i64 || n.last_applied != 8i64) { pass 4i32; }
+    pass 0i32;
+};
+
+// R5. Same RPC term, older included term. A reset of either live
+// term or vote here could allow a second vote in the same term.
+// Retain only on an exact point match, then replay the suffix (R7).
+func:install_tail = int32(bool:keep) never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 9i64) ?! ValidCall);
+    discard(persist_vote(@s, 2i32) ?! ValidCall);
+    drop offer(@s, raw command(5i64, 11i64));
+    drop offer(@s, raw special(7i64, EntryKind.Demote, 3i32));
+    Node:n = raw restart(@s);
+    int64:t = is (keep) : 5i64 : 6i64;
+    Effects:f = raw receive(@n, @s, 2i32, raw install(9i64, 1i64, t, 3i32));
+    if (!(raw snap_reply(@f, 9i64, true, 1i64)) || !(raw restored(@f, 1i64, t))) { pass 1i32; }
+    if (s.term != 9i64 || n.current_term != 9i64 || s.vote != 2i32 || n.voted_for != 2i32 ||
+        !(raw stored(@s, 1i64, t, 3i32))) { pass 2i32; }
+    if (n.commit_idx != 1i64 || n.last_applied != 1i64 || n.log.base != 1i64 ||
+        n.log.base_term != t) { pass 3i32; }
+    Peer:p = raw node_peer(@n, 3i32);
+    if (keep) {
+        if (s.entries.count != 1i64 || n.log.entries.count != 1i64 ||
+            s.entries[0i64].kind != EntryKind.Demote || n.log.entries[0i64].node != 3i32 ||
+            p.id != 3i32 || p.voting || n.cfg_change_idx != 2i64) { pass 4i32; }
+    } else {
+        if (s.entries.count != 0i64 || n.log.entries.count != 0i64 ||
+            !p.voting || n.cfg_change_idx != 0i64) { pass 5i32; }
+    }
+    // Duplicate install cannot wipe the retained tail or restore twice.
+    int64:count = s.entries.count;
+    drop store_fail_after(@s, 0i64);
+    Effects:dup = raw receive(@n, @s, 2i32, raw install(9i64, 1i64, t, 3i32));
+    if (!(raw snap_reply(@dup, 9i64, false, 1i64)) || dup.sm.count != 0i64 ||
+        s.entries.count != count || n.log.entries.count != count || s.fail_after != 0i64) { pass 6i32; }
+    if (!keep) {
+        Effects:no = raw receive(@n, @s, 3i32, raw vote(3i32, 9i64, 3i64, 8i64));
+        if (!(raw ballot(@no, 3i32, 9i64, false)) || s.vote != 2i32) { pass 7i32; }
+    }
+    pass 0i32;
+};
+
+func:install_ahead = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    Effects:f = raw receive(@n, @s, 2i32, raw install(10i64, 8i64, 8i64, 2i32));
+    if (!(raw snap_reply(@f, 10i64, true, 8i64)) || !(raw restored(@f, 8i64, 8i64))) { pass 1i32; }
+    if (n.current_term != 10i64 || n.voted_for != -1i32 || s.term != 10i64 || s.vote != -1i32 ||
+        n.state != NodeState.Follower || !(raw stored(@s, 8i64, 8i64, 2i32))) { pass 2i32; }
+    Peer:p = raw node_peer(@n, 3i32);
+    if (n.log.base != 8i64 || n.log.base_term != 8i64 || n.commit_idx != 8i64 ||
+        n.last_applied != 8i64 || p.id != 0i32 || n.peers.count != 2i64 ||
+        s.entries.count != 0i64 || n.log.entries.count != 0i64) { pass 3i32; }
+    pass 0i32;
+};
+
+func:behind_apply = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 9i64) ?! ValidCall);
+    drop floor(@s);
+    drop offer(@s, raw command(5i64, 11i64));
+    drop offer(@s, raw command(6i64, 22i64));
+    Node:n = raw restart(@s);
+    n.commit_idx = 10i64;
+    n.last_applied = 10i64;
+    Effects:f = raw receive(@n, @s, 2i32, raw install(9i64, 9i64, 5i64, 3i32));
+    if (!(raw snap_reply(@f, 9i64, false, 10i64)) || f.sm.count != 0i64) { pass 1i32; }
+    if (!(raw stored(@s, 8i64, 4i64, 3i32)) || s.entries.count != 2i64 ||
+        n.log.base != 8i64 || n.last_applied != 10i64 || n.commit_idx != 10i64) { pass 2i32; }
+    pass 0i32;
+};
+
+// The follower at 2 needs the floor itself. Peer 3 is current.
+func:lagging = Node(Store->:s, bool:in_flight) never fails {
+    discard(persist_term(s, 7i64) ?! ValidCall);
+    discard(persist_vote(s, 1i32) ?! ValidCall);
+    drop floor(s);
+    drop offer(s, raw special(7i64, EntryKind.NoOp, 0i32));
+    Node:n = raw restart(s);
+    n.state = NodeState.Leader;
+    n.leader = 1i32;
+    n.commit_idx = 9i64;
+    n.last_applied = 9i64;
+    n.election_rand = 120i64;
+    for (int64:i in 0i64...n.peers.count) {
+        if (n.peers[i].id == 2i32) {
+            n.peers[i].next_idx = 8i64;
+            n.peers[i].match_idx = 0i64;
+            if (in_flight) {
+                n.peers[i].snap_sent_idx = 8i64;
+                n.peers[i].snap_age_ms = 10i64;
+            }
+        } else {
+            n.peers[i].match_idx = 9i64;
+            n.peers[i].next_idx = 10i64;
+        }
+    }
+    pass n;
+};
+
+func:sent_snapshot = bool(Effects->:f, int64:idx, int64:term) never fails {
+    int64:i = raw target(f, 2i32);
+    if (i < 0i64) { pass false; }
+    pick (f.send[i].msg) {
+        (PeerMsg.InstallSnapshot(a)) {
+            if (a.term != 7i64 || a.leader != 1i32 || a.last_idx != idx ||
+                a.last_term != term || !(raw payload(a.data))) { pass false; }
+            List<Member>:ms = members_unpack(a.members) ?! ValidCall;
+            if (ms.count != 3i64) { pass false; }
+            for (int32:id in 1i32..3i32) {
+                bool:found = false;
+                for (int64:j in 0i64...ms.count) {
+                    if (ms[j].id == id && ms[j].voting) { found = true; }
+                }
+                if (!found) { pass false; }
+            }
+            pass true;
+        },
+        (*) {}
+    }
+    pass false;
+};
+
+func:heartbeat = bool(Effects->:f, int32:id, int64:idx, int64:term) never fails {
+    int64:i = raw target(f, id);
+    if (i < 0i64) { pass false; }
+    pick (f.send[i].msg) {
+        (PeerMsg.AppendEntries(a)) {
+            pass a.term == 7i64 && a.leader == 1i32 && a.prev_idx == idx &&
+                 a.prev_term == term && a.entries.len == 0i64;
+        },
+        (*) {}
+    }
+    pass false;
+};
+
+// R4 plus the in-flight bound. Even a lagging peer gets a heartbeat
+// at the floor. Losing the one large copy must not stall it forever.
+func:retry = int32(bool:submit) never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw lagging(@s, false);
+    Effects:f = raw empty();
+    if (submit) {
+        SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @f) ?! ValidCall;
+        if (!(raw appended(r, 10i64))) { pass 1i32; }
+    } else {
+        discard(node_on_tick(@n, @s, 10i64, @f) ?! ValidCall);
+        if (!(raw heartbeat(@f, 3i32, 9i64, 7i64))) { pass 2i32; }
+    }
+    Peer:p = raw node_peer(@n, 2i32);
+    if (!(raw sent_snapshot(@f, 8i64, 4i64)) || p.snap_sent_idx != 8i64 ||
+        p.snap_age_ms != 0i64 || f.send.count != 2i64) { pass 3i32; }
+    Effects:g = raw tick(@n, @s, 110i64);
+    Peer:q = raw node_peer(@n, 2i32);
+    if (!(raw heartbeat(@g, 2i32, 8i64, 4i64)) || q.snap_age_ms != 110i64 ||
+        q.snap_sent_idx != 8i64) { pass 4i32; }
+    Effects:h = raw tick(@n, @s, 10i64);
+    Peer:resent = raw node_peer(@n, 2i32);
+    if (!(raw sent_snapshot(@h, 8i64, 4i64)) || resent.snap_sent_idx != 8i64 ||
+        resent.snap_age_ms != 0i64) { pass 5i32; }
+    pass 0i32;
+};
+
+// R5. A stale answer advertises progress too. Resume from the
+// reported point instead of paying for another snapshot.
+func:resume_peer = int32(move PeerMsg:m, int64:idx) never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw lagging(@s, true);
+    Effects:f = raw receive(@n, @s, 2i32, move(m));
+    Peer:p = raw node_peer(@n, 2i32);
+    if (p.snap_sent_idx != 0i64 || p.match_idx != idx || p.next_idx != idx + 1i64) { pass 1i32; }
+    for (int64:i in 0i64...f.send.count) {
+        pick (f.send[i].msg) {
+            (PeerMsg.InstallSnapshot(x)) { discard(x.last_idx); pass 2i32; },
+            (*) {}
+        }
+    }
+    Effects:g = raw tick(@n, @s, 10i64);
+    int64:i = raw target(@g, 2i32);
+    if (i < 0i64) { pass 3i32; }
+    pick (g.send[i].msg) {
+        (PeerMsg.AppendEntries(a)) {
+            if (a.prev_idx != idx) { pass 4i32; }
+            if (idx == 8i64) {
+                List<Entry>:es = entries_unpack(a.entries) ?! ValidCall;
+                if (a.prev_term != 4i64 || es.count != 1i64 ||
+                    es[0i64].kind != EntryKind.NoOp || es[0i64].term != 7i64) { pass 5i32; }
+            } else if (a.prev_term != 7i64 || a.entries.len != 0i64) { pass 6i32; }
+        },
+        (*) { pass 7i32; }
+    }
+    pass 0i32;
+};
+
+func:finish_leader = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    for (int64:i in 0i64...n.peers.count) {
+        if (n.peers[i].id == 2i32) {
+            n.peers[i].next_idx = 1i64;
+            n.peers[i].match_idx = 0i64;
+        }
+    }
+    Effects:f = raw empty();
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
+    Effects:g = raw empty();
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @g) ?! ValidCall)) { pass 2i32; }
+    if (!(raw sent_snapshot(@g, 1i64, 7i64)) || n.log.entries.count != 0i64 ||
+        !(raw stored(@s, 1i64, 7i64, 3i32))) { pass 3i32; }
+    Effects:h = raw empty();
+    if (node_on_take_snapshot(@n, @s, @h) ?! ValidCall) { pass 4i32; }
+    pass 0i32;
+};
+
+// On error the shell discards all effects. Only the error identity
+// and the durable image are meaningful across that boundary.
+func:reject_peer = int32(move PeerMsg:m, Error:expected) never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    Node:n = raw restart(@s);
+    Effects:f = raw empty();
+    if (expected == StoreFailed) { drop store_fail_after(@s, 0i64); }
+    Result<NIL>:r = node_on_peer(@n, @s, raw mail(2i32, move(m)), @f);
+    if (!r.is_error) { pass 1i32; }
+    if (r.err != expected || s.has_snapshot || s.entries.count != 0i64 ||
+        s.base != 0i64 || s.term != 7i64 || s.vote != -1i32) { pass 2i32; }
+    pass 0i32;
+};
+
+func:too_many = int32() never fails {
+    List<Entry>:es = raw list_init::<Entry>(4i64);
+    for (int64:i in 1i64..4i64) {
+        drop list_push(@es, raw command(7i64, i));
+    }
+    // Exactly 128 encoded bytes, but four entries where three fit.
+    pass raw reject_peer(raw append(7i64, 0i64, 0i64, 0i64, raw entries_pack(@es)), OverLimit);
+};
+
+func:oversize_install = int32() never fails {
+    List<Member>:ms = raw members(3i32);
+    // 24 member bytes plus 105 data bytes exceed 128 by one.
+    PeerMsg:m = PeerMsg.InstallSnapshot(InstallSnapshot{ term: 7i64, leader: 2i32,
+        last_idx: 8i64, last_term: 5i64, members: raw members_pack(@ms), data: buffer_new(105i64) });
+    pass raw reject_peer(move(m), OverLimit);
+};
+
+func:oversize_submit = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    Effects:f = raw empty();
+    Entry:e = Entry{ term: 0i64, kind: EntryKind.Normal, id: 99i64, node: 0i32, data: buffer_new(9i64) };
+    Result<SubmitResp>:r = node_on_submit(@n, @s, move(e), @f);
+    if (!r.is_error) { pass 1i32; }
+    if (r.err != OverLimit || s.entries.count != 1i64 || n.log.entries.count != 1i64) { pass 2i32; }
+    pass 0i32;
+};
+
+// R6 covers a committed *older* term too. Even a non-voting
+// configuration addition must wait for the first term-8 commit.
+func:prior_term = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop offer(@s, raw special(7i64, EntryKind.NoOp, 0i32));
+    discard(persist_term(@s, 8i64) ?! ValidCall);
+    discard(persist_vote(@s, 1i32) ?! ValidCall);
+    drop offer(@s, raw special(8i64, EntryKind.NoOp, 0i32));
+    Node:next = raw restart(@s);
+    next.state = NodeState.Leader;
+    next.leader = 1i32;
+    next.commit_idx = 1i64;
+    next.last_applied = 1i64;
+    SubmitResp:r = raw change(@next, @s, EntryKind.AddNonVoting, 4i32);
+    pick (r) {
+        (SubmitResp.RefusedCfgBusy) {},
+        (*) { pass 1i32; }
+    }
+    if (s.entries.count != 2i64 || next.peers.count != 3i64) { pass 2i32; }
+    pass 0i32;
+};
+
+func:ungated = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    Node:n = raw leader(@s);
+    SubmitResp:r = raw change(@n, @s, EntryKind.Demote, 3i32);
+    if (!(raw appended(r, 2i64)) || n.cfg_change_idx != 2i64) { pass 1i32; }
+    SubmitResp:add = raw change(@n, @s, EntryKind.AddNonVoting, 4i32);
+    if (!(raw appended(add, 3i64)) || n.cfg_change_idx != 2i64) { pass 2i32; }
+    SubmitResp:remove = raw change(@n, @s, EntryKind.Remove, 4i32);
+    if (!(raw appended(remove, 4i64)) || n.cfg_change_idx != 2i64 ||
+        s.entries.count != 4i64 || s.entries[3i64].kind != EntryKind.Remove) { pass 3i32; }
+    pass 0i32;
+};
+
+func:no_progress = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! ValidCall);
+    drop floor(@s);
+    Node:n = raw restart(@s);
+    Effects:f = raw empty();
+    if (node_on_take_snapshot(@n, @s, @f) ?! ValidCall) { pass 1i32; }
+    if (n.snapshot_in_progress || f.sm.count != 0i64 || !(raw stored(@s, 8i64, 4i64, 3i32))) {
+        pass 2i32;
+    }
+    pass 0i32;
+};
+
+// Harness self-check. Exercise effect readers with known inputs even
+// when the declaration build has no handlers that emit those effects.
+func:readers = int32() never fails {
+    Effects:v = raw empty();
+    drop list_push(@v.send, Envelope{ from: 1i32, to: 3i32, msg: raw grant(7i64) });
+    if (!(raw ballot(@v, 3i32, 7i64, true)) || raw ballot(@v, 2i32, 7i64, true)) { pass 1i32; }
+    Effects:a = raw empty();
+    drop list_push(@a.send, Envelope{ from: 1i32, to: 2i32, msg: raw ack(7i64, 2i64) });
+    drop list_push(@a.sm, SmIn{ from: 1i32, msg: SmMsg.Apply(ApplyItem{ idx: 2i64,
+        entry: raw command(7i64, 42i64) }) });
+    drop list_push(@a.events, EventIn{ from: 1i32, event: Event.LeaderChanged(2i32, 7i64) });
+    if (!(raw ae_reply(@a, 7i64, true)) || !(raw claims(@a, 2i32, 7i64)) ||
+        !(raw applied(@a, 0i64, 2i64, 7i64, EntryKind.Normal, 42i64)) ||
+        raw applied(@a, 0i64, 2i64, 7i64, EntryKind.Normal, 43i64)) { pass 2i32; }
+    Effects:r = raw empty();
+    drop list_push(@r.send, Envelope{ from: 1i32, to: 2i32, msg: raw answered(7i64, true, 8i64) });
+    drop list_push(@r.sm, SmIn{ from: 1i32, msg: SmMsg.Restore(SnapRestore{
+        last_idx: 8i64, last_term: 4i64, data: raw bytes() }) });
+    if (!(raw snap_reply(@r, 7i64, true, 8i64)) || !(raw restored(@r, 8i64, 4i64))) { pass 3i32; }
+    Effects:f = raw empty();
+    List<Member>:ms = raw members(3i32);
+    drop list_push(@f.send, Envelope{ from: 1i32, to: 3i32,
+        msg: PeerMsg.AppendEntries(AppendEntries{ term: 7i64, leader: 1i32, prev_idx: 9i64,
+            prev_term: 7i64, leader_commit: 9i64, entries: buffer_new(0i64) }) });
+    drop list_push(@f.send, Envelope{ from: 1i32, to: 2i32,
+        msg: PeerMsg.InstallSnapshot(InstallSnapshot{ term: 7i64, leader: 1i32,
+            last_idx: 8i64, last_term: 4i64, members: raw members_pack(@ms), data: raw bytes() }) });
+    if (!(raw heartbeat(@f, 3i32, 9i64, 7i64)) || !(raw sent_snapshot(@f, 8i64, 4i64)) ||
+        raw sent_snapshot(@f, 8i64, 0i64)) { pass 4i32; }
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    uint8:k = argv[1i64].ptr[0i64];
+    if (k == ('b' => uint8)) { exit raw bootstrap(); }
+    if (k == ('r' => uint8)) { exit raw redirect(); }
+    if (k == ('f' => uint8)) { exit raw campaign(false, false); }
+    if (k == ('C' => uint8)) { exit raw campaign(true, false); }
+    if (k == ('e' => uint8)) { exit raw campaign(false, true); }
+    if (k == ('v' => uint8)) { exit raw votes(); }
+    if (k == ('V' => uint8)) { exit raw step_down(raw grant(9i64)); }
+    if (k == ('A' => uint8)) { exit raw step_down(raw ack(9i64, 1i64)); }
+    if (k == ('I' => uint8)) { exit raw step_down(raw answered(9i64, false, 1i64)); }
+    if (k == ('w' => uint8)) { exit raw election_failure(); }
+    if (k == ('s' => uint8)) { exit raw short_batch(); }
+    if (k == ('p' => uint8)) { exit raw prev_check(); }
+    if (k == ('a' => uint8)) { exit raw replicate(); }
+    if (k == ('m' => uint8)) { exit raw replay(false); }
+    if (k == ('M' => uint8)) { exit raw replay(true); }
+    if (k == ('t' => uint8)) { exit raw truncate_change(); }
+    if (k == ('d' => uint8)) { exit raw refuse(); }
+    if (k == ('j' => uint8)) { exit raw join_peer(); }
+    if (k == ('l' => uint8)) { exit raw leave(); }
+    if (k == ('k' => uint8)) { exit raw take(); }
+    if (k == ('o' => uint8)) { exit raw oversize_take(); }
+    if (k == ('u' => uint8)) { exit raw superseded(); }
+    if (k == ('i' => uint8)) { exit raw install_tail(true); }
+    if (k == ('x' => uint8)) { exit raw install_tail(false); }
+    if (k == ('h' => uint8)) { exit raw install_ahead(); }
+    if (k == ('z' => uint8)) { exit raw behind_apply(); }
+    if (k == ('y' => uint8)) { exit raw retry(false); }
+    if (k == ('Y' => uint8)) { exit raw retry(true); }
+    if (k == ('R' => uint8)) { exit raw resume_peer(raw answered(7i64, true, 8i64), 8i64); }
+    if (k == ('S' => uint8)) { exit raw resume_peer(raw answered(7i64, false, 9i64), 9i64); }
+    if (k == ('P' => uint8)) { exit raw resume_peer(raw ack(7i64, 9i64), 9i64); }
+    if (k == ('L' => uint8)) { exit raw finish_leader(); }
+    if (k == ('F' => uint8)) { exit raw reject_peer(raw install(7i64, 8i64, 4i64, 3i32), StoreFailed); }
+    if (k == ('E' => uint8)) { exit raw reject_peer(raw append(7i64, 0i64, 0i64, 0i64, raw one(raw command(7i64, 11i64))), StoreFailed); }
+    if (k == ('B' => uint8)) { exit raw too_many(); }
+    if (k == ('D' => uint8)) { exit raw oversize_install(); }
+    if (k == ('O' => uint8)) { exit raw oversize_submit(); }
+    if (k == ('T' => uint8)) { exit raw reject_peer(raw append(7i64, 0i64, 0i64, 0i64, buffer_new(1i64)), Malformed); }
+    if (k == ('g' => uint8)) { exit raw prior_term(); }
+    if (k == ('n' => uint8)) { exit raw ungated(); }
+    if (k == ('q' => uint8)) { exit raw no_progress(); }
+    if (k == ('H' => uint8)) { exit raw readers(); }
+    exit 99i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (ValidCall) { exit 200i32; },
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed) { exit 201i32; },
+        (OutOfBounds, IntOverflow, DivByZero, DivOverflow, HeapOom, HeapBadRequest,
+         WildLeak, StackExhausted, MachineFault, Unreachable, DecreasesViolated,
+         LimitViolated) { exit 202i32; },
+        (*) { exit 203i32; }
+    }
+    exit 203i32;
+};
