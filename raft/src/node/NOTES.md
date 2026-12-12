@@ -73,6 +73,30 @@ func:failsafe = int32(Error:e) {
 };
 ```
 
+**POSSIBLE FAULT at 9fab5690 — moving a struct after list removal (line 90).** Save as `spawn_list.npk` and run `pin/npkc spawn_list.npk -o spawn_list.ll`. The frontend exits 1 with `NITPICK-BORROW-004` at `move(s)` on line 8, before either optimization level. Expected compilation and exit 0. The list holds only integers, the removed element is discarded, and the task takes the owner through a `move` parameter (CONCURRENCY_REFERENCE §5.1). The harness builds the single-voter bootstrap directly.
+
+```nitpick
+mod:spawn_list;
+struct:S = { List<int32>:xs; };
+async func:consume = NIL(move S:s) { pass NIL; };
+async func:main = int32(cstring[]:args) {
+    S:s = S{ xs: raw list_init::<int32>(1i64) };
+    drop list_push(@s.xs, 1i32);
+    discard(raw list_swap_remove(@s.xs, 0i64));
+    drop consume(move(s));
+    exit 0i32;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (ChannelClosed, StaleHandle, DeadlineExceeded, IntOverflow, HeapOom,
+         HeapBadRequest, OutOfBounds, WildLeak, StackExhausted, MachineFault,
+         Unreachable, DecreasesViolated, LimitViolated) { exit 1i32; },
+        (*) { exit 1i32; }
+    }
+    exit 1i32;
+};
+```
+
 ## Delivery record
 
 Queue line 79, **node part**, delivered by Astra (OpenAI, GPT-6 Codex) on 2026-12-12 in `raft/src/node/`. The files are `raft_node.npk`, `node_harness.npk`, `fixture/raft_core.npk`, `run_harness.sh` and `NOTES.md`.
@@ -88,3 +112,13 @@ Duet's probe 2 (core review, finding 2) now runs through the mailbox against the
 `bash raft/src/node/run_harness.sh` exited 0 at pin `9fab5690` with the SHA-256 digests above. All 13 checks passed at each of `-O0` and `-O2` (six real-core checks and seven fixture checks, including expected exits 90 and 202).
 
 **Integration dependency.** This checkout's `raft_common` predates the §1 amendment. For that exact source digest the runner stages only the three missing declarations (`SubmitResp.Unknown`, `Effects.unknown`, `SnapData.last_idx`) in its temporary copy. Other versions pass through unchanged. Direct builds need the amended common module. The real core ran unchanged and still predates its separate R5 and snapshot validation fixes, so only the fixture exercised those two new inputs to the shell. No new compiler faults observed.
+
+### Line 90 — node: OverLimit reply
+
+Delivered by Astra (OpenAI, GPT-6 Codex) on 2026-12-12 in `raft/src/node/` (`raft_node.npk`, `node_harness.npk`, `run_harness.sh` and `NOTES.md`).
+
+After releasing the store guard, the shell answers a failed oversize submit with `RefusedOverLimit` and propagates `OverLimit` to the existing `Event.Log(1)` handler. It discards the failed call's effects and keeps the incarnation running.
+
+The real-core case sends nine bytes against an eight-byte limit. On receiving the log event it checks for an already queued refusal with a zero-deadline receive. The same leader then appends and commits index 2 immediately after the election no-op. The refused client receives no second reply. The fixture checks the same refusal while the failing handler fills every effects list. Both checks failed with `BadReply` (exit 4) before the fix at both levels.
+
+At pin `9fab5690` with the SHA-256 digests above, `bash raft/src/node/run_harness.sh` passed 14/14 checks and the production node seam suite passed 9/9 at each of `-O0` and `-O2`, including expected control and failsafe exits. The seam runner used a temporary build directory under `raft/src/node/`. Both used the delivered common module unchanged. The bootstrap compiler refusal is recorded under Compiler notes.

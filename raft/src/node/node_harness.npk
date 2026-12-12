@@ -13,9 +13,9 @@ error:BadReply;
 error:BadImage;
 error:Control;
 
-func:members = List<Member>() never fails {
+func:members = List<Member>(int32:first) never fails {
     List<Member>:ms = raw list_init::<Member>(2i64);
-    for (int32:i in 1i32..2i32) {
+    for (int32:i in first..2i32) {
         drop list_push(@ms, Member{ id: i, voting: true, active: true,
             voting_committed: true, addition_committed: true });
     }
@@ -281,6 +281,46 @@ async func:stop = NIL(NodeEndpoints:ep) {
     pass NIL;
 };
 
+// By the time the advisory arrives the refusal must already be queued.
+async func:refused_over_limit = NIL(NodeEndpoints:ep, Channel<SubmitResp, 3i32, 2i64>:ch) {
+    relay await log_event(ep, 1i32);
+    Result<SubmitResp>:r = await ch.recv(raw duration_ms(0i64));
+    if (r.is_error) { !!! BadReply; }
+    pick (r.value) {
+        (SubmitResp.RefusedOverLimit) { },
+        (*) { !!! BadReply; }
+    }
+    pass NIL;
+};
+
+async func:oversize_submit = NIL(NodeEndpoints:ep) {
+    // Elect the sole voter and drain election events through the tick ack.
+    relay await put(ep, NodeMsg.Tick(200i64));
+    bool:ready = false;
+    while (!ready) unbounded {
+        Event:ev = relay await event(ep);
+        pick (ev) {
+            (Event.TickAck) { ready = true; },
+            (Event.LeaderChanged(id, term)) { if (id != 2i32) { !!! BadEvent; } },
+            (Event.Log(code)) { },
+            (*) { !!! BadEvent; }
+        }
+    }
+    Channel<SubmitResp, 3i32, 2i64>:big = channel() ?! Unreachable;
+    Entry:e = Entry{ term: 0i64, id: 99i64, kind: EntryKind.Normal,
+                     node: 0i32, data: buffer_new(9i64) }; // max_payload + 1
+    relay await put(ep, NodeMsg.Submit(Submit{ entry: move(e), reply: big }));
+    relay await refused_over_limit(ep, big);
+
+    // R6's no-op is still the only entry. The same leader commits index 2.
+    Channel<SubmitResp, 3i32, 2i64>:next = channel() ?! Unreachable;
+    relay await accepted(ep, next, 2i64);
+    relay await committed(next, 2i64);
+    relay await stop(ep);
+    relay await unanswered(big);
+    pass NIL;
+};
+
 async func:outcomes = NIL(NodeEndpoints:ep) {
     Channel<SubmitResp, 3i32, 2i64>:a = channel() ?! Unreachable;
     Channel<SubmitResp, 3i32, 2i64>:b = channel() ?! Unreachable;
@@ -292,9 +332,10 @@ async func:outcomes = NIL(NodeEndpoints:ep) {
     relay await accepted(ep, c, 3i64);
     relay await committed(c, 3i64);
     relay await accepted(ep, uncertain, 4i64);
-    // The failing handler fills every list. Only Log may get out.
+    // The handler fills every list before failing. Only the shell's
+    // refusal and Log may get out.
     relay await submit(ep, big, 99i64);
-    relay await log_event(ep, 1i32);
+    relay await refused_over_limit(ep, big);
     relay await unanswered(big);
     relay await unanswered(a);
     relay await unanswered(b);
@@ -465,8 +506,9 @@ async func:pressure = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store) {
 };
 
 async func:run = NIL(uint8:k) {
+    int32:first = is (k == ('l' => uint8)) : 2i32 : 1i32;
     Config:conf = Config{ id: 2i32, election_ms: 100i64, request_ms: 10i64,
-        seed: 19i64, bootstrap: raw members(), limits: Limits{ max_batch: 4i32,
+        seed: 19i64, bootstrap: raw members(first), limits: Limits{ max_batch: 4i32,
             max_payload: 8i64, max_snapshot: 64i64, max_nodes: 3i32 } };
     relay config_check(@conf);
     Store:s = raw store_new(conf.limits);
@@ -475,7 +517,7 @@ async func:run = NIL(uint8:k) {
     if (seeded) {
         relay persist_term(@s, 9i64);
         relay persist_vote(@s, 1i32);
-        relay store_save_snapshot(@s, 8i64, 4i64, raw members(), raw payload(42u8), false);
+        relay store_save_snapshot(@s, 8i64, 4i64, raw members(1i32), raw payload(42u8), false);
         Entry:tail = Entry{ term: 8i64, id: 21i64, kind: EntryKind.Normal,
                             node: 0i32, data: raw payload(7u8) };
         relay store_offer(@s, @tail, 9i64);
@@ -503,6 +545,7 @@ async func:run = NIL(uint8:k) {
         } else {
             relay await restore(ep, 0i64, false);
             if (k == ('a' => uint8)) { relay await replacement(ep); }
+            else if (k == ('l' => uint8)) { relay await oversize_submit(ep); }
             else if (k == ('o' => uint8)) { relay await outcomes(ep); }
             else if (k == ('f' => uint8)) { relay await failure(ep, @store); }
             else if (k == ('e' => uint8)) {

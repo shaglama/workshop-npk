@@ -61,6 +61,7 @@ check r restart
 check C restore-control 90
 check t teardown
 check a overwrite-and-commit
+check l oversize-submit
 echo "Scripted effect fixture"
 cp "$here/fixture/raft_core.npk" core/
 build

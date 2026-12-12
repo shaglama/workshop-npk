@@ -261,11 +261,20 @@ async func:dispatch = Step(Node->:n, Mutex<Store, 1i32>->:store,
         },
         (NodeMsg.Submit(s)) {
             Channel<SubmitResp, 3i32, 2i64>:reply = s.reply;
-            SubmitResp:resp;
+            Result<SubmitResp>:r;
             {
                 Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
-                resp = relay node_on_submit(n, @g.value, move(s.entry), @fx);
+                r = node_on_submit(n, @g.value, move(s.entry), @fx);
             }
+            if (r.is_error) {
+                // Reply before the incarnation logs OverLimit. Returning
+                // the error discards the failed handler's effects.
+                if (r.err == OverLimit) {
+                    relay await answer(reply, SubmitResp.RefusedOverLimit);
+                }
+                fail r.err;
+            }
+            SubmitResp:resp = r.value;
             relay await answer(reply, resp);
             pick (resp) {
                 (SubmitResp.Appended(idx)) {
