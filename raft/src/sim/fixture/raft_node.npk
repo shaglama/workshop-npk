@@ -75,7 +75,30 @@ pub async func:node_supervisor = NIL(move Config:conf, NodeEndpoints:ep,
             (NodeMsg.Submit(s)) {
                 int64:idx = is (mode == ('x' => int64)) : 2i64 : 1i64;
                 relay await s.reply.send(SubmitResp.Appended(idx), raw duration_ms(5000i64));
-                if (mode == 7i64 || mode == ('u' => int64)) {
+                if (mode == 6i64) {
+                    // Keep this ticket open through the next tick. Closing
+                    // the second submit's reply makes the driver unwind.
+                    Duration:wait = raw duration_ms(5000i64);
+                    NodeMsg:next = relay await ep.inbox.recv(wait);
+                    pick (next) {
+                        (NodeMsg.Tick(ms)) { relay await event(ep, id, Event.TickAck); },
+                        (*) { #unreachable(); }
+                    }
+                    NodeMsg:second = relay await ep.inbox.recv(wait);
+                    pick (move(second)) {
+                        (NodeMsg.Submit(other)) { relay other.reply.close(); },
+                        (*) { #unreachable(); }
+                    }
+                    Result<NodeMsg>:end_run = await ep.inbox.recv(wait);
+                    if (!end_run.is_error) { #unreachable(); }
+                    if (end_run.err != ChannelClosed) { #unreachable(); }
+                    // The first reply must still be live after mailbox
+                    // close. A trap makes a stale send visible even when
+                    // the driver's own error takes precedence at join.
+                    Result<NIL>:late = await s.reply.send(SubmitResp.Unknown(idx), wait);
+                    if (late.is_error) { !!! Unreachable; }
+                    pass NIL;
+                } else if (mode == 7i64 || mode == ('u' => int64)) {
                     relay await s.reply.send(SubmitResp.Unknown(idx), raw duration_ms(5000i64));
                 } else if (mode >= ('a' => int64)) {
                     relay await s.reply.send(SubmitResp.Overwritten(idx), raw duration_ms(5000i64));

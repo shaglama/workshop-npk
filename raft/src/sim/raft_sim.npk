@@ -40,7 +40,27 @@ async func:reply_channel = Channel<SubmitResp, 3i32, 2i64>() gives {
     pass ch;
 };
 
-// The same factory shape for the per-node channels run_cluster
+// The recursive supervisor frames enclose run_ticks. Ask the run's
+// root for each fresh endpoint so its lifetime encloses those frames,
+// including their joins on an error. Only one request can be pending.
+enum:DriverRequest = { NeedReply; Finished(SimReport); Failed(Error); };
+struct:Client = {
+    Channel<DriverRequest, 3i32, 1i64>:requests;
+    Channel<Channel<SubmitResp, 3i32, 2i64>, 3i32, 1i64>:replies;
+};
+
+async func:client_channels = Client() gives {
+    Channel<DriverRequest, 3i32, 1i64>:requests = channel() ?! Unreachable;
+    Channel<Channel<SubmitResp, 3i32, 2i64>, 3i32, 1i64>:replies = channel() ?! Unreachable;
+    pass Client{ requests: requests, replies: replies };
+};
+
+async func:request_reply = Channel<SubmitResp, 3i32, 2i64>(Client:c) {
+    relay await c.requests.send(DriverRequest.NeedReply, raw duration_ms(60000i64));
+    pass relay await c.replies.recv(raw duration_ms(60000i64));
+};
+
+// The same factory shape for the per-node channels the driver
 // makes in its setup loop (item (f): a channel created in the
 // loop body itself would be reclaimed at the iteration's end).
 async func:inbox_channel = Channel<NodeMsg, 2i32, 64i64>() gives {
@@ -70,6 +90,7 @@ fixed int32:ELECTION = 4i32;
 fixed int32:LOST = 5i32;
 fixed int32:STALL = 6i32;
 fixed int32:FALSE_OVERWRITTEN = 7i32;
+fixed int32:TERM_DECREASE = 8i32;
 
 // Every valid applied log is a prefix of a single immutable history.
 // A cursor per node therefore represents its entire volatile log. The
@@ -96,6 +117,9 @@ func:accept = int32(Machine->:m, int64:slot, int64:idx, Entry:e) never fails {
     if (idx <= m.history.count) {
         if (!raw same(m.history[idx - 1i64], e)) { pass 2i32; }
     } else {
+        // Apply and Restore extend the same history. Every kind has a
+        // term, including no-ops and membership changes.
+        if (idx > 1i64 && e.term < m.history[idx - 2i64].term) { pass TERM_DECREASE; }
         if (e.kind == EntryKind.Normal) {
             int64:i = m.history.count;
             int64:previous = 0i64;
@@ -207,6 +231,7 @@ pub async func:sm_run = NIL(Channel<SmIn, 2i32, 64i64>:inbox,
 };
 
 struct:Ports = {
+    Client:client;
     Channel<NetMsg, 2i32, 128i64>:net;
     Channel<SmIn, 2i32, 64i64>:sm;
     Channel<CheckMsg, 3i32, 64i64>:checks;
@@ -579,7 +604,7 @@ async func:run_ticks = NIL(SimConfig->:sc, List<SimAction>->:script, bool:auto_s
                 EntryKind:k = relay await follow(d, stores, host, target);
                 if (k != EntryKind.NoOp) {
                     Entry:e = Entry{ term: 0i64, kind: k, node: target, id: 0i64, data: buffer_new(0i64) };
-                    Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+                    Channel<SubmitResp, 3i32, 2i64>:ch = relay await request_reply(p.client);
                     relay await command(d, (<-eps)[(host => int64) - 1i64], host, e, ch);
                 }
             }
@@ -588,7 +613,7 @@ async func:run_ticks = NIL(SimConfig->:sc, List<SimAction>->:script, bool:auto_s
         if (auto_submit && host != 0i32) {
             Entry:e = Entry{ term: 0i64, kind: EntryKind.Normal,
                 node: 0i32, id: t + 1i64, data: buffer_new(0i64) };
-            Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+            Channel<SubmitResp, 3i32, 2i64>:ch = relay await request_reply(p.client);
             relay await command(d, (<-eps)[(host => int64) - 1i64], host, e, ch);
         }
         while (next < (<-script).count && (<-script)[next].tick == t)
@@ -598,7 +623,7 @@ async func:run_ticks = NIL(SimConfig->:sc, List<SimAction>->:script, bool:auto_s
             if (raw is_submit((<-script)[next].op)) {
                 int64:i = (id => int64) - 1i64;
                 if (id != 0i32 && !d.nodes[i].down) {
-                    Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+                    Channel<SubmitResp, 3i32, 2i64>:ch = relay await request_reply(p.client);
                     relay await submit_action(d, (<-eps)[i], id, (<-script)[next].op, ch);
                 }
             } else {
@@ -737,7 +762,8 @@ func:validate = NIL(SimConfig->:sc, List<SimAction>->:script) {
     pass NIL;
 };
 
-async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script, bool:auto_submit) {
+async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script,
+                              bool:auto_submit, Client:client) {
     relay validate(@sc, @script);
     int64:n = sc.nodes => int64;
     Channel<NetMsg, 2i32, 128i64>:net = channel() ?! Unreachable;
@@ -745,7 +771,7 @@ async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script, b
     Channel<CheckMsg, 3i32, 64i64>:checks = channel() ?! Unreachable;
     Channel<EventIn, 2i32, 64i64>:events = channel() ?! Unreachable;
     Channel<SnapData, 3i32, 1i64>:sync_reply = channel() ?! Unreachable;
-    Ports:p = Ports{ net: net, sm: sm, checks: checks, events: events, fence: sync_reply };
+    Ports:p = Ports{ client: client, net: net, sm: sm, checks: checks, events: events, fence: sync_reply };
     List<Channel<NodeMsg, 2i32, 64i64>>:boxes = raw list_init::<Channel<NodeMsg, 2i32, 64i64>>(n);
     List<Mutex<Store, 1i32>>:stores = raw list_init::<Mutex<Store, 1i32>>(n);
     List<Channel<LifeMsg, 3i32, 4i64>>:lifes = raw list_init::<Channel<LifeMsg, 3i32, 4i64>>(n);
@@ -793,11 +819,56 @@ async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script, b
     pass d.report;
 };
 
+async func:drive = NIL(move SimConfig:conf, move List<SimAction>:script, bool:auto_submit, Client:c) {
+    Result<SimReport>:r = await cluster(move(conf), move(script), auto_submit, c);
+    if (r.is_error) {
+        relay await c.requests.send(DriverRequest.Failed(r.err), raw duration_ms(60000i64));
+    } else {
+        relay await c.requests.send(DriverRequest.Finished(r.value), raw duration_ms(60000i64));
+    }
+    pass NIL;
+};
+
+async func:next_request = SimReport?(Client:c) {
+    while (true) unbounded {
+        Result<DriverRequest>:r = await c.requests.recv(raw duration_ms(60000i64));
+        if (r.is_error) {
+            if (r.err != DeadlineExceeded) { fail r.err; }
+            continue;
+        }
+        DriverRequest:req = r.value;
+        pick (req) {
+            (DriverRequest.NeedReply) { pass NIL; },
+            (DriverRequest.Finished(report)) { pass report; },
+            (DriverRequest.Failed(err)) { fail err; }
+        }
+    }
+    pass NIL;
+};
+
+// Keep the gives call in each public entry point. A shared helper
+// returning after the tick loop would reclaim replies before teardown.
 pub async func:run_script = SimReport(move SimConfig:conf, move List<SimAction>:script) {
-    pass relay await cluster(move(conf), move(script), false);
+    Client:c = relay await client_channels();
+    drop drive(move(conf), move(script), false, c);
+    while (true) unbounded {
+        SimReport?:done = relay await next_request(c);
+        if (done != NIL) { pass done ??! Unreachable; }
+        Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+        relay await c.replies.send(ch, raw duration_ms(60000i64));
+    }
+    #unreachable();
 };
 
 pub async func:run_cluster = SimReport(move SimConfig:conf) {
     List<SimAction>:script = raw list_init::<SimAction>(0i64);
-    pass relay await cluster(move(conf), move(script), true);
+    Client:c = relay await client_channels();
+    drop drive(move(conf), move(script), true, c);
+    while (true) unbounded {
+        SimReport?:done = relay await next_request(c);
+        if (done != NIL) { pass done ??! Unreachable; }
+        Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+        relay await c.replies.send(ch, raw duration_ms(60000i64));
+    }
+    #unreachable();
 };

@@ -35,7 +35,47 @@ func:submit = SimOp(int64:id, EntryKind:k, int32:target) never fails {
     pass SimOp.Submit(Entry{ term: 0i64, id: id, kind: k, node: target, data: buffer_new(0i64) });
 };
 
+// Duet's probe T. Increasing Normal IDs isolate the term regression.
+// Also challenge the same check on a restored prefix ending in a no-op.
+async func:term_probe = int32(bool:restore) {
+    Channel<SmIn, 2i32, 64i64>:inbox = channel() ?! Unreachable;
+    Channel<CheckMsg, 3i32, 64i64>:checks = channel() ?! Unreachable;
+    Entry:first = Entry{ term: 8i64, id: 1i64, kind: EntryKind.Normal,
+                         node: 0i32, data: buffer_new(0i64) };
+    Entry:second = Entry{ term: 7i64, id: 2i64, kind: EntryKind.Normal,
+                          node: 0i32, data: buffer_new(0i64) };
+    {
+        drop sm_run(inbox, checks);
+        if (restore) {
+            second.kind = EntryKind.NoOp;
+            second.id = 0i64;
+            List<Entry>:prefix = raw list_init::<Entry>(2i64);
+            drop list_push(@prefix, move(first));
+            drop list_push(@prefix, move(second));
+            relay await inbox.send(SmIn{ from: 1i32, msg: SmMsg.Restore(SnapRestore{
+                last_idx: 2i64, last_term: 7i64, data: raw entries_pack(@prefix) }) },
+                raw duration_ms(2000i64));
+        } else {
+            relay await inbox.send(SmIn{ from: 1i32, msg: SmMsg.Apply(ApplyItem{
+                idx: 1i64, entry: move(first) }) }, raw duration_ms(2000i64));
+            relay await inbox.send(SmIn{ from: 1i32, msg: SmMsg.Apply(ApplyItem{
+                idx: 2i64, entry: move(second) }) }, raw duration_ms(2000i64));
+        }
+        relay inbox.close();
+    }
+    Result<CheckMsg>:r = await checks.recv(raw duration_ms(0i64));
+    if (r.is_error) {
+        if (r.err != DeadlineExceeded) { fail r.err; }
+        pass 0i32;
+    }
+    if (r.value.from != 1i32 || r.value.idx != 2i64 || r.value.term != 7i64) { pass 83i32; }
+    pass r.value.code;
+};
+
 async func:run = int32(uint8:k) {
+    if (k == ('T' => uint8) || k == ('R' => uint8)) {
+        pass relay await term_probe(k == ('R' => uint8));
+    }
     SimConfig:sc = raw config(3i32, 3i32, 80i64, 7i64);
     if (k == ('f' => uint8)) {
         // §6 at PLAN.md's 16 MiB snapshot limit and the harness's 1 MiB.
@@ -76,7 +116,9 @@ async func:run = int32(uint8:k) {
         drop add(@s, 22i64, 0i32, raw submit(0i64, EntryKind.AddNonVoting, 2i32));
         drop add(@s, 50i64, 0i32, raw submit(0i64, EntryKind.Demote, 2i32));
         drop add(@s, 140i64, 0i32, raw submit(8i64, EntryKind.Normal, 0i32));
-        min = 8i64;
+        // Leader applies NoOp, AddNonVoting, AddVoting, Demote, Remove
+        // and Normal. Node 2 applies only the first three before retirement.
+        min = 9i64;
     } else if (k == ('r' => uint8) || k == ('s' => uint8)) {
         sc = raw config(1i32, 1i32, 55i64, 9i64);
         drop add(@s, 20i64, 1i32, raw submit(1i64, EntryKind.Normal, 0i32));
@@ -126,6 +168,16 @@ async func:run = int32(uint8:k) {
         sc.node_cfg.election_ms = k => int64;
         int64:id = is (k == ('i' => uint8)) : 2i64 : 1i64;
         drop add(@s, 1i64, 1i32, raw submit(id, EntryKind.Normal, 0i32));
+    } else if (k == ('6' => uint8) || k == ('L' => uint8)) {
+        // The fixture forces a driver error on the second submit, then
+        // resolves the first ticket during teardown. Exercise both roots.
+        sc = raw config(1i32, 1i32, 3i64, 1234i64);
+        sc.node_cfg.election_ms = 6i64;
+        standard = k == ('L' => uint8);
+        if (!standard) {
+            drop add(@s, 1i64, 1i32, raw submit(1i64, EntryKind.Normal, 0i32));
+            drop add(@s, 2i64, 1i32, raw submit(2i64, EntryKind.Normal, 0i32));
+        }
     } else if (k >= ('0' => uint8) && k <= ('9' => uint8)) {
         // Fixture modes 1,2,4,5,7,8,9 and 0 (clean Down instead of ack).
         int64:mode = (k => int64) - 48i64;
@@ -147,7 +199,7 @@ async func:run = int32(uint8:k) {
         if (k == ('l' => uint8) && r.ticks_run != 44i64) { pass 87i32; }
         pass r.fail_code;
     }
-    if ((k == ('s' => uint8) || k == ('r' => uint8) || k == ('q' => uint8)) &&
+    if ((k == ('s' => uint8) || k == ('r' => uint8) || k == ('q' => uint8) || k == ('m' => uint8)) &&
         r.applied_total != min) { pass 86i32; }
     if (r.fail_code != 0i32 || r.ticks_run != ticks) { pass 88i32; }
     if (r.applied_total < min) { pass 89i32; }
