@@ -8,18 +8,20 @@ The port follows the offer, newest-first delete and floor arithmetic of Willem-H
 
 ## Verification
 
-From the repository root, run `python3 raft/src/log/run_harness.py`. It uses the real common and store modules in the checkout, LLVM 20, and the pinned compiler, runtime and library. The seeded harness checks the index, term, metadata and payload at every position against a plain list model and compares the store mirror after each command. Its poll removes the oldest item using the paired retaining snapshot call. The other harness cases check the exact encoded batch limit, partial progress and retry after a failed pop, batch order after compaction and regrowth, and a live entry at the largest representable index.
+From the repository root, run `python3 raft/src/log/run_harness.py`. It uses the real common and store modules in the checkout, LLVM 20, and the pinned compiler, runtime and library. The seeded harness checks the index, term, metadata and payload at every position against a plain list model and compares the store mirror after each command. Its poll removes the oldest item using the paired retaining snapshot call. The other harness cases check the exact encoded batch limit, rollback and retry after a failed offer, partial progress and retry after a failed pop, batch order after compaction and regrowth, and a live entry at the largest representable index.
 
 The seam runner and source are staged under the log part. The staged source adds `Malformed` to the common import and failsafe arm to satisfy the documented module-wide census at this pin. It runs the original assertions, traces and planted controls.
 
 | Test | `-O0` | `-O2` |
 | --- | --- | --- |
-| Batch bounds, failed pop, compaction and growth | 3/3 exited 0 | 3/3 exited 0 |
+| Batch bounds, failed offer, failed pop, compaction and growth | 4/4 exited 0 | 4/4 exited 0 |
 | Seeded model fuzz | 8/8 exited 0, 4,096 commands | 8/8 exited 0, 4,096 commands |
 | Round 1 ordinary seam traces | 8/8 exited 0 | 8/8 exited 0 |
 | Round 1 compacted-term control | Exited 90 | Exited 90 |
 | Round 2 additional seam traces | 4/4 exited 0 | 4/4 exited 0 |
 | Round 2 failed-offer control | Exited 91 | Exited 91 |
+
+Case 23 uses a 35-byte payload limit and a 64-byte snapshot limit. An entry at the payload limit plus its 29-byte header fills the batch exactly. The standalone failed-offer case (`f`) arms the next store write, requires `StoreFailed`, checks that the log and mirror are still empty, and verifies that the retry lands at index 1 in both. With a temporary copy of the log that pushes before offering, `f` exits 51 at both levels on the state check.
 
 Compiler commit `9fab569036381c02683ecfc3f42877abb821b92e`. SHA-256 digests follow.
 
@@ -57,3 +59,5 @@ func:failsafe = int32(Error:e) {
 ## Delivery record
 
 Queue line 64, **log part**, delivered by Sol (OpenAI, GPT-6 Codex) on 2026-12-11 in `raft/src/log/`. The delivery includes `raft_log.npk`, `log_harness.npk`, `run_harness.py`, `LICENSE` and these notes.
+
+Queue line 68, **log harness: case 23 config and the failed-offer case**, delivered by Sol (OpenAI, GPT-6 Codex) on 2026-12-12 in `raft/src/log/` (`log_harness.npk`, `run_harness.py` and these notes). The runner exited 0 with 26 checks per level at `-O0` and `-O2`, including the seam controls.

@@ -37,7 +37,8 @@ def main():
             run("llc-20", level, "-filetype=obj", "-relocation-model=static",
                 ir, "-o", "harness.o")
             run("ld.lld-20", "-static", "-o", "harness", "harness.o", PIN / "npkrt.o")
-            for scenario, label in (("b", "batch bounds"), ("p", "failed pop"),
+            for scenario, label in (("b", "batch bounds"), ("f", "failed offer"),
+                                    ("p", "failed pop"),
                                     ("g", "compaction and growth")):
                 run(work / "harness", scenario)
                 print(f"{level} {label}: PASS", flush=True)

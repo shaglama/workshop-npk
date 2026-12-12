@@ -108,7 +108,8 @@ func:batch_matches = bool(Log->:l, int64:idx, int32:max, int64:count,
 };
 
 func:test_batch_bounds = int32() never fails {
-    Limits:lim = Limits{ max_batch: 8i32, max_payload: 36i64,
+    // The 64-byte cap fits a maximum payload and its 29-byte header.
+    Limits:lim = Limits{ max_batch: 8i32, max_payload: 35i64,
                          max_snapshot: 64i64, max_nodes: 1i32 };
     Log:l = raw log_new(lim);
     Store:s = raw store_new(lim);
@@ -116,12 +117,12 @@ func:test_batch_bounds = int32() never fails {
     drop append_fixture(@l, @s, 2i64, 3i64);
     drop append_fixture(@l, @s, 3i64, 4i64);
     drop append_fixture(@l, @s, 4i64, 0i64);
-    drop append_fixture(@l, @s, 5i64, 36i64);
+    drop append_fixture(@l, @s, 5i64, 35i64);
     drop append_fixture(@l, @s, 6i64, 0i64);
     if (!(raw batch_matches(@l, 1i64, 8i32, 2i64, 64i64))) { pass 20i32; }
     if (!(raw batch_matches(@l, 2i64, 8i32, 1i64, 32i64))) { pass 21i32; }
     if (!(raw batch_matches(@l, 3i64, 8i32, 2i64, 62i64))) { pass 22i32; }
-    if (!(raw batch_matches(@l, 5i64, 8i32, 0i64, 0i64))) { pass 23i32; }
+    if (!(raw batch_matches(@l, 5i64, 8i32, 1i64, 64i64))) { pass 23i32; }
     if (!(raw batch_matches(@l, 7i64, 8i32, 0i64, 0i64))) { pass 24i32; }
     if (!(raw batch_matches(@l, 1i64, 0i32, 0i64, 0i64))) { pass 25i32; }
 
@@ -133,6 +134,29 @@ func:test_batch_bounds = int32() never fails {
     if (!(raw batch_matches(@count_log, 1i64, 9i32, 2i64, 60i64))) { pass 26i32; }
     if (!(raw batch_matches(@count_log, 2i64, 1i32, 1i64, 30i64))) { pass 27i32; }
     pass 0i32;
+};
+
+func:test_log_append_failed_offer = int32() never fails {
+    Limits:lim = Limits{ max_batch: 8i32, max_payload: 16i64,
+                         max_snapshot: 256i64, max_nodes: 1i32 };
+    Log:l = raw log_new(lim);
+    Store:s = raw store_new(lim);
+    List<ModelEntry>:model = raw list_init::<ModelEntry>(0i64);
+    ModelEntry:v = ModelEntry{ id: 1i64, term: 2i64, len: 3i64, byte: 170u8 };
+
+    drop store_fail_after(@s, 0i64);
+    Result<NIL>:failed = log_append(@l, @s, raw entry(v));
+    if (failed.is_error) {
+        if (failed.err != StoreFailed) { pass 50i32; }
+    } else {
+        pass 50i32;
+    }
+    if (raw check_model(@l, @s, @model, 0i64, 0i64) != 0i32) { pass 51i32; }
+
+    // The arm clears after one failure, so the retry takes index 1.
+    discard(log_append(@l, @s, raw entry(v)) ?! UnexpectedError);
+    drop list_push(@model, v);
+    pass raw check_model(@l, @s, @model, 0i64, 0i64);
 };
 
 func:test_log_delete_failed_pop = int32() never fails {
@@ -202,6 +226,7 @@ func:main = int32(cstring[]:argv) {
     if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 90i32; }
     uint8:scenario = argv[1i64].ptr[0i64];
     if (scenario == 98u8) { exit raw test_batch_bounds(); }          // b
+    if (scenario == 102u8) { exit raw test_log_append_failed_offer(); } // f
     if (scenario == 112u8) { exit raw test_log_delete_failed_pop(); } // p
     if (scenario == 103u8) { exit raw test_log_compact_and_grow(); }  // g
     if (scenario >= 48u8 && scenario <= 55u8) {
