@@ -115,7 +115,7 @@ while a spawned child is waiting on a channel, the following
 program traps MachineFault (exit 217) at both levels. The
 original occurrence was an early return on the stub's empty
 snapshot reply. In the suite the parent records the failed
-assertion, closes the inbox, and then joins.
+assertion, closes the inbox, and then joins. Ruled by the compiler manager (2026-12-12): DEF-945, new, HIGH — a MachineFault in safe code, in main itself; the trigger is the child's recv loop and its error branches together. The workaround in this suite (record the failure, close the inbox, then join) is the road.
 
 CONCURRENCY §2.2 specifies a bounded scope-exit join. If the
 child winds up, the parent's own error should win (exit 42).

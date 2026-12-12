@@ -363,9 +363,16 @@ Client submission. `Submit` replaces `raft_recv_entry` plus the
 host's polling of `raft_msg_entry_response_committed`: the
 reply endpoint rides in the message (D-182), the immediate
 outcome is sent on it at once, and the final outcome —
-committed, overwritten by another leader (the C's -1), or
-unknown after a snapshot install replaced it (section 4,
-R5) — follows on the same endpoint when it is known. The shell (§5)
+committed, overwritten, or unknown after a snapshot
+install replaced it (section 4, R5) — follows on the same
+endpoint when it is known. A final outcome is decided
+only by commitment (section 4): Committed when the entry
+at the submit's index commits with the submit's term,
+Overwritten when a different entry commits at that index.
+A truncation alone decides nothing — an entry truncated
+on one node can still commit through another leader (the
+paper's Figure 8) — so until commitment decides it, no
+final answer is sent. The shell (§5)
 keeps the pending table; the core reports index outcomes in
 `Effects`.
 
@@ -379,8 +386,11 @@ pub enum:SubmitResp = {
     RefusedOverLimit;           // the submission exceeds a stated limit;
                                 // refused at once, nothing is appended
                                 // (section 5)
-    Committed(int64);
-    Overwritten(int64);
+    Committed(int64);           // the entry at this index committed
+                                // with the submit's term (section 4)
+    Overwritten(int64);         // a different entry committed at this
+                                // index (section 4); decided only at
+                                // commitment, never by truncation
     Unknown(int64);             // replaced by an installed snapshot;
                                 // this node cannot tell whether it
                                 // was applied (section 4, R5)
@@ -562,15 +572,31 @@ handler made — this is what makes the durability ordering of
 §2 structural rather than a promise).
 
 ```
+pub struct:CommitMark = {
+    int64:idx;                 // an index that became committed
+    int64:term;                // the term of the entry committed there
+};
+
 pub struct:Effects = {
     List<Envelope>:send;       // peer messages, via the out channel
     List<SmIn>:sm;             // applies and snapshot requests
     List<EventIn>:events;      // notifications
-    List<int64>:committed;     // indexes that became committed this call
-    List<int64>:overwritten;   // indexes truncated away this call
+    List<CommitMark>:committed; // indexes that became committed this
+                               // call, each with its entry's term
     List<int64>:unknown;       // indexes an install replaced this
                                // call, applied or not unknowable (R5)
 };
+
+**Deciding a submit's final outcome.** A pending submit
+is a ticket: its index, and the term of its entry. A
+ticket is decided only by commitment at its index. When
+commit reaches the index, the mark for it decides the
+ticket: the mark's term equal to the ticket's term
+answers Committed; a different term answers Overwritten.
+Truncation reports nothing and answers nothing (see the
+final-outcome rule in section 1). The snapshot path is
+the one exception: an install decides the indexes it
+drops at once, by R5's provable set.
 ```
 
 The seeded RNG. The C draws election jitter from process-global
@@ -1387,6 +1413,12 @@ whose durable outcome it does not know. Already-appended
 waiters match the C, which has no crash-time notice for
 them either. (The C reading for this entry is from
 upstream master, not e428eeb9.)
+Final answers differ in kind from the C's -1: that is an
+instantaneous poll of one node's log, and it returns 1
+once the log is repaired; this port's final answers are
+decided only by commitment, so an Overwritten here is a
+fact about the committed history, not about one node's
+current log.
 
 ### Membership rules (the rest of cross-read §6, as contracted)
 
@@ -1491,16 +1523,22 @@ pub async func:node_incarnation = NIL(
     //                  way (§7) and nobody is waiting for it.
     // After every handler: the effects are executed in order —
     // fx.send onto ep.out, fx.sm onto ep.sm, fx.events onto
-    // ep.events — and fx.committed / fx.overwritten /
-    // fx.unknown are matched against the pending table, whose
-    // submitters receive Committed / Overwritten / Unknown on
-    // their reply endpoints. Within one call, overwritten is
-    // drained BEFORE committed: an index in both lists was
-    // overwritten first (a committed index cannot be
-    // truncated afterwards in the same call), so its
-    // submitter hears Overwritten, never Committed. Unknown
-    // is passed through as it stands; section 7's checker
-    // treats it as neither a loss nor a commit.
+    // ep.events — and fx.committed's marks and fx.unknown
+    // are matched against the pending table. The table
+    // stores, beside each index, the term of the submitted
+    // entry. A mark decides its index's ticket: the mark's
+    // term equal to the ticket's term answers Committed on
+    // the reply endpoint; a different term answers
+    // Overwritten. An index with no mark yet stays pending:
+    // truncation alone never answers a ticket (section 4).
+    // fx.unknown is passed through as Unknown; section 7's
+    // checker treats it as neither a loss nor a commit. If
+    // an Appended would land on an index that already holds
+    // a live ticket, the old ticket is answered Unknown at
+    // once, never Overwritten; no normal path reaches this
+    // (truncation always leaves the tail at or past the
+    // index, and a crash drops the table), but the guard is
+    // cheap.
     // A recv that fails ChannelClosed is Shutdown by another
     // road (the driver closes the mailbox at the run's end).
     // A recv that fails DeadlineExceeded is the backstop
