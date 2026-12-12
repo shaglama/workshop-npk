@@ -1,0 +1,76 @@
+// A scripted supervisor at the §5 seam. Node 2 waits for node 1's
+// packet to be handed back through the net before finishing its tick.
+mod:raft_node;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+
+pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
+
+pub async func:node_supervisor = NIL(move Config:conf, NodeEndpoints:ep,
+    Mutex<Store, 1i32>->:store, Channel<LifeMsg, 3i32, 4i64>:life) {
+    int32:id = conf.id;
+    int64:t = 0i64;
+    Duration:wait = raw duration_ms(2000i64);
+    while (true) unbounded {
+        Result<NodeMsg>:r = await ep.inbox.recv(wait);
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { break; }
+            fail r.err;
+        }
+        NodeMsg:m = move(r.value);
+        pick (move(m)) {
+            (NodeMsg.Tick(ms)) {
+                if (ms != 10i64) { #unreachable(); }
+                t = t + 1i64;
+                if (id == 2i32) {
+                    NodeMsg:packet = relay await ep.inbox.recv(wait);
+                    pick (packet) {
+                        (NodeMsg.Peer(e)) {
+                            pick (e.msg) {
+                                (PeerMsg.RequestVoteResp(v)) {
+                                    if (e.from != 1i32 || e.to != 2i32 || v.term != t) {
+                                        #unreachable();
+                                    }
+                                },
+                                (*) { #unreachable(); }
+                            }
+                        },
+                        (*) { #unreachable(); }
+                    }
+                    Entry:e = Entry{ term: 1i64, id: 0i64, kind: EntryKind.NoOp,
+                                    node: 0i32, data: buffer_new(0i64) };
+                    {
+                        Guard<Store>:g = relay await store.acquire(wait);
+                        relay store_offer(@g.value, @e, t);
+                    }
+                    SmIn:a = SmIn{ from: id, msg: SmMsg.Apply(ApplyItem{ idx: t, entry: move(e) }) };
+                    relay await ep.sm.send(move(a), wait);
+                }
+                int32:to = 3i32 - id;
+                Envelope:out = Envelope{ from: id, to: to, msg:
+                    PeerMsg.RequestVoteResp(RequestVoteResp{ term: t, granted: true }) };
+                relay await ep.out.send(NetMsg.Send(move(out)), wait);
+                // Node 2 loses its first incarnation before its ack.
+                // Keep its mailbox as a new incarnation would.
+                Event:ended = is (id == 2i32 && t == 1i64) : Event.Down(true) : Event.TickAck;
+                relay await ep.events.send(EventIn{ from: id, event: ended }, wait);
+            },
+            (*) { #unreachable(); }
+        }
+    }
+    Result<LifeMsg>:closed = await life.recv(wait);
+    if (!closed.is_error) { #unreachable(); }
+    if (closed.err != ChannelClosed) { fail closed.err; }
+    // No event consumer remains. A supervisor doing a never-drop send
+    // must be released by closing events before joining the supervisor.
+    Result<NIL>:down = await ep.events.send(
+        EventIn{ from: id, event: Event.Down(false) }, raw duration_ms(0i64));
+    if (!down.is_error) { #unreachable(); }
+    if (down.err != ChannelClosed) { fail down.err; }
+    {
+        Guard<Store>:g = relay await store.acquire(wait);
+        relay persist_term(@g.value, 70i64 + (id => int64));
+    }
+    relay seam_pair(74i64, id => int64);  // J: last action before returning
+    pass NIL;
+};

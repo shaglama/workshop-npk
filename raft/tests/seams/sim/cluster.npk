@@ -1,0 +1,125 @@
+// §7 leaves the script entry point unspecified. Use the delivered
+// run_script adapter with a fixed, independently chosen input.
+mod:cluster;
+use "./src/common/raft_common.npk".*;
+use "./src/sim/raft_sim.npk".*;
+
+func:config = SimConfig(int32:nodes, int64:ticks, int64:seed, bool:faulty) never fails {
+    List<Member>:boot = raw list_init::<Member>(nodes => int64);
+    for (int32:i in 1i32..nodes) {
+        drop list_push(@boot, Member{ id: i, voting: true, active: true,
+            voting_committed: true, addition_committed: true });
+    }
+    pass SimConfig{ nodes: nodes, ticks: ticks, tick_ms: 10i64, seed: seed,
+        node_cfg: Config{ id: 1i32, seed: 0i64, bootstrap: move(boot),
+            election_ms: 60i64, request_ms: 20i64,
+            limits: Limits{ max_nodes: 8i32, max_payload: 64i64, max_snapshot: 1024i64,
+                            max_batch: 8i32 } },
+        faults: FaultCfg{ loss_pct: is (faulty) : 5i32 : 0i32,
+            dupe_pct: is (faulty) : 35i32 : 0i32,
+            max_delay_ms: is (faulty) : 18i64 : 0i64, reorder: faulty,
+            link_queue_max: 67584i64 }, stall_limit: 100i64 };
+};
+
+func:submit = SimOp(int64:id) never fails {
+    buffer:data = buffer_new(3i64);
+    data[0i64] = 195u8;
+    data[1i64] = 90u8;
+    data[2i64] = 0u8;
+    pass SimOp.Submit(Entry{ term: 0i64, id: id, kind: EntryKind.Normal,
+                             node: 0i32, data: move(data) });
+};
+
+func:replay_script = List<SimAction>() never fails {
+    List<SimAction>:s = raw list_init::<SimAction>(0i64);
+    drop list_push(@s, SimAction{ tick: 0i64, node: 1i32, op: SimOp.LinkDown(3i32) });
+    drop list_push(@s, SimAction{ tick: 0i64, node: 2i32, op: SimOp.LinkDown(3i32) });
+    drop list_push(@s, SimAction{ tick: 0i64, node: 3i32, op: SimOp.LinkDown(1i32) });
+    drop list_push(@s, SimAction{ tick: 0i64, node: 3i32, op: SimOp.LinkDown(2i32) });
+    drop list_push(@s, SimAction{ tick: 35i64, node: 0i32, op: raw submit(11i64) });
+    drop list_push(@s, SimAction{ tick: 45i64, node: 0i32, op: raw submit(16i64) });
+    drop list_push(@s, SimAction{ tick: 55i64, node: 0i32, op: SimOp.Snapshot });
+    drop list_push(@s, SimAction{ tick: 65i64, node: 1i32, op: SimOp.LinkUp(3i32) });
+    drop list_push(@s, SimAction{ tick: 65i64, node: 2i32, op: SimOp.LinkUp(3i32) });
+    drop list_push(@s, SimAction{ tick: 65i64, node: 3i32, op: SimOp.LinkUp(1i32) });
+    drop list_push(@s, SimAction{ tick: 65i64, node: 3i32, op: SimOp.LinkUp(2i32) });
+    drop list_push(@s, SimAction{ tick: 82i64, node: 0i32, op: raw submit(25i64) });
+    drop list_push(@s, SimAction{ tick: 105i64, node: 3i32, op: SimOp.Crash });
+    drop list_push(@s, SimAction{ tick: 125i64, node: 0i32, op: raw submit(44i64) });
+    pass s;
+};
+
+async func:scenario = int32(uint8:key) {
+    if (key == ('a' => uint8)) {
+        SimConfig:solo = raw config(1i32, 30i64, 419i64, false);
+        SimReport:r = relay await run_cluster(move(solo));
+        if (!r.ok || r.fail_code != 0i32) { pass 110i32; }
+        if (r.ticks_run != 30i64) { pass 111i32; }
+        if (r.applied_total <= 0i64) { pass 112i32; }
+        pass 0i32;
+    }
+    bool:barrier = key == ('b' => uint8);
+    int64:seed = is (key == ('s' => uint8)) : 813i64 : 419i64;
+    int64:ticks = is (barrier) : 3i64 : 160i64;
+    int32:nodes = is (barrier) : 2i32 : 3i32;
+    SimConfig:conf = raw config(nodes, ticks, seed, !barrier);
+    List<SimAction>:script = raw list_init::<SimAction>(2i64);
+    if (barrier) {
+        drop list_push(@script, SimAction{ tick: 1i64, node: 1i32, op: SimOp.LinkDown(2i32) });
+        drop list_push(@script, SimAction{ tick: 1i64, node: 1i32, op: SimOp.LinkUp(2i32) });
+    } else { script = raw replay_script(); }
+    SimReport:r = relay await run_script(move(conf), move(script));
+    if (!r.ok || r.fail_code != 0i32) { pass 110i32; }
+    if (r.ticks_run != ticks) { pass 111i32; }
+    if (barrier && r.applied_total != ticks) { pass 112i32; }
+    if (!barrier && r.applied_total <= 0i64) { pass 112i32; }
+    relay seam_int(82i64);  // R: report
+    relay seam_int(r.ticks_run);
+    relay seam_int(r.applied_total);
+    pass 0i32;
+};
+
+async func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    Result<int32>:r = await scenario(argv[1i64].ptr[0i64]);
+    if (r.is_error) { exit raw error_status(r.err); }
+    exit r.value;
+};
+
+func:error_status = int32(Error:e) never fails {
+    pick (e) {
+        (BadConfig) { pass 201i32; },
+        (OverLimit) { pass 202i32; },
+        (StoreFailed) { pass 203i32; },
+        (LogRange) { pass 204i32; },
+        (Malformed) { pass 205i32; },
+        (ChannelClosed) { pass 206i32; },
+        (DeadlineExceeded) { pass 207i32; },
+        (StaleHandle) { pass 208i32; },
+        (IntOverflow) { pass 209i32; },
+        (DivByZero) { pass 210i32; },
+        (DivOverflow) { pass 211i32; },
+        (OutOfBounds) { pass 212i32; },
+        (HeapOom) { pass 213i32; },
+        (HeapBadRequest) { pass 214i32; },
+        (WildLeak) { pass 215i32; },
+        (StackExhausted) { pass 216i32; },
+        (MachineFault) { pass 217i32; },
+        (Unreachable) { pass 218i32; },
+        (DecreasesViolated) { pass 219i32; },
+        (LimitViolated) { pass 220i32; },
+        (*) { pass 229i32; }
+    }
+    pass 229i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed,
+         ChannelClosed, DeadlineExceeded, StaleHandle, IntOverflow, DivByZero,
+         DivOverflow, OutOfBounds, HeapOom, HeapBadRequest, WildLeak,
+         StackExhausted, MachineFault, Unreachable, DecreasesViolated, LimitViolated) { exit raw error_status(e); },
+        (*) { exit 229i32; }
+    }
+    exit 229i32;
+};

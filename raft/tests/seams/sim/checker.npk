@@ -1,0 +1,152 @@
+// Feed §7's public state-machine channel. Only the planted case changes
+// an expected value. All cases drain the checker after its input closes.
+mod:checker;
+use "./src/common/raft_common.npk".*;
+use "./src/sim/raft_sim.npk".*;
+
+async func:apply = NIL(Channel<SmIn, 2i32, 64i64>:inbox, int32:from,
+                       int64:idx, int64:term, int64:id, EntryKind:kind) {
+    int32:target = is (kind == EntryKind.Demote) : 3i32 : 0i32;
+    Entry:e = Entry{ term: term, id: id, kind: kind, node: target, data: buffer_new(0i64) };
+    SmIn:m = SmIn{ from: from, msg: SmMsg.Apply(ApplyItem{ idx: idx, entry: move(e) }) };
+    relay await inbox.send(move(m), raw duration_ms(2000i64));
+    pass NIL;
+};
+
+async func:normal = NIL(Channel<SmIn, 2i32, 64i64>:inbox, int32:from,
+                       int64:idx, int64:term, int64:id) {
+    relay await apply(inbox, from, idx, term, id, EntryKind.Normal);
+    pass NIL;
+};
+
+async func:valid = bool(Channel<SmIn, 2i32, 64i64>:inbox, bool:restore) {
+    relay await normal(inbox, 1i32, 1i64, 7i64, 40i64);
+    relay await apply(inbox, 1i32, 2i64, 7i64, 0i64, EntryKind.NoOp);
+    relay await apply(inbox, 1i32, 3i64, 8i64, 0i64, EntryKind.Demote);
+    relay await normal(inbox, 1i32, 4i64, 8i64, 41i64);
+    relay await normal(inbox, 2i32, 1i64, 7i64, 40i64);
+    relay await apply(inbox, 2i32, 2i64, 7i64, 0i64, EntryKind.NoOp);
+    relay await apply(inbox, 2i32, 3i64, 8i64, 0i64, EntryKind.Demote);
+    relay await normal(inbox, 2i32, 4i64, 8i64, 41i64);
+    if (restore) {
+        // Request an earlier point after applying a suffix. Use the reply
+        // as opaque snapshot state, rewind node 2 and replay the suffix.
+        Channel<SnapData, 3i32, 1i64>:reply = channel() ?! Unreachable;
+        SmIn:req = SmIn{ from: 1i32, msg: SmMsg.SnapReq(SnapReq{
+            last_idx: 2i64, last_term: 7i64, members: buffer_new(0i64), reply: reply }) };
+        relay await inbox.send(move(req), raw duration_ms(2000i64));
+        SnapData:d = relay await reply.recv(raw duration_ms(2000i64));
+        if (d.last_idx != 2i64 || d.data.len == 0i64) { pass false; }
+        SmIn:rst = SmIn{ from: 2i32, msg: SmMsg.Restore(SnapRestore{
+            last_idx: 2i64, last_term: 7i64, data: move(d.data) }) };
+        relay await inbox.send(move(rst), raw duration_ms(2000i64));
+        relay await apply(inbox, 2i32, 3i64, 8i64, 0i64, EntryKind.Demote);
+        relay await normal(inbox, 2i32, 4i64, 8i64, 41i64);
+    }
+    pass true;
+};
+
+async func:scenario = int32(uint8:key) {
+    Channel<SmIn, 2i32, 64i64>:inbox = channel() ?! Unreachable;
+    Channel<CheckMsg, 3i32, 64i64>:checks = channel() ?! Unreachable;
+    int32:code = 0i32;
+    bool:valid_snapshot = true;
+    int32:from = 2i32;
+    int64:idx = 1i64;
+    int64:term = 7i64;
+    {
+        drop sm_run(inbox, checks);
+        if (key == ('v' => uint8) || key == ('r' => uint8)) {
+            valid_snapshot = relay await valid(inbox, key == ('r' => uint8));
+        } else if (key == ('g' => uint8) || key == ('C' => uint8)) {
+            code = 1i32;
+            idx = 2i64;
+            relay await normal(inbox, from, idx, term, 40i64);
+        } else if (key == ('d' => uint8)) {
+            code = 1i32;
+            relay await normal(inbox, from, idx, term, 40i64);
+            relay await normal(inbox, from, idx, term, 40i64);
+        } else if (key == ('t' => uint8)) {
+            code = 2i32;
+            // Node 2 applies first. A conflicting term at node 1
+            // must be attributed to node 1, with its incoming term.
+            relay await normal(inbox, 2i32, 1i64, 7i64, 40i64);
+            from = 1i32;
+            term = 8i64;
+            relay await normal(inbox, from, idx, term, 40i64);
+        } else if (key == ('i' => uint8)) {
+            code = 2i32;
+            relay await normal(inbox, 1i32, 1i64, 7i64, 40i64);
+            relay await normal(inbox, from, idx, term, 41i64);
+        } else if (key == ('e' => uint8) || key == ('l' => uint8)) {
+            code = 3i32;
+            idx = 3i64;
+            term = 8i64;
+            relay await normal(inbox, from, 1i64, 7i64, 40i64);
+            relay await apply(inbox, from, 2i64, 7i64, 0i64, EntryKind.NoOp);
+            int64:id = is (key == ('e' => uint8)) : 40i64 : 39i64;
+            relay await normal(inbox, from, idx, term, id);
+        } else { relay inbox.close(); pass 99i32; }
+        relay inbox.close();
+    }
+    if (!valid_snapshot) { pass 104i32; }
+    Result<CheckMsg>:check = await checks.recv(raw duration_ms(0i64));
+    if (check.is_error) {
+        if (check.err != DeadlineExceeded) { fail check.err; }
+        if (code != 0i32) { pass 101i32; }
+        pass 0i32;
+    }
+    if (code == 0i32 || check.value.code != code || check.value.from != from ||
+        check.value.idx != idx || check.value.term != term) { pass 102i32; }
+    Result<CheckMsg>:extra = await checks.recv(raw duration_ms(0i64));
+    if (!extra.is_error) { pass 103i32; }
+    if (extra.err != DeadlineExceeded) { pass 103i32; }
+    // Planted failing check. A verified index gap cannot be a code 2.
+    if (key == ('C' => uint8) && check.value.code != 2i32) { pass 90i32; }
+    pass 0i32;
+};
+
+async func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    Result<int32>:r = await scenario(argv[1i64].ptr[0i64]);
+    if (r.is_error) { exit raw error_status(r.err); }
+    exit r.value;
+};
+
+func:error_status = int32(Error:e) never fails {
+    pick (e) {
+        (BadConfig) { pass 201i32; },
+        (OverLimit) { pass 202i32; },
+        (StoreFailed) { pass 203i32; },
+        (LogRange) { pass 204i32; },
+        (Malformed) { pass 205i32; },
+        (ChannelClosed) { pass 206i32; },
+        (DeadlineExceeded) { pass 207i32; },
+        (StaleHandle) { pass 208i32; },
+        (IntOverflow) { pass 209i32; },
+        (DivByZero) { pass 210i32; },
+        (DivOverflow) { pass 211i32; },
+        (OutOfBounds) { pass 212i32; },
+        (HeapOom) { pass 213i32; },
+        (HeapBadRequest) { pass 214i32; },
+        (WildLeak) { pass 215i32; },
+        (StackExhausted) { pass 216i32; },
+        (MachineFault) { pass 217i32; },
+        (Unreachable) { pass 218i32; },
+        (DecreasesViolated) { pass 219i32; },
+        (LimitViolated) { pass 220i32; },
+        (*) { pass 229i32; }
+    }
+    pass 229i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed,
+         ChannelClosed, DeadlineExceeded, StaleHandle, IntOverflow, DivByZero,
+         DivOverflow, OutOfBounds, HeapOom, HeapBadRequest, WildLeak,
+         StackExhausted, MachineFault, Unreachable, DecreasesViolated, LimitViolated) { exit raw error_status(e); },
+        (*) { exit 229i32; }
+    }
+    exit 229i32;
+};
