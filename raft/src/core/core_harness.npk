@@ -32,7 +32,7 @@ func:restart = Node(Store->:s, int32:self, int32:voters, int32:count) never fail
 func:effects = Effects() never fails {
     pass Effects{ send: raw list_init::<Envelope>(0i64), sm: raw list_init::<SmIn>(0i64),
         events: raw list_init::<EventIn>(0i64), committed: raw list_init::<int64>(0i64),
-        overwritten: raw list_init::<int64>(0i64) };
+        overwritten: raw list_init::<int64>(0i64), unknown: raw list_init::<int64>(0i64) };
 };
 
 func:entry = Entry(int64:t, int64:id, EntryKind:k, int32:target) never fails {
@@ -283,7 +283,9 @@ func:as_of_snapshot = int32() never fails {
     Node:n = raw restart(@s, 1i32, 3i32, 3i32);
     n.commit_idx = 1i64;
     Effects:f = raw effects();
-    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(0i64) }, @f) ?! UnexpectedError) { pass 1i32; }
+    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 0i64, data: buffer_new(0i64) }, @f) ?! UnexpectedError) {
+        pass 1i32;
+    }
     if (!(node_on_take_snapshot(@n, @s, @f) ?! UnexpectedError) || f.sm.count != 2i64) { pass 2i32; }
     pick (f.sm[1i64].msg) {
         (SmMsg.SnapReq(req)) {
@@ -295,7 +297,7 @@ func:as_of_snapshot = int32() never fails {
     n.commit_idx = 2i64;
     discard(raw tick(@n, @s, 0i64));
     Effects:done = raw effects();
-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(104i64) }, @done) ?! UnexpectedError)) {
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(104i64) }, @done) ?! UnexpectedError)) {
         pass 5i32;
     }
     if (s.snap_idx != 1i64 || n.log.base != 1i64 || s.snap_members.count != 3i64 ||
@@ -436,6 +438,166 @@ func:nonvoters = int32() never fails {
     pass 0i32;
 };
 
+// Duet probe 1. The snapshot may have applied the local entries
+// at 2 and 3. The previously committed index 1 needs no answer.
+func:install_unknown = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 5i64) ?! UnexpectedError);
+    for (int64:i in 1i64..3i64) {
+        drop offer(@s, raw entry(5i64, i, EntryKind.Normal, 0i32));
+    }
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    n.commit_idx = 1i64;
+    List<Member>:ms = raw members(3i32, 3i32);
+    Effects:f = raw deliver(@n, @s, 2i32, PeerMsg.InstallSnapshot(InstallSnapshot{
+        term: 6i64, leader: 2i32, last_idx: 5i64, last_term: 6i64,
+        members: raw members_pack(@ms), data: buffer_new(1i64) }));
+    if (f.overwritten.count != 0i64 || f.committed.count != 0i64 ||
+        f.unknown.count != 2i64 || f.unknown[0i64] != 2i64 || f.unknown[1i64] != 3i64) { pass 1i32; }
+    if (s.snap_idx != 5i64 || s.entries.count != 0i64 ||
+        n.commit_idx != 5i64 || n.last_applied != 5i64 || f.sm.count != 1i64 || f.send.count != 1i64) {
+        pass 2i32;
+    }
+    pass 0i32;
+};
+
+// A higher local term below the point proves replacement. A term
+// mismatch at the point proves replacement there and through the suffix.
+func:install_proven_overwrites = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop put_snapshot(@s, 1i64, 3i64, 3i32, 3i32);
+    drop offer(@s, raw entry(6i64, 2i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(7i64, 3i64, EntryKind.Normal, 0i32));
+    drop offer(@s, raw entry(7i64, 4i64, EntryKind.Normal, 0i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    List<Member>:ms = raw members(3i32, 3i32);
+    Effects:f = raw deliver(@n, @s, 2i32, PeerMsg.InstallSnapshot(InstallSnapshot{
+        term: 8i64, leader: 2i32, last_idx: 7i64, last_term: 6i64,
+        members: raw members_pack(@ms), data: buffer_new(1i64) }));
+    if (f.overwritten.count != 2i64 || f.overwritten[0i64] != 3i64 || f.overwritten[1i64] != 4i64 ||
+        f.unknown.count != 1i64 || f.unknown[0i64] != 2i64 || f.committed.count != 0i64) { pass 1i32; }
+
+    Store:t = raw store_new(raw limits());
+    discard(persist_term(@t, 7i64) ?! UnexpectedError);
+    drop offer(@t, raw entry(5i64, 1i64, EntryKind.Normal, 0i32));
+    drop offer(@t, raw entry(5i64, 2i64, EntryKind.Normal, 0i32));
+    drop offer(@t, raw entry(6i64, 3i64, EntryKind.Normal, 0i32));
+    Node:m = raw restart(@t, 1i32, 3i32, 3i32);
+    Effects:g = raw deliver(@m, @t, 2i32, PeerMsg.InstallSnapshot(InstallSnapshot{
+        term: 8i64, leader: 2i32, last_idx: 2i64, last_term: 7i64,
+        members: raw members_pack(@ms), data: buffer_new(1i64) }));
+    if (g.overwritten.count != 2i64 || g.overwritten[0i64] != 2i64 || g.overwritten[1i64] != 3i64 ||
+        g.unknown.count != 1i64 || g.unknown[0i64] != 1i64 || g.committed.count != 0i64) { pass 2i32; }
+    pass 0i32;
+};
+
+// Duet probe 4. A fresh heartbeat protects the current leader from a
+// higher-term ballot. A request at the base timeout is processed normally.
+func:leader_stickiness = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    discard(persist_vote(@s, 2i32) ?! UnexpectedError);
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    discard(raw deliver(@n, @s, 2i32, raw append(7i64, 0i64, 0i64, 0i64, buffer_new(0i64))));
+    discard(raw tick(@n, @s, n.election_timeout - 1i64));
+    Effects:f = raw deliver(@n, @s, 3i32, raw request_vote(8i64, 3i32));
+    if (s.term != 7i64 || s.vote != 2i32 || n.current_term != 7i64 || n.voted_for != 2i32 ||
+        n.leader != 2i32 || n.state != NodeState.Follower ||
+        n.timeout_elapsed != n.election_timeout - 1i64 || f.send.count != 1i64 ||
+        f.send[0i64].to != 3i32) { pass 1i32; }
+    pick (f.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(r)) { if (r.granted || r.term != 7i64) { pass 2i32; } },
+        (*) { pass 3i32; }
+    }
+    n.timeout_elapsed = n.election_timeout;
+    Effects:g = raw deliver(@n, @s, 3i32, raw request_vote(8i64, 3i32));
+    if (s.term != 8i64 || s.vote != 3i32 || n.leader != 0i32 || g.send.count != 1i64) { pass 4i32; }
+    pick (g.send[0i64].msg) {
+        (PeerMsg.RequestVoteResp(r)) { if (!r.granted || r.term != 8i64) { pass 5i32; } },
+        (*) { pass 6i32; }
+    }
+    pass 0i32;
+};
+
+// Duet probe 5. Three unanswered submits need only one eager send.
+// The heartbeat still replicates to the lagging voter and the learner.
+func:submit_replication = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    Node:n = raw restart(@s, 1i32, 3i32, 4i32);
+    n.state = NodeState.Leader;
+    n.leader = 1i32;
+    n.peers[2i64].active = false;
+    bool:sent_to_ineligible = false;
+    for (int64:i in 1i64..3i64) {
+        Effects:f = raw effects();
+        SubmitResp:r = node_on_submit(@n, @s, raw entry(0i64, i, EntryKind.Normal, 0i32), @f) ?! UnexpectedError;
+        pick (r) {
+            (SubmitResp.Appended(idx)) { if (idx != i) { pass 1i32; } },
+            (*) { pass 2i32; }
+        }
+        bool:sent_to_voter = false;
+        for (int64:j in 0i64...f.send.count) {
+            if (f.send[j].to != 2i32) {
+                sent_to_ineligible = true;
+                continue;
+            }
+            if (i != 1i64) { pass 6i32; }
+            if (sent_to_voter) { pass 3i32; }
+            sent_to_voter = true;
+            pick (f.send[j].msg) {
+                (PeerMsg.AppendEntries(a)) {
+                    List<Entry>:es = entries_unpack(a.entries) ?! UnexpectedError;
+                    if (a.prev_idx != 0i64 || es.count != 1i64 || es[0i64].id != 1i64) { pass 4i32; }
+                },
+                (*) { pass 5i32; }
+            }
+        }
+        if (i == 1i64 && !sent_to_voter) { pass 3i32; }
+    }
+    if (sent_to_ineligible) { pass 10i32; }
+    Effects:g = raw tick(@n, @s, 10i64);
+    if (g.send.count != 2i64 || g.send[0i64].to != 2i32 || g.send[1i64].to != 4i32) { pass 7i32; }
+    for (int64:i in 0i64...g.send.count) {
+        pick (g.send[i].msg) {
+            (PeerMsg.AppendEntries(a)) {
+                List<Entry>:es = entries_unpack(a.entries) ?! UnexpectedError;
+                if (a.prev_idx != 0i64 || es.count != 3i64 || es[2i64].id != 3i64) { pass 8i32; }
+            },
+            (*) { pass 9i32; }
+        }
+    }
+    pass 0i32;
+};
+
+// Data carrying an old request's point must not be written under the
+// current request's index. A new take can still save matching data.
+func:snapshot_data_point = int32() never fails {
+    Store:s = raw store_new(raw limits());
+    discard(persist_term(@s, 7i64) ?! UnexpectedError);
+    drop put_snapshot(@s, 1i64, 6i64, 3i32, 3i32);
+    drop offer(@s, raw entry(7i64, 2i64, EntryKind.Normal, 0i32));
+    Node:n = raw restart(@s, 1i32, 3i32, 3i32);
+    n.commit_idx = 2i64;
+    Effects:f = raw effects();
+    if (!(node_on_take_snapshot(@n, @s, @f) ?! UnexpectedError)) { pass 1i32; }
+    Effects:g = raw effects();
+    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(3i64) }, @g) ?! UnexpectedError) {
+        pass 2i32;
+    }
+    if (n.snapshot_in_progress || s.snap_idx != 1i64 || s.snap_data.len != 1i64 ||
+        n.log.base != 1i64 || s.entries.count != 1i64 || g.send.count != 0i64 ||
+        g.sm.count != 0i64 || g.events.count != 0i64) { pass 3i32; }
+    if (!(node_on_take_snapshot(@n, @s, @g) ?! UnexpectedError)) { pass 4i32; }
+    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 2i64, data: buffer_new(4i64) }, @g) ?! UnexpectedError)) {
+        pass 5i32;
+    }
+    if (n.snapshot_in_progress || s.snap_idx != 2i64 || s.snap_data.len != 4i64 ||
+        n.log.base != 2i64 || s.entries.count != 0i64) { pass 6i32; }
+    pass 0i32;
+};
+
 func:main = int32(cstring[]:argv) {
     if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
     uint8:key = argv[1i64].ptr[0i64];
@@ -452,6 +614,11 @@ func:main = int32(cstring[]:argv) {
     if (key == ('o' => uint8)) { exit raw oversize_higher_term(); }
     if (key == ('i' => uint8)) { exit raw install_before_commit(); }
     if (key == ('n' => uint8)) { exit raw nonvoters(); }
+    if (key == ('U' => uint8)) { exit raw install_unknown(); }
+    if (key == ('W' => uint8)) { exit raw install_proven_overwrites(); }
+    if (key == ('V' => uint8)) { exit raw leader_stickiness(); }
+    if (key == ('R' => uint8)) { exit raw submit_replication(); }
+    if (key == ('D' => uint8)) { exit raw snapshot_data_point(); }
     exit 99i32;
 };
 

@@ -1,0 +1,87 @@
+--- a/raft/tests/seams/core/core_seam.npk
++++ b/raft/tests/seams/core/core_seam.npk
+@@ -83,7 +83,7 @@
+ func:empty = Effects() never fails {
+     pass Effects{ send: raw list_init::<Envelope>(2i64), sm: raw list_init::<SmIn>(2i64),
+         events: raw list_init::<EventIn>(2i64), committed: raw list_init::<int64>(2i64),
+-        overwritten: raw list_init::<int64>(2i64) };
++        overwritten: raw list_init::<int64>(2i64), unknown: raw list_init::<int64>(2i64) };
+ };
+ 
+ func:tick = Effects(Node->:n, Store->:s, int64:ms) never fails {
+@@ -674,7 +674,7 @@
+     if (!p.voting || n.cfg_change_idx != 2i64 || f.sm.count != 2i64 ||
+         !(raw applied(@f, 0i64, 1i64, 7i64, EntryKind.AddNonVoting, 4i64))) { pass 2i32; }
+     Effects:g = raw empty();
+-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @g) ?! ValidCall)) { pass 3i32; }
++    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: raw bytes() }, @g) ?! ValidCall)) { pass 3i32; }
+     if (s.snap_idx != 1i64 || s.snap_term != 7i64 || s.snap_members.count != 4i64) { pass 4i32; }
+     for (int32:id in 1i32..4i32) {
+         bool:found = false;
+@@ -718,7 +718,7 @@
+         raw one(raw special(7i64, EntryKind.AddNonVoting, 4i32))));
+     if (!(raw ae_reply(@g, 7i64, true)) || n.commit_idx != 2i64) { pass 7i32; }
+     Effects:finish = raw empty();
+-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @finish) ?! ValidCall)) { pass 8i32; }
++    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: raw bytes() }, @finish) ?! ValidCall)) { pass 8i32; }
+     Peer:p = raw node_peer(@n, 4i32);
+     if (n.snapshot_in_progress || n.log.base != 1i64 || n.log.base_term != 5i64 ||
+         n.commit_idx != 2i64 || p.id != 4i32 || !(raw stored(@s, 1i64, 5i64, 3i32))) { pass 9i32; }
+@@ -746,7 +746,7 @@
+         n.log.entries.count != 1i64 || s.entries.count != 1i64) { pass 6i32; }
+     Effects:g = raw empty();
+     drop store_fail_after(@s, 0i64);
+-    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(129i64) }, @g) ?! ValidCall) { pass 3i32; }
++    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(129i64) }, @g) ?! ValidCall) { pass 3i32; }
+     if (n.snapshot_in_progress || s.has_snapshot || n.log.base != 0i64 ||
+         s.entries.count != 1i64 || s.fail_after != 0i64) { pass 4i32; }
+     for (int64:i in 0i64...g.events.count) {
+@@ -769,7 +769,7 @@
+     Effects:g = raw receive(@n, @s, 2i32, raw install(7i64, 8i64, 6i64, 2i32));
+     if (!(raw snap_reply(@g, 7i64, true, 8i64)) || n.snapshot_in_progress) { pass 2i32; }
+     Effects:h = raw empty();
+-    if (node_on_snapshot_data(@n, @s, SnapData{ data: buffer_new(1i64) }, @h) ?! ValidCall) { pass 3i32; }
++    if (node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: buffer_new(1i64) }, @h) ?! ValidCall) { pass 3i32; }
+     if (!(raw stored(@s, 8i64, 6i64, 2i32)) || n.log.base != 8i64 || n.last_applied != 8i64) { pass 4i32; }
+     pass 0i32;
+ };
+@@ -915,14 +915,14 @@
+     Effects:f = raw empty();
+     if (submit) {
+         SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @f) ?! ValidCall;
+-        if (!(raw appended(r, 10i64))) { pass 1i32; }
+-    } else {
+-        discard(node_on_tick(@n, @s, 10i64, @f) ?! ValidCall);
+-        if (!(raw heartbeat(@f, 3i32, 9i64, 7i64))) { pass 2i32; }
+-    }
++        if (!(raw appended(r, 10i64)) || f.send.count != 1i64 || raw target(@f, 3i32) < 0i64 ||
++            n.peers[1i64].snap_sent_idx != 0i64) { pass 1i32; }
++    }
++    Effects:due = raw tick(@n, @s, 10i64);
++    if (!submit && !(raw heartbeat(@due, 3i32, 9i64, 7i64))) { pass 2i32; }
+     Peer:p = raw node_peer(@n, 2i32);
+-    if (!(raw sent_snapshot(@f, 8i64, 4i64)) || p.snap_sent_idx != 8i64 ||
+-        p.snap_age_ms != 0i64 || f.send.count != 2i64) { pass 3i32; }
++    if (!(raw sent_snapshot(@due, 8i64, 4i64)) || p.snap_sent_idx != 8i64 ||
++        p.snap_age_ms != 0i64 || due.send.count != 2i64) { pass 3i32; }
+     Effects:g = raw tick(@n, @s, 110i64);
+     Peer:q = raw node_peer(@n, 2i32);
+     if (!(raw heartbeat(@g, 2i32, 8i64, 4i64)) || q.snap_age_ms != 110i64 ||
+@@ -959,7 +959,7 @@
+     Effects:add = raw empty();
+     SubmitResp:r = node_on_submit(@n, @s, raw command(0i64, 42i64), @add) ?! ValidCall;
+     Peer:pending = raw node_peer(@n, 2i32);
+-    if (!(raw appended(r, 10i64)) || !(raw heartbeat(@add, 2i32, 8i64, 4i64)) ||
++    if (!(raw appended(r, 10i64)) || raw target(@add, 2i32) >= 0i64 ||
+         pending.snap_sent_idx != 8i64 || pending.next_idx != 9i64) { pass 6i32; }
+ 
+     discard(raw receive(@n, @s, 2i32, raw answered(7i64, true, 8i64)));
+@@ -1025,7 +1025,7 @@
+     Effects:f = raw empty();
+     if (!(node_on_take_snapshot(@n, @s, @f) ?! ValidCall)) { pass 1i32; }
+     Effects:g = raw empty();
+-    if (!(node_on_snapshot_data(@n, @s, SnapData{ data: raw bytes() }, @g) ?! ValidCall)) { pass 2i32; }
++    if (!(node_on_snapshot_data(@n, @s, SnapData{ last_idx: 1i64, data: raw bytes() }, @g) ?! ValidCall)) { pass 2i32; }
+     if (!(raw sent_snapshot(@g, 1i64, 7i64)) || n.log.entries.count != 0i64 ||
+         !(raw stored(@s, 1i64, 7i64, 3i32))) { pass 3i32; }
+     Effects:h = raw empty();

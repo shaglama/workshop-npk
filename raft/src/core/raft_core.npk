@@ -508,20 +508,23 @@ func:election = NIL(Node->:n, Store->:s, Effects->:fx) {
 };
 
 func:receive_vote = NIL(Node->:n, Store->:s, int32:from, RequestVote:r, Effects->:fx) {
-    relay observe_term(n, s, r.term, fx);
     bool:granted = false;
-    Peer:candidate = raw node_peer(n, from);
-    if (r.term == n.current_term && r.candidate == from && candidate.active && candidate.voting &&
-        raw node_is_voting(n) && (n.voted_for == -1i32 || n.voted_for == from)) {
-        int64:last = raw log_current_idx(@n.log);
-        int64:last_term = relay log_term_at(@n.log, last);
-        granted = r.last_term > last_term || (r.last_term == last_term && r.last_idx >= last);
-        if (granted) {
-            if (n.voted_for != from) {
-                relay persist_vote(s, from);
-                n.voted_for = from;
+    // Recent leader contact shields the current term from disruptive ballots.
+    if (n.leader == 0i32 || n.timeout_elapsed >= n.election_timeout) {
+        relay observe_term(n, s, r.term, fx);
+        Peer:candidate = raw node_peer(n, from);
+        if (r.term == n.current_term && r.candidate == from && candidate.active && candidate.voting &&
+            raw node_is_voting(n) && (n.voted_for == -1i32 || n.voted_for == from)) {
+            int64:last = raw log_current_idx(@n.log);
+            int64:last_term = relay log_term_at(@n.log, last);
+            granted = r.last_term > last_term || (r.last_term == last_term && r.last_idx >= last);
+            if (granted) {
+                if (n.voted_for != from) {
+                    relay persist_vote(s, from);
+                    n.voted_for = from;
+                }
+                n.timeout_elapsed = 0i64;
             }
-            n.timeout_elapsed = 0i64;
         }
     }
     if (granted) { drop report(fx, n.self_id, Event.Log(LOG_VOTE_GRANTED)); }
@@ -720,10 +723,19 @@ func:receive_snapshot = NIL(Node->:n, Store->:s, int32:from, move InstallSnapsho
         drop log_drop_to(@n.log, point, term);
         drop note_commit(n, point, fx);
     } else {
+        int64:i = raw max_index(own_point, n.commit_idx);
+        while (i < tail) decreases tail - i {
+            i = i + 1i64;
+            // On a discard, any local entry at the point disagrees with
+            // the snapshot. Log matching rules out its suffix as well.
+            // Below the point, a higher term proves replacement.
+            if (i >= point || (relay log_term_at(@n.log, i)) > term) {
+                drop list_push(@fx.overwritten, i);
+            } else {
+                drop list_push(@fx.unknown, i);
+            }
+        }
         drop log_drop_all(@n.log, point, term);
-        // No matched local prefix is proved by this install. Only the
-        // dropped live uncommitted indexes can have pending submissions.
-        drop note_overwrite(fx, n.commit_idx, tail);
         n.commit_idx = point;
     }
     n.base_members = move(checkpoint);
@@ -851,7 +863,12 @@ pub func:node_on_submit = SubmitResp(Node->:n, Store->:s, move Entry:e, Effects-
     relay record_append(n, s, move(e), fx);
     int64:idx = raw log_current_idx(@n.log);
     relay advance_commit(n, fx);
-    relay replicate(n, s, false, fx);
+    for (int64:i in 0i64...n.peers.count) {
+        Peer:p = n.peers[i];
+        if (p.id != n.self_id && p.active && p.voting && p.next_idx == idx) {
+            relay replicate_to(n, s, i, fx);
+        }
+    }
     pass SubmitResp.Appended(idx);
 };
 
@@ -875,7 +892,7 @@ pub func:node_on_snapshot_data = bool(Node->:n, Store->:s, move SnapData:d, Effe
     if (!n.snapshot_in_progress) { pass false; }
     n.snapshot_in_progress = false;
     int64:point = n.snap_idx;
-    if (point <= n.log.base) { pass false; }
+    if (d.last_idx != point || point <= n.log.base) { pass false; }
     List<Member>:ms = raw snapshot_members(n, point);
     if (!(raw snapshot_fits(n.log.limits, d.data.len, ms.count * MEMBER_BYTES))) {
         drop report(fx, n.self_id, Event.Log(LOG_SNAPSHOT_OVERSIZE));

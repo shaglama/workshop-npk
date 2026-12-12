@@ -1,0 +1,27 @@
+--- a/raft/src/common/raft_common.npk
++++ b/raft/src/common/raft_common.npk
+@@ -112,6 +112,7 @@
+     RefusedBadCfg;
+     Committed(int64);
+     Overwritten(int64);
++    Unknown(int64);
+ };
+ 
+ pub struct:Submit = {
+@@ -163,7 +164,7 @@
+     Channel<SnapData, 3i32, 1i64>:reply;
+ };
+ 
+-pub struct:SnapData = { buffer:data; };
++pub struct:SnapData = { int64:last_idx; buffer:data; };
+ 
+ pub struct:SnapRestore = {
+     int64:last_idx;
+@@ -191,6 +192,7 @@
+     List<EventIn>:events;
+     List<int64>:committed;
+     List<int64>:overwritten;
++    List<int64>:unknown;
+ };
+ 
+ pub struct:Rng = { int64:state; };
