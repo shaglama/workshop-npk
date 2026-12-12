@@ -1376,7 +1376,17 @@ answers no. `sufficient_logs` is stricter: it needs
 AddVoting step at every barrier, so this costs at most a
 delay. AppendEntries takes the leader from `a.leader`, not
 the envelope's sender — fine, since the shell builds the
-envelopes; the C uses the sender.
+envelopes; the C uses the sender. The submit whose
+write fails is answered differently: in the C,
+`log_offer`'s error propagates through `raft_recv_entry`
+and that client gets an immediate error; here the failed
+write ends the incarnation (section 5), so the submitter
+observes nothing and its deadline expires — a reply on
+the crash path would be the shell's guess about a write
+whose durable outcome it does not know. Already-appended
+waiters match the C, which has no crash-time notice for
+them either. (The C reading for this entry is from
+upstream master, not e428eeb9.)
 
 ### Membership rules (the rest of cross-read §6, as contracted)
 

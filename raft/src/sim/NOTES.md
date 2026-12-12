@@ -59,7 +59,7 @@ For the playback checks the runner instruments temporary copies at successful ne
 
 ## Compiler notes
 
-**POSSIBLE FAULT at 9fab5690.** The known list removal refusal also appeared when removing an integer index from a struct with a separate channel list. Save the reduction as `pending.npk`. Running `pin/npkc pending.npk -o pending.ll` exits 1 before optimization, with NITPICK-BORROW-015 at the push and the call to remove. Expected compilation and exit 0. The removed value is an integer, its result is discarded and the channel list stays empty. The driver fills the hole from the tail and uses `list_pop`.
+**POSSIBLE FAULT at 9fab5690.** The known list removal refusal also appeared when removing an integer index from a struct with a separate channel list. Save the reduction as `pending.npk`. Running `pin/npkc pending.npk -o pending.ll` exits 1 before optimization, with NITPICK-BORROW-015 at the push and the call to remove. Expected compilation and exit 0. The removed value is an integer, its result is discarded and the channel list stays empty. The driver fills the hole from the tail and uses `list_pop`. Ruled by the compiler manager (2026-12-12): DEF-922 widened, rulings l.64087 — the payload enum's false provenance arrives through the sibling channel-list field; fails closed; the workaround stands.
 
 ```nitpick
 mod:pending;
