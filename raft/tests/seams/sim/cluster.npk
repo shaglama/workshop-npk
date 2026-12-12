@@ -49,7 +49,71 @@ func:replay_script = List<SimAction>() never fails {
     pass s;
 };
 
+func:link = NIL(List<SimAction>->:s, int64:t, int32:src, int32:dst, bool:up) never fails {
+    if (up) {
+        drop list_push(s, SimAction{ tick: t, node: src, op: SimOp.LinkUp(dst) });
+    } else {
+        drop list_push(s, SimAction{ tick: t, node: src, op: SimOp.LinkDown(dst) });
+    }
+    pass NIL;
+};
+
+func:pair = NIL(List<SimAction>->:s, int64:t, int32:a, int32:b, bool:up) never fails {
+    drop link(s, t, a, b, up);
+    drop link(s, t, b, a, up);
+    pass NIL;
+};
+
+// Figure 8. Each t counts completed ticks. A ballot sent on tick t
+// arrives on t+1 and its answer on t+2. Cutting the candidate's
+// outbound links between those deliveries lets votes in but keeps
+// the new leader's R6 no-op away from the voters.
+func:figure_eight = List<SimAction>() never fails {
+    List<SimAction>:s = raw list_init::<SimAction>(0i64);
+    // No leader in term 1. S1 wins term 2 and replicates its no-op
+    // at index 1 everywhere. Only S2 can receive the command E.
+    for (int32:i in 1i32..4i32) {
+        for (int32:j in (i + 1i32)..5i32) { drop pair(@s, 0i64, i, j, false); }
+    }
+    for (int32:i in 2i32..5i32) { drop pair(@s, 26i64, 1i32, i, true); }
+    for (int32:i in 3i32..5i32) { drop pair(@s, 34i64, 1i32, i, false); }
+    drop list_push(@s, SimAction{ tick: 35i64, node: 1i32, op: raw submit(42i64) });
+
+    // S5 wins term 3 with S3 and S4. Its index 2 stays local.
+    // S3's term-4 ballot unseats S5 but cannot win a quorum.
+    for (int32:i in 3i32..4i32) { drop pair(@s, 36i64, 5i32, i, true); }
+    for (int32:i in 3i32..4i32) { drop link(@s, 45i64, 5i32, i, false); }
+    drop pair(@s, 67i64, 1i32, 2i32, false);
+
+    // S2 learns term 5 from the ballot. Only S3 and S4 can reply.
+    // S5 can now repair S1 alone, replacing E without committing.
+    for (int32:i in 2i32..4i32) { drop link(@s, 75i64, 5i32, i, true); }
+    for (int32:i in 2i32..4i32) { drop link(@s, 79i64, 5i32, i, false); }
+    drop pair(@s, 79i64, 1i32, 5i32, true);
+    drop pair(@s, 86i64, 1i32, 5i32, false);
+    drop list_push(@s, SimAction{ tick: 86i64, node: 5i32, op: SimOp.Crash });
+
+    // Keep the restarted S5 isolated. S2 wins with S3 and S4,
+    // commits through its term-6 no-op, then repairs S1's log.
+    for (int32:i in 3i32..4i32) { drop pair(@s, 90i64, 2i32, i, true); }
+    drop pair(@s, 102i64, 1i32, 2i32, true);
+    pass s;
+};
+
 async func:scenario = int32(uint8:key) {
+    if (key == ('8' => uint8)) {
+        SimConfig:conf = raw config(5i32, 115i64, 3435i64, false);
+        conf.node_cfg.election_ms = 100i64;
+        conf.node_cfg.request_ms = 40i64;
+        List<SimAction>:script = raw figure_eight();
+        SimReport:r = relay await run_script(move(conf), move(script));
+        relay seam_int(82i64);
+        relay seam_int(r.ticks_run);
+        relay seam_int(r.applied_total);
+        if (!r.ok && r.fail_code == 7i32) { pass 7i32; }
+        if (!r.ok || r.fail_code != 0i32) { pass 110i32; }
+        pass 0i32;
+    }
     if (key == ('a' => uint8)) {
         SimConfig:solo = raw config(1i32, 30i64, 419i64, false);
         SimReport:r = relay await run_cluster(move(solo));

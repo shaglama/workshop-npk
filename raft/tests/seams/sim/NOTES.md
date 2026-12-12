@@ -93,6 +93,46 @@ hashes below are run results, rather than fixed oracles.
 | 419 | 333 | `ac9d773651a66825e15b77470be667633184f7f508c44d979fe378f082c7bb39` |
 | 813 | 302 | `765ec6c81edb4d61e7fb48ef21d61a692a2f9d3d457d17b5e2364e2f57077e8f` |
 
+## Round 2 — Figure 8
+
+`check.py` runs `cluster.npk` case `8` with five real voting nodes,
+the real network and the §7 simulator. The script uses seed 3435,
+10 ms ticks, a 100 ms base election timeout and 40 ms heartbeats.
+Only directed link changes and one crash disturb delivery. All
+elections, ballots, appends and client replies come from the tasks.
+
+| Tick | Evidence |
+|---|---|
+| 30–37 | After an isolated first election, S1 wins term 2. R6 puts its no-op at index 1 everywhere. S1 accepts Normal ID 42 (E) at index 2. S2 alone receives and acknowledges E. |
+| 46–65 | S3 and S4 elect S5 with its self-vote. Its term-3 no-op stays at index 2 on S5 alone. A term-4 ballot unseats S5 without electing a leader. |
+| 80–86 | S5 wins term 5. S1 rejects the first probe, then accepts the term-3 and term-5 no-ops at indexes 2 and 3 with leader commit still 1. S5 crashes after tick 86 and its replacement stays isolated. |
+| 98–102 | S2 wins term 6 with S3 and S4. Both acknowledge E and the term-6 no-op through index 3. S2 applies both. |
+| 106–108 | S1 rejects the probe for index 2, term 2 with a three-entry log. S2 sends E and its no-op with leader commit 3. S1 applies both. |
+
+**First run, early Overwritten control.** This copy already contained
+line 115 and had no earlier revision available. In a temporary build
+`restore_early_overwrite` reinstates the prior conflict path. The core
+lists the indexes it actually truncates and the shell resolves their
+pending tickets as Overwritten before processing commit marks. The
+simulator and its verdict are unchanged. At both levels S1 answered
+`Overwritten(2)` at the term-5 truncation, before the crash. E later
+committed and the simulator rejected the run with code 7 (exit 7).
+
+**Fixed core and shell.** At both levels the ticket stayed open
+through truncation and the crash. S1 answered `Committed(2)` after
+receiving the committed suffix in term 6. Both runs exited 0.
+Excluding the final reply, all four traces matched, including
+deliveries, leader claims, applies and joined store images. S1–S4
+ended with entry terms [2, 2, 6] and S5 with [2, 3, 5]. The
+uninstrumented fixed run also finished 115 ticks with 13 applies.
+
+The declaration stub has no script adapter. For `--stub` the runner
+parenthesizes `(raw list_remove(@fx.committed, 0i64)).idx` in its
+temporary node copy when needed. Without the parentheses the amended
+stub selects `.idx` on `Result<CommitMark>` (TYPE-019 at line 212).
+This follows the pin's operator precedence. No new compiler fault
+surfaced.
+
 ## Contract observations
 
 - §7 promises a command script, a delivery trace and final
@@ -176,3 +216,10 @@ Sol (OpenAI Codex, GPT-6), 2026-12-12. Queue line 101,
 **seam tests: sim**, delivered in `raft/tests/seams/sim/`.
 Production suite and declaration-stub checker run passed as
 tabled at `-O0` and `-O2` at pin `9fab5690`.
+
+Astra (OpenAI Codex, GPT-6), 2026-12-12. Queue line 114,
+**seam tests: sim, round 2 (Figure 8)**, delivered in
+`raft/tests/seams/sim/` (`cluster.npk`, `check.py` and these notes).
+Both commands above exited 0 at pin `9fab5690` with the hashes above,
+including the expected control exits and documented stub gaps at
+`-O0` and `-O2`.

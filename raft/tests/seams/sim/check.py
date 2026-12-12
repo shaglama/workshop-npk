@@ -94,6 +94,59 @@ def observe_deliveries(net):
                  "                drop remove_queued")
 
 
+def restore_early_overwrite(work):
+    """Negative control for Figure 8. Restore the pre-line-115 conflict path."""
+    common = work / "src/common/raft_common.npk"
+    core = work / "src/core/raft_core.npk"
+    node = work / "src/node/raft_node.npk"
+    replace_once(common, "List<CommitMark>:committed;",
+                 "List<CommitMark>:committed;\n    List<int64>:overwritten;")
+    replace_once(node, "committed: raw list_init::<CommitMark>(0i64),",
+                 "committed: raw list_init::<CommitMark>(0i64),\n"
+                 "                  overwritten: raw list_init::<int64>(0i64),")
+    anchor = "    drop report(fx, n.self_id, Event.Log(LOG_TRUNCATED));"
+    replace_once(core, anchor, """    for (int64:lost in idx..old_tail) {
+        drop list_push(@fx.overwritten, lost);
+    }
+""" + anchor)
+    anchor = "    relay await resolve_snapshot(d, @discarded);"
+    replace_once(node, anchor, """    for (int64:j in 0i64...fx.overwritten.count) {
+        int64:lost = fx.overwritten[j];
+        int64:slot = raw pending_slot(d, lost);
+        if (slot >= 0i64) { relay await resolve(d, slot, SubmitResp.Overwritten(lost)); }
+    }
+""" + anchor)
+
+
+def observe_figure(sim):
+    # One submit in this script. Capture the actual replies and successful
+    # applies so that a refused or forgotten ticket cannot pass silently.
+    for variant, tag in (("Appended", "P"), ("Committed", "K"),
+                         ("Overwritten", "O"), ("Unknown", "U")):
+        anchor = f"(SubmitResp.{variant}(idx)) {{"
+        replace_once(sim, anchor, anchor + f" relay seam_pair({ord(tag)}i64, idx);")
+    anchor = "relay await end_life(d, p, (<-eps)[i], id, true);"
+    replace_once(sim, anchor, anchor + " relay seam_pair(88i64, id => int64);")
+    anchor = "        bool:owed = !d.nodes[slot].acked;"
+    replace_once(sim, anchor, """        pick (e.event) {
+            (Event.LeaderChanged(id, term)) {
+                if (id == e.from) {
+                    relay seam_pair(76i64, id => int64);
+                    relay seam_int(term);
+                }
+            },
+            (*) { }
+        }
+""" + anchor)
+    anchor = "if (code == 0i32) { m.total = m.total + 1i64; }"
+    replace_once(sim, anchor, """if (code == 0i32) {
+                    relay seam_pair(70i64, from => int64);
+                    relay seam_pair(idx, term);
+                    relay seam_int(a.entry.id);
+                }
+                """ + anchor)
+
+
 def observe_barrier(sim):
     anchor = "        bool:owed = !d.nodes[slot].acked;"
     replace_once(sim, anchor, """        pick (e.event) {
@@ -144,12 +197,107 @@ def records(data):
                    *(blob() for _ in range(buffers)))
         elif tag == "I":
             yield (tag, *numbers(12), blob(), blob(), blob())
-        elif tag in ("R", "W"):
+        elif tag in ("R", "W", "L"):
             yield (tag, *numbers(2))
-        elif tag in "ABCTJX":
+        elif tag == "F":
+            yield (tag, *numbers(4))
+        elif tag in "ABCTJXPKOU":
             yield (tag, number())
         else:
             raise ValueError(f"unknown trace tag {tag!r}")
+
+
+def verify_figure(data, early):
+    # §1 wire records. The only command is E, with the payload from submit().
+    header = struct.Struct(">qqBiq")
+    entry = header.pack(2, 42, 0, 0, 3) + b"\xc3\x5a\x00"
+
+    def noop(term):
+        return header.pack(term, 0, 1, 0, 0)
+
+    rows = list(records(data))
+    require([r for r in rows if r[0] == "L"] ==
+            [("L", 1, 2), ("L", 5, 3), ("L", 5, 5), ("L", 2, 6)],
+            "Figure 8: wrong leaders or terms")
+    require([r for r in rows if r[0] == "X"] == [("X", 5)], "Figure 8: missing S5 crash")
+    final = ("O" if early else "K", 2)
+    require([r for r in rows if r[0] in "PKOU"] == [("P", 2), final],
+            f"Figure 8: expected Appended(2) followed by {final}")
+
+    # Check causal order without pinning heartbeat counts or the order
+    # of replies from independent followers within one window.
+    def between(start, end):
+        return [r[2:] for r in rows[rows.index(start) + 1:rows.index(end)] if r[0] == "D"]
+
+    for leader, term in ((5, 3), (5, 5), (2, 6)):
+        votes = [r[2] for r in rows[:rows.index(("L", leader, term))]
+                 if r[0] == "D" and r[3:] == (leader, 2, term, 1)]
+        require(sorted(votes) == [3, 4], f"term {term}: wrong votes for S{leader}: {votes}")
+
+    # D records here omit tag and time. AE is (src,dst,3,term,leader,
+    # prev_idx,prev_term,commit,bytes), its reply (src,dst,4,term,ok,last,first).
+    initial = between(("P", 2), ("L", 5, 3))
+    require((1, 2, 3, 2, 1, 1, 2, 1, entry) in initial and
+            (2, 1, 4, 2, 1, 2, 2) in initial, "S2 never acknowledged E at index 2")
+    require(all(r[2:4] == (1, 2) for r in rows[:rows.index(("X", 5))]
+                if r[0] == "D" and r[4] == 3 and entry in r[-1]), "E escaped S1/S2")
+    conflict = between(("L", 5, 5), ("X", 5))
+    repair = (5, 1, 3, 5, 5, 1, 2, 1, noop(3) + noop(5))
+    require(repair in conflict and (1, 5, 4, 5, 1, 3, 2) in conflict,
+            "S1 never accepted S5's conflicting suffix")
+    if early:
+        require(repair in between(("L", 5, 5), final) and rows.index(final) < rows.index(("X", 5)),
+                "control did not answer at truncation")
+
+    applied = ("F", 2, 2, 2, 42)
+    quorum = between(("L", 2, 6), applied)
+    for peer in (3, 4):
+        require((2, peer, 3, 6, 2, 1, 2, 1, entry + noop(6)) in quorum and
+                (peer, 2, 4, 6, 1, 3, 2) in quorum, f"S{peer} missed E or the term-6 no-op")
+    require(rows.index(("X", 5)) < rows.index(("L", 2, 6)), "S5 still up at S2 election")
+    # S1 must now reject prev=(2,2) with a three-entry log. This
+    # distinguishes a real truncation from an ack that left E in place.
+    recovery = between(applied, ("R", 115, 13) if early else final)
+    require((1, 2, 4, 6, 0, 3, 1) in recovery and
+            (2, 1, 3, 6, 2, 1, 2, 3, entry + noop(6)) in recovery,
+            "S1 did not need and receive the committed prefix from S2")
+
+    for node in range(1, 6):
+        expected = [(1, 2, 0)]
+        if node != 5:
+            expected += [(2, 2, 42), (3, 6, 0)]
+        require([r[2:] for r in rows if r[:2] == ("F", node)] == expected,
+                f"S{node}: unexpected applied history")
+    images = {r[1]: r[-3] for r in rows if r[0] == "I"}
+    require(images == {i: noop(2) + (noop(3) + noop(5) if i == 5 else entry + noop(6))
+                       for i in range(1, 6)}, "Figure 8: wrong durable suffix")
+    require(rows[-1] == ("R", 115, 13), f"Figure 8: incomplete report {rows[-1]}")
+    return [r for r in rows if r[0] not in "OK"]
+
+
+def figure_eight(work):
+    reference = None
+    for early in (True, False):
+        with tempfile.TemporaryDirectory(dir=work) as folder:
+            stage = Path(folder)
+            (stage / "lib").symlink_to(PIN / "lib")
+            shutil.copytree(work / "src", stage / "src")
+            shutil.copyfile(work / "cluster.npk", stage / "cluster.npk")
+            if early:
+                restore_early_overwrite(stage)
+            sim = stage / "src/sim/raft_sim.npk"
+            observe_figure(sim)
+            observe_images(sim)
+            observe_deliveries(stage / "src/net/raft_net.npk")
+            build(stage, "cluster")
+            for level in LEVELS:
+                expected = 7 if early else 0
+                trace = verify_figure(run(stage, "cluster", level, "8", expected), early)
+                if reference is None:
+                    reference = trace
+                require(trace == reference, "Figure 8: protocol trace changed beyond the final reply")
+                outcome = "early Overwritten control" if early else "Committed after repair"
+                print(f"-O{level} Figure 8 {outcome} PASS (exit {expected})", flush=True)
 
 
 def verify_playback(data):
@@ -249,6 +397,13 @@ def main():
             # §1 added this error after the original compiler stub build.
             with common.open("a") as file:
                 file.write("\npub error:Malformed;\n")
+            # The Figure 8 amendment changed committed elements to
+            # CommitMark. Unwrap the staged stub's Result before .idx.
+            node = work / "src/node/raft_node.npk"
+            call = "raw list_remove(@fx.committed, 0i64)"
+            if call + ".idx" in node.read_text():
+                replace_once(node, call + ".idx", f"({call}).idx")
+                print("Staged stub: parenthesized CommitMark unwrap", flush=True)
         checker(work, args.stub)
         if args.stub:
             return
@@ -257,9 +412,12 @@ def main():
         net = work / "src/net/raft_net.npk"
         with common.open("a") as file:
             file.write((HERE / "fixture/trace.inc").read_text())
+        figure_eight(work)
         build(work, "cluster")
         baseline = {}
         for level in LEVELS:
+            require(list(records(run(work, "cluster", level, "8"))) == [("R", 115, 13)],
+                    f"-O{level} Figure 8: uninstrumented run differs")
             run(work, "cluster", level, "a")
             print(f"-O{level} default run_cluster elects and applies PASS", flush=True)
             for key in ("p", "s"):
