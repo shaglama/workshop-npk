@@ -494,9 +494,7 @@ async func:appended = NIL(Channel<SubmitResp, 3i32, 2i64>:reply, int64:idx) {
     fail WrongReply;
 };
 
-async func:submit_outcomes = NIL(NodeEndpoints:ep) {
-    Channel<SubmitResp, 3i32, 2i64>:committed = relay channel();
-    Channel<SubmitResp, 3i32, 2i64>:overwritten = relay channel();
+async func:elect_leader = NIL(NodeEndpoints:ep) {
     relay await restore(ep, 0i64, 0i64, 0u8);
     relay await send(ep, NodeMsg.Tick(200i64));
     relay await ack(ep);
@@ -513,8 +511,52 @@ async func:submit_outcomes = NIL(NodeEndpoints:ep) {
     relay await peer(ep, PeerMsg.RequestVoteResp(RequestVoteResp{ term: 1i64, granted: true }));
     relay await leader_append(ep, 0i64);
     relay await leader_claim(ep, 1i32, 1i64);
-    relay await match(ep, 1i64);
+    pass NIL;
+};
 
+async func:oversize_submit = NIL(NodeEndpoints:ep) {
+    Channel<SubmitResp, 3i32, 2i64>:refused = relay channel();
+    Channel<SubmitResp, 3i32, 2i64>:valid = relay channel();
+    relay await elect_leader(ep);
+    // Drain any election advisory event so it cannot satisfy the Log check.
+    relay await send(ep, NodeMsg.Tick(0i64));
+    relay await ack(ep);
+
+    int64:oversize_len = (raw limits()).max_payload + 1i64;
+    Entry:large = Entry{ term: 0i64, id: 40i64, kind: EntryKind.Normal,
+                         node: 0i32, data: buffer_new(oversize_len) };
+    relay await send(ep, NodeMsg.Submit(Submit{ entry: move(large), reply: refused }));
+
+    // The refusal must arrive without a tick, peer response, or another submit.
+    Result<SubmitResp>:reply = await refused.recv(raw wait_time());
+    if (reply.is_error) { fail WrongReply; }
+    pick (reply.value) {
+        (SubmitResp.RefusedOverLimit) { },
+        (*) { fail WrongReply; }
+    }
+    Result<EventIn>:reported = await ep.events.recv(raw wait_time());
+    if (reported.is_error) { fail WrongLog; }
+    EventIn:e = reported.value;
+    if (e.from != 1i32) { fail WrongLog; }
+    pick (e.event) {
+        (Event.Log(_)) { },
+        (*) { fail WrongLog; }
+    }
+    relay await quiet(ep);
+
+    // The same leader can append at the index immediately after its election no-op.
+    relay await match(ep, 1i64);
+    relay await submit(ep, valid, 41i64);
+    relay await appended(valid, 2i64);
+    relay await leader_append(ep, 1i64);
+    pass NIL;
+};
+
+async func:submit_outcomes = NIL(NodeEndpoints:ep) {
+    Channel<SubmitResp, 3i32, 2i64>:committed = relay channel();
+    Channel<SubmitResp, 3i32, 2i64>:overwritten = relay channel();
+    relay await elect_leader(ep);
+    relay await match(ep, 1i64);
     relay await submit(ep, committed, 31i64);
     relay await appended(committed, 2i64);
     relay await leader_append(ep, 1i64);
@@ -567,6 +609,7 @@ async func:supervised = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store, uint8:
     else if (key == ('r' => uint8)) { relay await restart(ep, store); }
     else if (key == ('f' => uint8)) { relay await failed_write(ep, store); }
     else if (key == ('l' => uint8)) { relay await oversize(ep); }
+    else if (key == ('o' => uint8)) { relay await oversize_submit(ep); }
     else { relay await submit_outcomes(ep); }
     relay await send(ep, NodeMsg.Shutdown);
     relay await down(ep, false);

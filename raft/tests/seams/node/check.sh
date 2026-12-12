@@ -60,6 +60,7 @@ for level in 0 2; do
         run_case r durable-restart 0
         run_case f failed-write-restart 0
         run_case l oversize-continues 0
+        run_case o oversize-submit 0
         run_case p submit-outcomes 0
     fi
 done
