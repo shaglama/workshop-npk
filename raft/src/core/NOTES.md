@@ -50,7 +50,7 @@ npkrt.o  9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13
 
 ## Compiler notes
 
-**POSSIBLE FAULT at 9fab5690.** The compiler refuses `pass items` with `NITPICK-BORROW-001` after removal from a locally owned `List<int64>`. MEMORY_REFERENCE §1.1b says that the removed element moves into the temporary discarded by its statement. The list is still owned by the function and should return empty, making this program exit 0. The refusal occurs before either optimization level. The core shifts the remaining peer values and discards the last slot with `list_pop`.
+**POSSIBLE FAULT at 9fab5690 — DEF-940** (compiler manager's ruling, 2026-12-12; new, LOW, fails closed). The compiler refuses `pass items` with `NITPICK-BORROW-001` after removal from a locally owned `List<int64>`. MEMORY_REFERENCE §1.1b says that the removed element moves into the temporary discarded by its statement. The list is still owned by the function and should return empty, making this program exit 0. The refusal occurs before either optimization level. The core shifts the remaining peer values and discards the last slot with `list_pop`.
 
 ```nitpick
 mod:remove_direct;

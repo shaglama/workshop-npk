@@ -43,7 +43,7 @@ npkrt.o  9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13
 
 ## Compiler notes
 
-**POSSIBLE FAULT at 9fab5690.** A list element containing a channel of a payload enum encounters the writers' known removal refusal. With the following program in `take.npk`, `pin/npkc take.npk -o take.ll` exits 1 before either optimization level. It reports `NITPICK-BORROW-015` at the push and the call to remove, saying the list holds a pointer into itself. The only stored field is a copyable channel handle, and the removed value is discarded. Expected compilation and exit 0. The pending table copies the last slot's fields into the gap and uses `list_pop`.
+**POSSIBLE FAULT at 9fab5690 — DEF-922, widened** (compiler manager's ruling, 2026-12-12: the payload enum is the cause, reached here through a struct field and a Channel's type argument; DEF-304 itself is not widened — its freeze rule is right and the false part is the provenance). A list element containing a channel of a payload enum encounters the writers' known removal refusal. With the following program in `take.npk`, `pin/npkc take.npk -o take.ll` exits 1 before either optimization level. It reports `NITPICK-BORROW-015` at the push and the call to remove, saying the list holds a pointer into itself. The only stored field is a copyable channel handle, and the removed value is discarded. Expected compilation and exit 0. The pending table copies the last slot's fields into the gap and uses `list_pop`.
 
 ```nitpick
 mod:take;

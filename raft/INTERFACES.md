@@ -471,7 +471,11 @@ pub struct:ApplyItem = { int64:idx; Entry:entry; };
 pub struct:SnapReq = {
     int64:last_idx;
     int64:last_term;
-    buffer:members;
+    buffer:members;    // the as-of membership at last_idx:
+                       // every change at or below the point
+                       // and none above — the same list the
+                       // saved snapshot gets (section 4,
+                       // node_on_snapshot_data)
     Channel<SnapData, 3i32, 1i64>:reply;
 };
 
@@ -1078,7 +1082,8 @@ pub func:node_on_take_snapshot = bool(Node->:n, Store->:s,
     // up to commit_idx (through fx.sm), records (snap_idx,
     // snap_term), and appends the SnapReq to fx.sm. While a
     // snapshot is in progress the node starts no elections and
-    // refuses voting changes, as the C does; messages are
+    // refuses voting changes with RefusedCfgBusy, as the C
+    // does; messages are
     // still processed and commit still advances — which is
     // exactly why R2 is stated the way it is.
     // May fail: StoreFailed.
@@ -1149,7 +1154,16 @@ points is a defect in the test.
   the index of the last entry *this* message checked — the
   paper's Figure 2 rule — never the whole log's last index.
   A follower holding a stale suffix past the batch commits
-  none of it.
+  none of it. The successful response acknowledges only
+  what the message proved: `current_idx = prev_idx +` the
+  number of entries in the message, and
+  `first_idx = prev_idx + 1`, whether or not a stale suffix
+  remains past them; an empty heartbeat answers
+  `current_idx = prev_idx`. The leader sets the peer's
+  match_idx from `current_idx`, so a response reporting the
+  follower's whole log would let the leader count a quorum
+  over entries it never sent — the same fault from the
+  other side.
 - **R2 — compact to the snapshot point** (8.2.2).
   `node_on_snapshot_data` compacts the log to `snap_idx`
   recorded at begin, never to the current `commit_idx`,
@@ -1278,7 +1292,14 @@ The four steps take effect **on append**, as in the C, with
 commit tracked in the peer flags. Only AddVoting and Demote
 are *voting changes*: one may be in flight
 (`cfg_change_idx`), and a second is refused
-(`RefusedCfgBusy`). AddNonVoting and Remove are not gated in
+(`RefusedCfgBusy`). A voting change is likewise refused
+`RefusedCfgBusy` while a snapshot is in progress: the
+change is legal and the node is busy, so a later retry can
+succeed — `RefusedBadCfg`, which says the change itself is
+illegal and must not be retried, would be false there. The
+C has its own code for this case apart from the
+one-voting-change error; the caller's action is the same
+as for an in-flight change, so the one value serves. AddNonVoting and Remove are not gated in
 the C and stay ungated, with one exception — **demote before
 remove is enforced at submit**: a Remove for a node that is
 currently voting is refused `RefusedBadCfg` (the §1 rule: a
