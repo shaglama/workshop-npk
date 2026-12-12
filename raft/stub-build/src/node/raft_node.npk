@@ -36,8 +36,7 @@ func:fx_new = Effects() never fails {
     pass Effects{ send: raw list_init::<Envelope>(4i64),
                   sm: raw list_init::<SmIn>(4i64),
                   events: raw list_init::<EventIn>(4i64),
-                  committed: raw list_init::<int64>(4i64),
-                  overwritten: raw list_init::<int64>(4i64),
+                  committed: raw list_init::<CommitMark>(4i64),
                   unknown: raw list_init::<int64>(4i64) };
 };
 
@@ -210,20 +209,11 @@ async func:fx_exec = List<Pending>(NodeEndpoints:ep,
     // pin's own log code uses (log_batch_copy).
     List<int64>:done = raw list_init::<int64>(4i64);
     while (fx.committed.count > 0i64) decreases fx.committed.count {
-        int64:idx = raw list_remove(@fx.committed, 0i64);
+        int64:idx = (raw list_remove(@fx.committed, 0i64)).idx;
         int64:j = raw pending_find(pending, idx);
         if (j >= 0i64) {
             relay await send_reply(pending[j].reply,
                                    SubmitResp.Committed(idx));
-            drop list_push(@done, j);
-        }
-    }
-    while (fx.overwritten.count > 0i64) decreases fx.overwritten.count {
-        int64:idx = raw list_remove(@fx.overwritten, 0i64);
-        int64:j = raw pending_find(pending, idx);
-        if (j >= 0i64) {
-            relay await send_reply(pending[j].reply,
-                                   SubmitResp.Overwritten(idx));
             drop list_push(@done, j);
         }
     }

@@ -6,7 +6,7 @@
 # Usage: sh run_harness.sh [workdir]   (default: a temp dir)
 set -u
 HERE=$(dirname "$0")
-PIN=${PIN:-"$HERE/../../../pin"}
+PIN=${PIN:-$(cd "$HERE/../../../pin" && pwd)}
 WORK=${1:-$(mktemp -d)}
 mkdir -p "$WORK"
 cp "$HERE/raft_common.npk" "$HERE/common_harness.npk" "$WORK/"

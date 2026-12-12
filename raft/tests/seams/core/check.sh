@@ -139,10 +139,10 @@ if [[ $mode == --mutants && $failed == 0 ]]; then
     check_mutant c vote-one-short 1 \
         's/r\.last_idx >= last/r.last_idx + 1i64 >= last/'
     check_mutant U discard-all-overwritten 2 \
-        's/list_push(@fx\.unknown, i)/list_push(@fx.overwritten, i)/'
+        's/list_push(@fx\.unknown, i)/list_push(@discarded.replaced, SnapshotReplacement{ idx: i, term: local_term })/'
     check_mutant U discard-equal-term 2 \
-        '/if (i >= point || (relay log_term_at/s/) > term/) >= term/'
+        '/if (i >= point || local_term/s/local_term > term/local_term >= term/'
     check_mutant U discard-skip-point 5 \
-        '/if (i >= point || (relay log_term_at/s/i >= point/i > point/'
+        '/if (i >= point || local_term/s/i >= point/i > point/'
 fi
 exit "$failed"

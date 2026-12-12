@@ -1,0 +1,49 @@
+// Route only the packet that lets node 2 finish each tick. Record the
+// FIFO order in which the driver commands and the nodes' sends arrive.
+mod:raft_net;
+use "../common/raft_common.npk".*;
+
+pub async func:net_run = NIL(Channel<NetMsg, 2i32, 128i64>:inbox,
+    move List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes, FaultCfg:_faults, int64:_seed) {
+    int64:t = 0i64;
+    Duration:wait = raw duration_ms(2000i64);
+    while (true) unbounded {
+        Result<NetMsg>:r = await inbox.recv(wait);
+        if (r.is_error) {
+            if (r.err != ChannelClosed) { fail r.err; }
+            relay seam_pair(74i64, 3i64);  // J: net finished
+            pass NIL;
+        }
+        NetMsg:m = move(r.value);
+        pick (move(m)) {
+            (NetMsg.Tick(ms)) {
+                t = t + 1i64;
+                relay seam_pair(84i64, t);  // T: tick received
+                relay await mailboxes[0i64].send(NodeMsg.Tick(ms), wait);
+                relay await mailboxes[1i64].send(NodeMsg.Tick(ms), wait);
+            },
+            (NetMsg.Send(e)) {
+                pick (e.msg) {
+                    (PeerMsg.RequestVoteResp(v)) {
+                        relay seam_pair(87i64, e.from => int64);  // W: peer effect
+                        relay seam_int(v.term);
+                    },
+                    (*) { #unreachable(); }
+                }
+                if (e.from == 1i32) {
+                    relay await mailboxes[1i64].send(NodeMsg.Peer(move(e)), wait);
+                }
+            },
+            (NetMsg.LinkDown(from, to)) {
+                if (from != 1i32 || to != 2i32) { #unreachable(); }
+                relay seam_pair(66i64, 1i64);  // B: barrier script action
+            },
+            (NetMsg.LinkUp(from, to)) {
+                if (from != 1i32 || to != 2i32) { #unreachable(); }
+                relay seam_pair(66i64, 2i64);
+            },
+            (*) { #unreachable(); }
+        }
+    }
+    pass NIL;
+};

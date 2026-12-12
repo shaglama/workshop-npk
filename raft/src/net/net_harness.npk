@@ -1,0 +1,429 @@
+// Endpoint tests for the production transport.
+mod:net_harness;
+use "../common/raft_common.npk".*;
+use "./raft_net.npk".*;
+
+error:WrongPeer;
+error:WrongTick;
+error:UnexpectedMessage;
+error:Control;
+
+struct:Channels = {
+    Channel<NetMsg, 2i32, 128i64>:net;
+    Channel<NodeMsg, 2i32, 64i64>:one;
+    Channel<NodeMsg, 2i32, 64i64>:two;
+    Channel<NodeMsg, 2i32, 64i64>:three;
+};
+
+func:faults = FaultCfg(int64:cap) never fails {
+    pass FaultCfg{ loss_pct: 0i32, dupe_pct: 0i32, max_delay_ms: 0i64,
+                   reorder: false, link_queue_max: cap };
+};
+
+func:envelope = Envelope(int32:from, int32:to, int64:term) never fails {
+    pass Envelope{ from: from, to: to,
+        msg: PeerMsg.RequestVoteResp(RequestVoteResp{ term: term, granted: true }) };
+};
+
+async func:net_put = NIL(Channels:c, move NetMsg:m) {
+    relay await c.net.send(move(m), raw duration_ms(3000i64));
+    pass NIL;
+};
+
+async func:send_vote = NIL(Channels:c, int32:from, int32:to, int64:term) {
+    relay await net_put(c, NetMsg.Send(raw envelope(from, to, term)));
+    pass NIL;
+};
+
+async func:tick = NIL(Channel<NodeMsg, 2i32, 64i64>:mailbox, int64:ms) {
+    NodeMsg:m = relay await mailbox.recv(raw duration_ms(3000i64));
+    pick (m) {
+        (NodeMsg.Tick(time)) { if (time != ms) { !!! WrongTick; } },
+        (*) { !!! WrongTick; }
+    }
+    pass NIL;
+};
+
+async func:peer = NIL(Channel<NodeMsg, 2i32, 64i64>:mailbox,
+                      int32:from, int32:to, int64:term, int64:kind, int64:body) {
+    NodeMsg:m = relay await mailbox.recv(raw duration_ms(3000i64));
+    pick (m) {
+        (NodeMsg.Peer(env)) {
+            if (env.from != from || env.to != to) { fail WrongPeer; }
+            pick (env.msg) {
+                (PeerMsg.RequestVote(v)) {
+                    if (kind != 0i64 || v.term != term) { fail WrongPeer; }
+                },
+                (PeerMsg.RequestVoteResp(v)) {
+                    if (kind != 1i64 || v.term != term || !v.granted) { fail WrongPeer; }
+                },
+                (PeerMsg.AppendEntries(v)) {
+                    if (kind != 2i64 || v.term != term || v.entries.len != body) { fail WrongPeer; }
+                    if (body > 0i64 && v.entries[body - 1i64] != 31u8) { fail WrongPeer; }
+                },
+                (PeerMsg.AppendEntriesResp(v)) {
+                    if (kind != 3i64 || v.term != term) { fail WrongPeer; }
+                },
+                (PeerMsg.InstallSnapshot(v)) {
+                    if (kind != 4i64 || v.term != term || v.members.len != 8i64 ||
+                        v.members[7i64] != 1u8 || v.data.len != body) { fail WrongPeer; }
+                    if (body > 0i64 && v.data[body - 1i64] != 42u8) { fail WrongPeer; }
+                },
+                (PeerMsg.InstallSnapshotResp(v)) {
+                    if (kind != 5i64 || v.term != term) { fail WrongPeer; }
+                }
+            }
+        },
+        (*) { fail WrongPeer; }
+    }
+    pass NIL;
+};
+
+async func:vote = NIL(Channel<NodeMsg, 2i32, 64i64>:mailbox,
+                      int32:from, int32:to, int64:term) {
+    relay await peer(mailbox, from, to, term, 1i64, 0i64);
+    pass NIL;
+};
+
+async func:empty = NIL(Channel<NodeMsg, 2i32, 64i64>:mailbox) {
+    Result<NodeMsg>:r = await mailbox.recv(raw duration_ms(0i64));
+    if (!r.is_error) { !!! UnexpectedMessage; }
+    if (r.is_error) {
+        if (r.err != DeadlineExceeded) { fail r.err; }
+    }
+    pass NIL;
+};
+
+async func:all_ticks = NIL(Channels:c, int64:ms) {
+    relay await tick(c.one, ms);
+    relay await tick(c.two, ms);
+    relay await tick(c.three, ms);
+    pass NIL;
+};
+
+async func:seeded = NIL(Channels:c, bool:reverse, bool:reorder, bool:control) {
+    // The two arrivals on each directed link keep their order.
+    if (reverse) {
+        relay await send_vote(c, 3i32, 2i32, 33i64);
+        relay await send_vote(c, 3i32, 1i32, 31i64);
+        relay await send_vote(c, 2i32, 1i32, 21i64);
+        relay await send_vote(c, 1i32, 2i32, 13i64);
+        relay await send_vote(c, 1i32, 1i32, 11i64);
+        relay await send_vote(c, 3i32, 1i32, 32i64);
+        relay await send_vote(c, 2i32, 1i32, 22i64);
+        relay await send_vote(c, 1i32, 1i32, 12i64);
+    } else {
+        relay await send_vote(c, 1i32, 1i32, 11i64);
+        relay await send_vote(c, 1i32, 1i32, 12i64);
+        relay await send_vote(c, 1i32, 2i32, 13i64);
+        relay await send_vote(c, 2i32, 1i32, 21i64);
+        relay await send_vote(c, 2i32, 1i32, 22i64);
+        relay await send_vote(c, 3i32, 1i32, 31i64);
+        relay await send_vote(c, 3i32, 1i32, 32i64);
+        relay await send_vote(c, 3i32, 2i32, 33i64);
+    }
+    // Seed 321, loss 30%, duplicate 60%, delay 0..7. The expected
+    // terms were calculated from the pinned RNG and sorted draw order.
+    relay await net_put(c, NetMsg.Tick(2i64));
+    relay await vote(c.one, 3i32, 1i32, 31i64);
+    relay await all_ticks(c, 2i64);
+    relay await net_put(c, NetMsg.Tick(2i64));
+    relay await vote(c.one, 1i32, 1i32, 12i64);
+    relay await vote(c.two, 1i32, 2i32, 13i64);
+    relay await vote(c.two, 1i32, 2i32, 13i64);
+    relay await all_ticks(c, 2i64);
+    relay await net_put(c, NetMsg.Tick(4i64));
+    if (control) {
+        // Planted control expects term 22 first even with shuffling.
+        Result<NIL>:r = await vote(c.one, 2i32, 1i32, 22i64);
+        if (r.is_error) {
+            if (r.err == WrongPeer) { fail Control; }
+            fail r.err;
+        }
+        !!! UnexpectedMessage;
+    }
+    if (!reorder) { relay await vote(c.one, 2i32, 1i32, 22i64); }
+    relay await vote(c.one, 2i32, 1i32, 21i64);
+    relay await vote(c.one, 2i32, 1i32, 21i64);
+    relay await vote(c.one, 3i32, 1i32, 32i64);
+    if (reorder) { relay await vote(c.one, 2i32, 1i32, 22i64); }
+    relay await all_ticks(c, 4i64);
+    pass NIL;
+};
+
+async func:partition = NIL(Channels:c) {
+    relay await send_vote(c, 1i32, 2i32, 1i64);
+    relay await net_put(c, NetMsg.LinkDown(1i32, 2i32));
+    relay await send_vote(c, 1i32, 2i32, 2i64);
+    relay await send_vote(c, 2i32, 1i32, 3i64);
+    relay await net_put(c, NetMsg.Tick(1i64));
+    relay await vote(c.one, 2i32, 1i32, 3i64);
+    relay await all_ticks(c, 1i64);
+    relay await net_put(c, NetMsg.LinkUp(1i32, 2i32));
+    relay await send_vote(c, 3i32, 2i32, 5i64);
+    relay await send_vote(c, 1i32, 2i32, 4i64);
+    relay await net_put(c, NetMsg.Tick(2i64));
+    relay await vote(c.two, 1i32, 2i32, 1i64);
+    relay await vote(c.two, 1i32, 2i32, 4i64);
+    relay await vote(c.two, 3i32, 2i32, 5i64);
+    relay await all_ticks(c, 2i64);
+    pass NIL;
+};
+
+async func:drop_test = NIL(Channels:c) {
+    relay await net_put(c, NetMsg.LinkDown(1i32, 2i32));
+    relay await net_put(c, NetMsg.LinkDown(2i32, 1i32));
+    relay await net_put(c, NetMsg.LinkUp(1i32, 2i32));
+    relay await send_vote(c, 1i32, 2i32, 1i64);
+    relay await net_put(c, NetMsg.LinkDown(1i32, 2i32));
+    relay await net_put(c, NetMsg.Tick(1i64));
+    relay await all_ticks(c, 1i64);
+    // Purge one packet from the delayed/undelivered FIFO and one
+    // from the current batch, across both directions of the peer.
+    relay await net_put(c, NetMsg.LinkUp(2i32, 1i32));
+    relay await send_vote(c, 2i32, 1i32, 3i64);
+    relay await net_put(c, NetMsg.DropPeer(2i32));
+    relay await net_put(c, NetMsg.DropPeer(2i32));
+    relay await net_put(c, NetMsg.LinkUp(1i32, 2i32));
+    relay await send_vote(c, 1i32, 2i32, 5i64);
+    relay await send_vote(c, 2i32, 1i32, 6i64);
+    relay await send_vote(c, 3i32, 1i32, 7i64);
+    relay await net_put(c, NetMsg.Tick(2i64));
+    relay await vote(c.one, 3i32, 1i32, 7i64);
+    relay await tick(c.one, 2i64);
+    relay await tick(c.three, 2i64);
+    for (int64:i in 3i64...69i64) {
+        relay await net_put(c, NetMsg.Tick(i));
+        relay await tick(c.one, i);
+        relay await tick(c.three, i);
+    }
+    relay await empty(c.two);
+    pass NIL;
+};
+
+async func:quota = NIL(Channels:c, bool:full) {
+    int64:prefill = is (full) : 64i64 : 3i64;
+    for (int64:i in 0i64...prefill) {
+        relay await c.two.send(NodeMsg.Tick(900i64 + i), raw duration_ms(0i64));
+    }
+    for (int64:i in 0i64...66i64) { relay await send_vote(c, 1i32, 2i32, i); }
+    relay await send_vote(c, 3i32, 1i32, 70i64);
+    relay await net_put(c, NetMsg.Tick(1i64));
+    relay await vote(c.one, 3i32, 1i32, 70i64);
+    // Mailbox one is broadcast to before the full mailbox two.
+    relay await tick(c.one, 1i64);
+    if (full) {
+        // Force the first broadcast attempt on mailbox two to expire.
+        relay await sleep(raw duration_ms(1150i64));
+    }
+    for (int64:i in 0i64...prefill) { relay await tick(c.two, 900i64 + i); }
+    int64:first = 64i64 - prefill;
+    for (int64:i in 0i64...first) { relay await vote(c.two, 1i32, 2i32, i); }
+    relay await tick(c.two, 1i64);
+    relay await tick(c.three, 1i64);
+    relay await net_put(c, NetMsg.Tick(2i64));
+    relay await tick(c.one, 2i64);
+    int64:second = is (full) : 64i64 : 66i64;
+    for (int64:i in first...second) { relay await vote(c.two, 1i32, 2i32, i); }
+    relay await tick(c.two, 2i64);
+    relay await tick(c.three, 2i64);
+    relay await net_put(c, NetMsg.Tick(3i64));
+    relay await tick(c.one, 3i64);
+    for (int64:i in second...66i64) { relay await vote(c.two, 1i32, 2i32, i); }
+    relay await tick(c.two, 3i64);
+    relay await tick(c.three, 3i64);
+    pass NIL;
+};
+
+func:bytes = buffer(int64:n, uint8:last) never fails {
+    buffer:b = buffer_new(n);
+    if (n > 0i64) { b[n - 1i64] = last; }
+    pass b;
+};
+
+func:packet = Envelope(int64:kind, int64:term, int64:body) never fails {
+    PeerMsg:p = pick (kind) {
+        (0i64) { give PeerMsg.RequestVote(RequestVote{ term: term, candidate: 1i32,
+            last_idx: 3i64, last_term: 2i64 }); },
+        (1i64) { give PeerMsg.RequestVoteResp(RequestVoteResp{ term: term, granted: true }); },
+        (2i64) { give PeerMsg.AppendEntries(AppendEntries{ term: term, leader: 1i32,
+            prev_idx: 3i64, prev_term: 2i64, leader_commit: 3i64, entries: raw bytes(body, 31u8) }); },
+        (3i64) { give PeerMsg.AppendEntriesResp(AppendEntriesResp{ term: term, success: true,
+            current_idx: 4i64, first_idx: 4i64 }); },
+        (4i64) { give PeerMsg.InstallSnapshot(InstallSnapshot{ term: term, leader: 1i32,
+            last_idx: 3i64, last_term: 2i64, members: raw bytes(8i64, 1u8),
+            data: raw bytes(body, 42u8) }); },
+        (*) { give PeerMsg.InstallSnapshotResp(InstallSnapshotResp{ term: term, success: true,
+            last_idx: 3i64 }); }
+    };
+    pass Envelope{ from: 1i32, to: 2i32, msg: move(p) };
+};
+
+async func:exact_sizes = NIL(Channels:c) {
+    int64[6i64]:sizes = [36i64, 17i64, 49i64, 33i64, 49i64, 25i64];
+    for (int64:i in 0i64...6i64) {
+        relay await net_put(c, NetMsg.SetFaults(raw faults(sizes[i] - 1i64)));
+        relay await net_put(c, NetMsg.Send(raw packet(i, 1i64, 5i64)));
+        relay await net_put(c, NetMsg.Tick(1i64));
+        relay await all_ticks(c, 1i64);
+        relay await net_put(c, NetMsg.SetFaults(raw faults(sizes[i])));
+        relay await net_put(c, NetMsg.Send(raw packet(i, 2i64, 5i64)));
+        relay await net_put(c, NetMsg.Tick(2i64));
+        relay await peer(c.two, 1i32, 2i32, 2i64, i, 5i64);
+        relay await all_ticks(c, 2i64);
+    }
+    pass NIL;
+};
+
+async func:byte_bound = NIL(Channels:c) {
+    int64:body = 16777152i64;
+    // Each large message costs 16 MiB - 20 on the link. A 44-byte
+    // message ahead of them must go, leaving the snapshot and batch.
+    relay await net_put(c, NetMsg.Send(raw packet(2i64, 1i64, 0i64)));
+    relay await net_put(c, NetMsg.Send(raw packet(4i64, 2i64, body)));
+    relay await net_put(c, NetMsg.Send(raw packet(2i64, 3i64, body)));
+    // An item bigger than the entire link cap cannot evict the survivors.
+    relay await net_put(c, NetMsg.Send(raw packet(2i64, 4i64, 33554432i64)));
+    relay await net_put(c, NetMsg.Tick(1i64));
+    relay await peer(c.two, 1i32, 2i32, 2i64, 4i64, body);
+    relay await peer(c.two, 1i32, 2i32, 3i64, 2i64, body);
+    relay await all_ticks(c, 1i64);
+    pass NIL;
+};
+
+async func:fault_update = NIL(Channels:c) {
+    FaultCfg:f = raw faults(34i64);
+    f.loss_pct = 100i32;
+    relay await send_vote(c, 1i32, 2i32, 1i64);
+    relay await net_put(c, NetMsg.SetFaults(f));
+    relay await net_put(c, NetMsg.Tick(1i64));
+    relay await all_ticks(c, 1i64);
+
+    // With room for two, a guaranteed duplicate of term 3 evicts
+    // both copies of term 2. The other link has its own byte cap.
+    f.loss_pct = 0i32;
+    f.dupe_pct = 100i32;
+    relay await net_put(c, NetMsg.SetFaults(f));
+    relay await send_vote(c, 1i32, 2i32, 2i64);
+    relay await send_vote(c, 1i32, 2i32, 3i64);
+    relay await send_vote(c, 3i32, 2i32, 4i64);
+    relay await net_put(c, NetMsg.LinkDown(1i32, 2i32));
+    relay await net_put(c, NetMsg.Tick(2i64));
+    relay await vote(c.two, 3i32, 2i32, 4i64);
+    relay await vote(c.two, 3i32, 2i32, 4i64);
+    relay await all_ticks(c, 2i64);
+
+    // Cap shrink evicts one of the old duplicates before healing.
+    relay await net_put(c, NetMsg.SetFaults(raw faults(17i64)));
+    relay await net_put(c, NetMsg.LinkUp(1i32, 2i32));
+    relay await net_put(c, NetMsg.Tick(3i64));
+    relay await vote(c.two, 1i32, 2i32, 3i64);
+    relay await all_ticks(c, 3i64);
+    pass NIL;
+};
+
+async func:close_test = NIL(Channels:c) {
+    relay c.two.close();
+    relay await send_vote(c, 1i32, 2i32, 10i64);
+    relay await send_vote(c, 3i32, 2i32, 11i64);
+    relay await send_vote(c, 3i32, 1i32, 12i64);
+    relay await net_put(c, NetMsg.Tick(1i64));
+    relay await vote(c.one, 3i32, 1i32, 12i64);
+    relay await tick(c.one, 1i64);
+    relay await tick(c.three, 1i64);
+    relay await send_vote(c, 1i32, 2i32, 20i64);
+    relay await send_vote(c, 3i32, 1i32, 21i64);
+    relay await net_put(c, NetMsg.Tick(2i64));
+    // The closed inbox still has the second Tick and preceding Send.
+    relay c.net.close();
+    relay await vote(c.one, 3i32, 1i32, 21i64);
+    relay await tick(c.one, 2i64);
+    relay await tick(c.three, 2i64);
+    pass NIL;
+};
+
+async func:run = NIL(char8:key) {
+    Channel<NetMsg, 2i32, 128i64>:inbox = channel() ?! Unreachable;
+    Channel<NodeMsg, 2i32, 64i64>:one = channel() ?! Unreachable;
+    Channel<NodeMsg, 2i32, 64i64>:two = channel() ?! Unreachable;
+    Channel<NodeMsg, 2i32, 64i64>:three = channel() ?! Unreachable;
+    Channels:c = Channels{ net: inbox, one: one, two: two, three: three };
+    List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes = raw list_init::<Channel<NodeMsg, 2i32, 64i64>>(3i64);
+    drop list_push(@mailboxes, one);
+    drop list_push(@mailboxes, two);
+    drop list_push(@mailboxes, three);
+    FaultCfg:f = raw faults(33554432i64);
+    bool:reorder = key == 'r' || key == 'R' || key == 'C';
+    bool:random_faults = reorder || key == 's' || key == 'S';
+    if (random_faults) {
+        f.loss_pct = 30i32;
+        f.dupe_pct = 60i32;
+        f.max_delay_ms = 7i64;
+        f.reorder = reorder;
+    }
+    drop net_run(inbox, move(mailboxes), f, 321i64);
+    // Save the driver result so the net is always closed before joining.
+    Result<NIL>:r = pick (key) {
+        ('s', 'r', 'S', 'R', 'C') {
+            give await seeded(c, key == 'S' || key == 'R',
+                             reorder, key == 'C');
+        },
+        ('p') { give await partition(c); },
+        ('d') { give await drop_test(c); },
+        ('q', 'f') { give await quota(c, key == 'f'); },
+        ('e') { give await exact_sizes(c); },
+        ('b') { give await byte_bound(c); },
+        ('c') { give await close_test(c); },
+        ('u') { give await fault_update(c); },
+        (*) { give await net_put(c, NetMsg.Tick(0i64)); }
+    };
+    relay one.close();
+    relay two.close();
+    relay three.close();
+    relay inbox.close();
+    if (r.is_error) { fail r.err; }
+    pass NIL;
+};
+
+func:status = int32(Error:e) never fails {
+    pick (e) {
+        (WrongPeer) { pass 1i32; },
+        (WrongTick) { pass 2i32; },
+        (UnexpectedMessage) { pass 3i32; },
+        (Control) { pass 90i32; },
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed) { pass 200i32; },
+        (ChannelClosed) { pass 201i32; },
+        (DeadlineExceeded) { pass 202i32; },
+        (StaleHandle) { pass 203i32; },
+        (IntOverflow, DivByZero, DivOverflow, OutOfBounds, HeapOom,
+         HeapBadRequest, WildLeak, StackExhausted, MachineFault, Unreachable,
+         DecreasesViolated, LimitViolated) { pass 204i32; },
+        (*) { pass 205i32; }
+    }
+    pass 205i32;
+};
+
+async func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    Result<NIL>:r = await run(argv[1i64].ptr[0i64] =>! char8);
+    if (r.is_error) { exit raw status(r.err); }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (WrongPeer) { exit 1i32; },
+        (WrongTick) { exit 2i32; },
+        (UnexpectedMessage) { exit 3i32; },
+        (Control) { exit 90i32; },
+        (BadConfig, OverLimit, StoreFailed, LogRange, Malformed) { exit 200i32; },
+        (ChannelClosed) { exit 201i32; },
+        (DeadlineExceeded) { exit 202i32; },
+        (StaleHandle) { exit 203i32; },
+        (IntOverflow, DivByZero, DivOverflow, OutOfBounds, HeapOom,
+         HeapBadRequest, WildLeak, StackExhausted, MachineFault, Unreachable,
+         DecreasesViolated, LimitViolated) { exit 204i32; },
+        (*) { exit 205i32; }
+    }
+    exit 205i32;
+};

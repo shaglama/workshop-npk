@@ -1,0 +1,242 @@
+mod:sim_harness;
+use "../common/raft_common.npk".*;
+use "./raft_sim.npk".*;
+
+// §6 allows a full snapshot, a full batch and 64 KiB for overhead and heartbeats.
+func:default_link_queue_max = int64(Limits:lim) never fails {
+    pass 2i64 * lim.max_snapshot + 65536i64;
+};
+func:network = FaultCfg(Limits:lim, int32:loss) never fails {
+    pass FaultCfg{ loss_pct: loss, dupe_pct: 0i32, max_delay_ms: 0i64,
+        reorder: false, link_queue_max: raw default_link_queue_max(lim) };
+};
+func:faulty_network = FaultCfg(Limits:lim) never fails {
+    pass FaultCfg{ loss_pct: 12i32, dupe_pct: 27i32, max_delay_ms: 25i64,
+        reorder: true, link_queue_max: raw default_link_queue_max(lim) };
+};
+func:config = SimConfig(int32:nodes, int32:voters, int64:ticks, int64:seed) never fails {
+    List<Member>:boot = raw list_init::<Member>(0i64);
+    for (int32:i in 0i32...voters) {
+        drop list_push(@boot, Member{ id: i + 1i32, voting: true, active: true,
+                        voting_committed: true, addition_committed: true });
+    }
+    Limits:lim = Limits{ max_batch: 32i32, max_payload: 1024i64,
+                         max_snapshot: 1048576i64, max_nodes: 64i32 };
+    pass SimConfig{ nodes: nodes, tick_ms: 10i64, ticks: ticks, seed: seed,
+        node_cfg: Config{ id: 0i32, election_ms: 100i64, request_ms: 20i64, seed: 0i64,
+            limits: lim, bootstrap: move(boot) },
+        faults: raw network(lim, 0i32), stall_limit: 60i64 };
+};
+func:add = NIL(List<SimAction>->:s, int64:t, int32:node, move SimOp:op) never fails {
+    drop list_push(s, SimAction{ tick: t, node: node, op: move(op) });
+    pass NIL;
+};
+func:submit = SimOp(int64:id, EntryKind:k, int32:target) never fails {
+    pass SimOp.Submit(Entry{ term: 0i64, id: id, kind: k, node: target, data: buffer_new(0i64) });
+};
+
+// Duet's probe T. Increasing Normal IDs isolate the term regression.
+// Also challenge the same check on a restored prefix ending in a no-op.
+async func:term_probe = int32(bool:restore) {
+    Channel<SmIn, 2i32, 64i64>:inbox = channel() ?! Unreachable;
+    Channel<CheckMsg, 3i32, 64i64>:checks = channel() ?! Unreachable;
+    Entry:first = Entry{ term: 8i64, id: 1i64, kind: EntryKind.Normal,
+                         node: 0i32, data: buffer_new(0i64) };
+    Entry:second = Entry{ term: 7i64, id: 2i64, kind: EntryKind.Normal,
+                          node: 0i32, data: buffer_new(0i64) };
+    {
+        drop sm_run(inbox, checks);
+        if (restore) {
+            second.kind = EntryKind.NoOp;
+            second.id = 0i64;
+            List<Entry>:prefix = raw list_init::<Entry>(2i64);
+            drop list_push(@prefix, move(first));
+            drop list_push(@prefix, move(second));
+            relay await inbox.send(SmIn{ from: 1i32, msg: SmMsg.Restore(SnapRestore{
+                last_idx: 2i64, last_term: 7i64, data: raw entries_pack(@prefix) }) },
+                raw duration_ms(2000i64));
+        } else {
+            relay await inbox.send(SmIn{ from: 1i32, msg: SmMsg.Apply(ApplyItem{
+                idx: 1i64, entry: move(first) }) }, raw duration_ms(2000i64));
+            relay await inbox.send(SmIn{ from: 1i32, msg: SmMsg.Apply(ApplyItem{
+                idx: 2i64, entry: move(second) }) }, raw duration_ms(2000i64));
+        }
+        relay inbox.close();
+    }
+    Result<CheckMsg>:r = await checks.recv(raw duration_ms(0i64));
+    if (r.is_error) {
+        if (r.err != DeadlineExceeded) { fail r.err; }
+        pass 0i32;
+    }
+    if (r.value.from != 1i32 || r.value.idx != 2i64 || r.value.term != 7i64) { pass 83i32; }
+    pass r.value.code;
+};
+
+async func:run = int32(uint8:k) {
+    if (k == ('T' => uint8) || k == ('R' => uint8)) {
+        pass relay await term_probe(k == ('R' => uint8));
+    }
+    SimConfig:sc = raw config(3i32, 3i32, 80i64, 7i64);
+    if (k == ('f' => uint8)) {
+        // §6 at PLAN.md's 16 MiB snapshot limit and the harness's 1 MiB.
+        Limits:plan_limits = Limits{ max_batch: 32i32, max_payload: 1048576i64,
+                                     max_snapshot: 16777216i64, max_nodes: 64i32 };
+        FaultCfg:plain = raw network(plan_limits, 0i32);
+        FaultCfg:faulty = raw faulty_network(plan_limits);
+        if (plain.link_queue_max != 33619968i64 || faulty.link_queue_max != 33619968i64) {
+            pass 84i32;
+        }
+        FaultCfg:small = raw faulty_network(sc.node_cfg.limits);
+        if (sc.faults.link_queue_max != 2162688i64 || small.link_queue_max != 2162688i64) {
+            pass 85i32;
+        }
+        pass 0i32;
+    }
+    List<SimAction>:s = raw list_init::<SimAction>(0i64);
+    int64:min = 1i64;
+    bool:standard = false;
+    if (k == ('a' => uint8)) {
+        standard = true;
+        min = 90i64;
+    } else if (k == ('b' => uint8) || k == ('d' => uint8)) {
+        sc = raw config(1i32, 1i32, 40i64, 11i64);
+        drop add(@s, 21i64, 1i32, raw submit(5i64, EntryKind.Normal, 0i32));
+        drop add(@s, 22i64, 1i32, SimOp.Snapshot);
+        int64:id = is (k == ('d' => uint8)) : 4i64 : 6i64;
+        drop add(@s, 23i64, 1i32, raw submit(id, EntryKind.Normal, 0i32));
+        min = 3i64;
+    } else if (k == ('c' => uint8)) {
+        sc.faults = raw faulty_network(sc.node_cfg.limits);
+        standard = true;
+        min = 30i64;
+    } else if (k == ('m' => uint8)) {
+        // Join, promote, demote and retire. Run past the retired
+        // mailbox's capacity, then prove the lone voter still commits.
+        sc = raw config(2i32, 1i32, 150i64, 37i64);
+        drop add(@s, 22i64, 0i32, raw submit(0i64, EntryKind.AddNonVoting, 2i32));
+        drop add(@s, 50i64, 0i32, raw submit(0i64, EntryKind.Demote, 2i32));
+        drop add(@s, 140i64, 0i32, raw submit(8i64, EntryKind.Normal, 0i32));
+        // Leader applies NoOp, AddNonVoting, AddVoting, Demote, Remove
+        // and Normal. Node 2 applies only the first three before retirement.
+        min = 9i64;
+    } else if (k == ('r' => uint8) || k == ('s' => uint8)) {
+        sc = raw config(1i32, 1i32, 55i64, 9i64);
+        drop add(@s, 20i64, 1i32, raw submit(1i64, EntryKind.Normal, 0i32));
+        if (k == ('s' => uint8)) { drop add(@s, 21i64, 1i32, SimOp.Snapshot); }
+        drop add(@s, 22i64, 1i32, SimOp.Crash);
+        drop add(@s, 45i64, 1i32, raw submit(2i64, EntryKind.Normal, 0i32));
+        // Re-election adds a no-op. Only a restart from zero
+        // re-applies the old no-op and the first command.
+        min = is (k == ('s' => uint8)) : 4i64 : 6i64;
+    } else if (k == ('p' => uint8)) {
+        sc = raw config(3i32, 3i32, 140i64, 17i64);
+        for (int32:i in 1i32...3i32) {
+            drop add(@s, 0i64, i, SimOp.LinkDown(3i32));
+            drop add(@s, 0i64, 3i32, SimOp.LinkDown(i));
+        }
+        drop add(@s, 42i64, 0i32, raw submit(1i64, EntryKind.Normal, 0i32));
+        drop add(@s, 50i64, 0i32, SimOp.Snapshot);
+        for (int32:i in 1i32...3i32) {
+            drop add(@s, 55i64, i, SimOp.LinkUp(3i32));
+            drop add(@s, 55i64, 3i32, SimOp.LinkUp(i));
+        }
+        drop add(@s, 97i64, 0i32, raw submit(2i64, EntryKind.Normal, 0i32));
+        drop add(@s, 112i64, 3i32, SimOp.Crash);
+        min = 7i64;
+    } else if (k == ('v' => uint8)) {
+        sc.nodes = 65i32;  // over the configured node limit
+    } else if (k == ('w' => uint8)) {
+        drop add(@s, 2i64, 1i32, SimOp.Crash);
+        drop add(@s, 1i64, 1i32, SimOp.Snapshot);
+    } else if (k == ('l' => uint8)) {
+        sc.stall_limit = 4i64;
+        drop add(@s, 40i64, 0i32, SimOp.SetFaults(raw network(sc.node_cfg.limits, 100i32)));
+        drop add(@s, 40i64, 0i32, raw submit(1i64, EntryKind.Normal, 0i32));
+    } else if (k == ('z' => uint8)) {
+        sc.ticks = 0i64;
+        min = 0i64;
+    } else if (k == ('q' => uint8)) {
+        sc = raw config(1i32, 1i32, 24i64, 9i64);
+        for (int64:i in 1i64...161i64) {
+            drop add(@s, 21i64, 1i32, raw submit(i, EntryKind.Normal, 0i32));
+        }
+        min = 161i64;
+    } else if (k == ('g' => uint8) || k == ('t' => uint8) || k == ('i' => uint8) ||
+               k == ('x' => uint8) || k == ('u' => uint8)) {
+        // Node 1 answers at tick 1. Node 2 alone applies at the last tick.
+        sc = raw config(2i32, 2i32, 4i64, 1234i64);
+        sc.node_cfg.election_ms = k => int64;
+        int64:id = is (k == ('i' => uint8)) : 2i64 : 1i64;
+        drop add(@s, 1i64, 1i32, raw submit(id, EntryKind.Normal, 0i32));
+    } else if (k == ('6' => uint8) || k == ('L' => uint8)) {
+        // The fixture forces a driver error on the second submit, then
+        // resolves the first ticket during teardown. Exercise both roots.
+        sc = raw config(1i32, 1i32, 3i64, 1234i64);
+        sc.node_cfg.election_ms = 6i64;
+        standard = k == ('L' => uint8);
+        if (!standard) {
+            drop add(@s, 1i64, 1i32, raw submit(1i64, EntryKind.Normal, 0i32));
+            drop add(@s, 2i64, 1i32, raw submit(2i64, EntryKind.Normal, 0i32));
+        }
+    } else if (k >= ('0' => uint8) && k <= ('9' => uint8)) {
+        // Fixture modes 1,2,4,5,7,8,9 and 0 (clean Down instead of ack).
+        int64:mode = (k => int64) - 48i64;
+        if (mode == 0i64) { mode = 10i64; }
+        sc = raw config(2i32, 2i32, 75i64, 1234i64);
+        sc.node_cfg.election_ms = mode;
+        sc.stall_limit = 2i64;
+        if (mode == 4i64 || mode == 5i64) { drop add(@s, 1i64, 1i32, SimOp.Crash); }
+        if (mode == 7i64 || mode == 8i64) {
+            drop add(@s, 1i64, 1i32, raw submit(1i64, EntryKind.Normal, 0i32));
+        }
+        min = 0i64;
+    } else { pass 99i32; }
+    int64:ticks = sc.ticks;
+    SimReport:r;
+    if (standard) { r = relay await run_cluster(move(sc)); }
+    else { r = relay await run_script(move(sc), move(s)); }
+    if (!r.ok) {
+        if (k == ('l' => uint8) && r.ticks_run != 44i64) { pass 87i32; }
+        pass r.fail_code;
+    }
+    if ((k == ('s' => uint8) || k == ('r' => uint8) || k == ('q' => uint8) || k == ('m' => uint8)) &&
+        r.applied_total != min) { pass 86i32; }
+    if (r.fail_code != 0i32 || r.ticks_run != ticks) { pass 88i32; }
+    if (r.applied_total < min) { pass 89i32; }
+    pass 0i32;
+};
+async func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64 || argv[1i64].len != 1i64) { exit 99i32; }
+    uint8:k = argv[1i64].ptr[0i64];
+    Result<int32>:r = await run(k);
+    if (r.is_error) {
+        pick (r.err) {
+            (DeadlineExceeded) { exit 101i32; },
+            (ChannelClosed) { exit 102i32; },
+            (StaleHandle) { exit 103i32; },
+            (BadConfig) { exit 104i32; },
+            (OverLimit) { exit 105i32; },
+            (*) { exit 106i32; }
+        }
+    }
+    exit r.value;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (BadConfig) { exit 201i32; },
+        (LogRange) { exit 202i32; },
+        (Malformed) { exit 203i32; },
+        (StoreFailed, OverLimit) { exit 204i32; },
+        (ChannelClosed) { exit 205i32; },
+        (IntOverflow) { exit 206i32; },
+        (StaleHandle) { exit 207i32; },
+        (DeadlineExceeded) { exit 208i32; },
+        (Unreachable) { exit 211i32; },
+        (DivByZero, DivOverflow, OutOfBounds, HeapOom,
+         HeapBadRequest, WildLeak, StackExhausted, MachineFault,
+         DecreasesViolated, LimitViolated) { exit 209i32; },
+        (*) { exit 210i32; }
+    }
+    exit 210i32;
+};

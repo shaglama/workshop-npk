@@ -1,0 +1,409 @@
+// Tick-paced simulator transport (INTERFACES.md §6).
+mod:raft_net;
+use "../common/raft_common.npk".*;
+
+fixed int64:MAILBOX_CAP = 64i64;
+fixed int64:MAX_DELAY = 9223372036854775807i64;
+
+fixed int64:NO_SLOT = -1i64;
+
+struct:Packet = {
+    Envelope:env;
+    uint64:due;
+    int64:bytes;
+    int64:prev;
+    int64:next;
+};
+
+struct:Chain = { int64:head; int64:tail; int64:count; };
+
+struct:Link = {
+    bool:down;
+    List<Packet>:slots;
+    Chain:batch;
+    Chain:queue;
+    int64:free;
+    int64:bytes;
+};
+
+struct:PeerState = { bool:dropped; bool:closed; int64:remaining; };
+
+// Link indexes are row-major by (from, to). Each link numbers its FIFO
+// for the sort independently of its reusable slot indexes.
+struct:Due = { uint64:time; int64:link; int64:order; int64:slot; };
+
+struct:Network = {
+    List<Link>:links;
+    List<PeerState>:peers;
+    FaultCfg:faults;
+    Rng:rng;
+    int64:now;
+    int64:losses;
+};
+
+func:empty_chain = Chain() never fails {
+    pass Chain{ head: NO_SLOT, tail: NO_SLOT, count: 0i64 };
+};
+
+func:new_network = Network(int64:peers, FaultCfg:faults, int64:seed) never fails {
+    int64:count = peers * peers;
+    List<Link>:links = raw list_init::<Link>(count);
+    List<PeerState>:states = raw list_init::<PeerState>(peers);
+    for (int64:i in 0i64...count) {
+        drop list_push(@links, Link{ down: false,
+            slots: raw list_init::<Packet>(0i64),
+            batch: raw empty_chain(), queue: raw empty_chain(), free: NO_SLOT, bytes: 0i64 });
+    }
+    for (int64:i in 0i64...peers) {
+        drop list_push(@states, PeerState{ dropped: false, closed: false, remaining: 0i64 });
+    }
+    pass Network{ links: move(links), peers: move(states), faults: faults,
+        rng: raw rng_new(seed), now: 0i64, losses: 0i64 };
+};
+
+func:encoded_bytes = int64(Envelope->:env) never fails {
+    // Each constant includes the two envelope IDs. Buffer lengths
+    // already include any packed entry headers and membership records.
+    pick (env.msg) {
+        (PeerMsg.RequestVote(v)) { pass 36i64; },
+        (PeerMsg.RequestVoteResp(v)) { pass 17i64; },
+        (PeerMsg.AppendEntries(v)) { pass 44i64 + v.entries.len; },
+        (PeerMsg.AppendEntriesResp(v)) { pass 33i64; },
+        (PeerMsg.InstallSnapshot(v)) { pass 36i64 + v.members.len + v.data.len; },
+        (PeerMsg.InstallSnapshotResp(v)) { pass 25i64; }
+    }
+    #unreachable;
+};
+
+// The batch, the delivery FIFO and the free chain share a slot list.
+// Changing a slot's chain never copies its envelope.
+func:occupy = int64(Link->:link, move Envelope:env, int64:bytes) never fails {
+    Packet:p = Packet{ env: move(env), due: 0u64, bytes: bytes,
+                       prev: NO_SLOT, next: NO_SLOT };
+    int64:slot = link.free;
+    if (slot == NO_SLOT) {
+        slot = link.slots.count;
+        drop list_push(@link.slots, move(p));
+    } else {
+        link.free = link.slots[slot].next;
+        link.slots[slot] = move(p);
+    }
+    pass slot;
+};
+
+func:free_slot = NIL(Link->:link, int64:slot) never fails {
+    link.slots[slot] = Packet{ due: 0u64, bytes: 0i64, prev: NO_SLOT, next: link.free,
+        env: Envelope{ from: 0i32, to: 0i32,
+            msg: PeerMsg.RequestVoteResp(RequestVoteResp{ term: 0i64, granted: false }) } };
+    link.free = slot;
+    pass NIL;
+};
+
+func:append_slot = Chain(Link->:link, Chain:chain, int64:slot) never fails {
+    link.slots[slot].prev = chain.tail;
+    link.slots[slot].next = NO_SLOT;
+    if (chain.tail == NO_SLOT) { chain.head = slot; }
+    else { link.slots[chain.tail].next = slot; }
+    chain.tail = slot;
+    chain.count = chain.count + 1i64;
+    pass chain;
+};
+
+func:remove_queued = NIL(Link->:link, int64:slot) never fails {
+    int64:prev = link.slots[slot].prev;
+    int64:next = link.slots[slot].next;
+    if (prev == NO_SLOT) { link.queue.head = next; }
+    else { link.slots[prev].next = next; }
+    if (next == NO_SLOT) { link.queue.tail = prev; }
+    else { link.slots[next].prev = prev; }
+    link.queue.count = link.queue.count - 1i64;
+    link.bytes = link.bytes - link.slots[slot].bytes;
+    drop free_slot(link, slot);
+    pass NIL;
+};
+
+func:purge = int64(Link->:link) never fails {
+    int64:lost = link.batch.count + link.queue.count;
+    link.batch = raw empty_chain();
+    link.queue = raw empty_chain();
+    link.slots = raw list_init::<Packet>(0i64);
+    link.free = NO_SLOT;
+    link.bytes = 0i64;
+    pass lost;
+};
+
+func:close_mailbox = NIL(Network->:net, int64:to) never fails {
+    net.peers[to].closed = true;
+    // Every incoming link has the same closed destination.
+    int64:nodes = net.peers.count;
+    for (int64:from in 0i64...nodes) {
+        int64:lost = raw purge(@net.links[from * nodes + to]);
+        net.losses = net.losses + lost;
+    }
+    pass NIL;
+};
+
+func:drop_peer = NIL(Network->:net, int64:peer) never fails {
+    if (peer < 0i64 || peer >= net.peers.count || net.peers[peer].dropped) {
+        pass NIL;
+    }
+    net.peers[peer].dropped = true;
+    int64:nodes = net.peers.count;
+    for (int64:i in 0i64...nodes) {
+        int64:outgoing = raw purge(@net.links[peer * nodes + i]);
+        net.losses = net.losses + outgoing;
+        if (i != peer) {
+            int64:incoming = raw purge(@net.links[i * nodes + peer]);
+            net.losses = net.losses + incoming;
+        }
+    }
+    pass NIL;
+};
+
+func:set_link = NIL(Network->:net, int32:src, int32:dst, bool:down) never fails {
+    int64:from = (src => int64) - 1i64;
+    int64:to = (dst => int64) - 1i64;
+    int64:nodes = net.peers.count;
+    if (from >= 0i64 && from < nodes && to >= 0i64 && to < nodes) {
+        net.links[from * nodes + to].down = down;
+    }
+    pass NIL;
+};
+
+func:stage = NIL(Network->:net, move Envelope:env) never fails {
+    int64:from = (env.from => int64) - 1i64;
+    int64:to = (env.to => int64) - 1i64;
+    int64:nodes = net.peers.count;
+    if (from < 0i64 || from >= nodes || to < 0i64 || to >= nodes ||
+        net.peers[from].dropped || net.peers[to].dropped || net.peers[to].closed) {
+        net.losses = net.losses + 1i64;
+        pass NIL;
+    }
+    int64:idx = from * nodes + to;
+    if (net.links[idx].down) {
+        net.losses = net.losses + 1i64;
+        pass NIL;
+    }
+    int64:bytes = raw encoded_bytes(@env);
+    int64:slot = raw occupy(@net.links[idx], move(env), bytes);
+    Chain:batch = net.links[idx].batch;
+    net.links[idx].batch = raw append_slot(@net.links[idx], batch, slot);
+    pass NIL;
+};
+
+func:evict_to = int64(Link->:link, int64:cap) never fails {
+    int64:lost = 0i64;
+    while (link.bytes > cap) decreases link.queue.count {
+        drop remove_queued(link, link.queue.head);
+        lost = lost + 1i64;
+    }
+    pass lost;
+};
+
+func:set_faults = NIL(Network->:net, FaultCfg:faults) never fails {
+    int64:cap = is (faults.link_queue_max > 0i64) : faults.link_queue_max : 0i64;
+    for (int64:i in 0i64...net.links.count) {
+        int64:lost = raw evict_to(@net.links[i], cap);
+        net.losses = net.losses + lost;
+    }
+    net.faults = faults;
+    pass NIL;
+};
+
+func:enqueue = int64(Link->:link, int64:slot, uint64:due, int64:cap) never fails {
+    int64:bytes = link.slots[slot].bytes;
+    int64:lost = raw evict_to(link, cap - bytes);
+    link.slots[slot].due = due;
+    Chain:queue = link.queue;
+    link.queue = raw append_slot(link, queue, slot);
+    link.bytes = link.bytes + bytes;
+    pass lost;
+};
+
+func:schedule = int64(Link->:link, FaultCfg:f, Rng->:rng, int64:now) {
+    int64:bound = MAX_DELAY;
+    // The pinned RNG's states are below 2^31. At MAX_DELAY its draw
+    // fits in the inclusive range without forming MAX_DELAY + 1.
+    if (f.max_delay_ms < MAX_DELAY) { bound = f.max_delay_ms + 1i64; }
+    int64:lost = 0i64;
+    int64:slot = link.batch.head;
+    int64:count = link.batch.count;
+    link.batch = raw empty_chain();
+    for (int64:i in 0i64...count) {
+        int64:next = link.slots[slot].next;
+        if ((raw rng_below(rng, 100i64)) < (f.loss_pct => int64)) {
+            drop free_slot(link, slot);
+            lost = lost + 1i64;
+        } else {
+            int64:delay = raw rng_below(rng, bound);
+            uint64:due = (now =>! uint64) + (delay =>! uint64);
+            bool:dupe = (raw rng_below(rng, 100i64)) < (f.dupe_pct => int64);
+            int64:bytes = link.slots[slot].bytes;
+            if (bytes > f.link_queue_max) {
+                drop free_slot(link, slot);
+                lost = lost + (is (dupe) : 2i64 : 1i64);
+            } else {
+                lost = lost + (raw enqueue(link, slot, due, f.link_queue_max));
+                if (dupe) {
+                    Envelope:copy = relay link.slots[slot].env.clone();
+                    int64:extra = raw occupy(link, move(copy), bytes);
+                    lost = lost + (raw enqueue(link, extra, due, f.link_queue_max));
+                }
+            }
+        }
+        slot = next;
+    }
+    pass lost;
+};
+
+func:before = bool(Due:a, Due:b) never fails {
+    if (a.time != b.time) { pass a.time < b.time; }
+    if (a.link != b.link) { pass a.link < b.link; }
+    pass a.order < b.order;
+};
+
+func:sort_due = NIL(List<Due>->:items) never fails {
+    int64:count = (<-items).count;
+    if (count < 2i64) { pass NIL; }
+    List<Due>:scratch = raw list_init::<Due>(count);
+    for (int64:i in 0i64...count) {
+        drop list_push(@scratch, (<-items)[i]);
+    }
+    // Merge adjacent sorted runs, doubling their width on each pass.
+    int64:width = 1i64;
+    while (width < count) decreases count - width {
+        int64:start = 0i64;
+        while (start < count) decreases count - start {
+            int64:middle = start + (is (count - start < width) : count - start : width);
+            int64:end_at = middle + (is (count - middle < width) : count - middle : width);
+            int64:left = start;
+            int64:right = middle;
+            for (int64:out in start...end_at) {
+                if (left < middle && (right == end_at ||
+                    (raw before((<-items)[left], (<-items)[right])))) {
+                    scratch[out] = (<-items)[left];
+                    left = left + 1i64;
+                } else {
+                    scratch[out] = (<-items)[right];
+                    right = right + 1i64;
+                }
+            }
+            start = end_at;
+        }
+        for (int64:i in 0i64...count) { (<-items)[i] = scratch[i]; }
+        if (width > count / 2i64) { break; }
+        width = width * 2i64;
+    }
+    pass NIL;
+};
+
+func:due_packets = List<Due>(Network->:net) never fails {
+    List<Due>:items = raw list_init::<Due>(0i64);
+    uint64:now = net.now =>! uint64;
+    for (int64:i in 0i64...net.links.count) {
+        if (!net.links[i].down) {
+            int64:slot = net.links[i].queue.head;
+            for (int64:order in 0i64...net.links[i].queue.count) {
+                uint64:time = net.links[i].slots[slot].due;
+                if (time <= now) {
+                    drop list_push(@items, Due{ time: time, link: i, order: order, slot: slot });
+                }
+                slot = net.links[i].slots[slot].next;
+            }
+        }
+    }
+    drop sort_due(@items);
+    if (net.faults.reorder) {
+        int64:n = items.count;
+        while (n > 1i64) decreases n {
+            int64:j = raw rng_below(@net.rng, n);
+            n = n - 1i64;
+            Due:last = items[n];
+            items[n] = items[j];
+            items[j] = last;
+        }
+    }
+    pass items;
+};
+
+async func:broadcast = bool(Channel<NodeMsg, 2i32, 64i64>:mailbox, int64:ms) {
+    while (true) unbounded {
+        Result<NIL>:r = await mailbox.send(NodeMsg.Tick(ms), raw duration_ms(1000i64));
+        if (!r.is_error) { pass true; }
+        if (r.err == ChannelClosed) { pass false; }
+        if (r.err != DeadlineExceeded) { fail r.err; }
+    }
+    pass false;
+};
+
+async func:window = NIL(Network->:net,
+                       List<Channel<NodeMsg, 2i32, 64i64>>->:mailboxes, int64:ms) {
+    // Walking the links in row-major order sorts the batch. Each
+    // link's batch chain retains its own arrival order.
+    for (int64:i in 0i64...net.links.count) {
+        if (net.links[i].batch.count > 0i64) {
+            int64:lost = relay schedule(@net.links[i], net.faults, @net.rng, net.now);
+            net.losses = net.losses + lost;
+        }
+    }
+    net.now = net.now + ms;
+    List<Due>:due = raw due_packets(net);
+    int64:nodes = net.peers.count;
+    for (int64:i in 0i64...nodes) { net.peers[i].remaining = MAILBOX_CAP; }
+    for (int64:i in 0i64...due.count) {
+        Due:item = due[i];
+        int64:to = item.link % nodes;
+        if (!net.peers[to].closed && net.peers[to].remaining > 0i64) {
+            // The pin exposes no mailbox occupancy and Tick carries no
+            // quota. Keep the queued original across the zero-wait
+            // attempt. On full, defer the rest for this destination.
+            Envelope:copy = relay net.links[item.link].slots[item.slot].env.clone();
+            Channel<NodeMsg, 2i32, 64i64>:mailbox = (<-mailboxes)[to];
+            Result<NIL>:r = await mailbox.send(NodeMsg.Peer(move(copy)), raw duration_ms(0i64));
+            if (!r.is_error) {
+                drop remove_queued(@net.links[item.link], item.slot);
+                net.peers[to].remaining = net.peers[to].remaining - 1i64;
+            } else {
+                if (r.err == DeadlineExceeded) {
+                    net.peers[to].remaining = 0i64;
+                } else if (r.err == ChannelClosed) {
+                    drop close_mailbox(net, to);
+                } else {
+                    fail r.err;
+                }
+            }
+        }
+    }
+    for (int64:i in 0i64...nodes) {
+        if (!net.peers[i].dropped && !net.peers[i].closed) {
+            bool:sent = relay await broadcast((<-mailboxes)[i], ms);
+            if (!sent) { drop close_mailbox(net, i); }
+        }
+    }
+    pass NIL;
+};
+
+pub async func:net_run = NIL(
+    Channel<NetMsg, 2i32, 128i64>:inbox,
+    move List<Channel<NodeMsg, 2i32, 64i64>>:mailboxes,
+    FaultCfg:faults, int64:seed) {
+    Network:net = raw new_network(mailboxes.count, faults, seed);
+    while (true) unbounded {
+        Result<NetMsg>:received = await inbox.recv(raw duration_ms(1000i64));
+        if (received.is_error) {
+            if (received.err == ChannelClosed) { pass NIL; }
+            if (received.err != DeadlineExceeded) { fail received.err; }
+        } else {
+            NetMsg:msg = move(received.value);
+            pick (move(msg)) {
+                (NetMsg.Send(env)) { drop stage(@net, move(env)); },
+                (NetMsg.Tick(ms)) { relay await window(@net, @mailboxes, ms); },
+                (NetMsg.LinkDown(a, b)) { drop set_link(@net, a, b, true); },
+                (NetMsg.LinkUp(a, b)) { drop set_link(@net, a, b, false); },
+                (NetMsg.DropPeer(id)) { drop drop_peer(@net, (id => int64) - 1i64); },
+                (NetMsg.SetFaults(f)) { drop set_faults(@net, f); }
+            }
+        }
+    }
+    pass NIL;
+};

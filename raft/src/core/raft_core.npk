@@ -9,6 +9,18 @@ use "../store/raft_store.npk".*;
 
 pub enum:NodeState = { Follower; Candidate; Leader; };
 
+// R5 proves replacement of particular local entries on a discard.
+// These are separate from CommitMarks, which describe committed entries.
+pub struct:SnapshotReplacement = { int64:idx; int64:term; };
+pub struct:SnapshotDiscard = {
+    int64:through;  // Last index discarded or covered by the snapshot, or 0 on other paths.
+    List<SnapshotReplacement>:replaced;
+};
+
+pub func:empty_snapshot_discard = SnapshotDiscard() never fails {
+    pass SnapshotDiscard{ through: 0i64, replaced: raw list_init::<SnapshotReplacement>(0i64) };
+};
+
 pub struct:Peer = {
     int32:id;
     int64:next_idx;
@@ -350,10 +362,12 @@ func:observe_term = NIL(Node->:n, Store->:s, int64:term, Effects->:fx) {
     pass NIL;
 };
 
-func:note_commit = NIL(Node->:n, int64:point, Effects->:fx) never fails {
+func:note_commit = NIL(Node->:n, int64:point, Effects->:fx) {
     while (n.commit_idx < point) decreases point - n.commit_idx {
-        n.commit_idx = n.commit_idx + 1i64;
-        drop list_push(@fx.committed, n.commit_idx);
+        int64:idx = n.commit_idx + 1i64;
+        int64:term = relay log_term_at(@n.log, idx);
+        drop list_push(@fx.committed, CommitMark{ idx: idx, term: term });
+        n.commit_idx = idx;
     }
     pass NIL;
 };
@@ -401,7 +415,7 @@ func:advance_commit = NIL(Node->:n, Effects->:fx) {
         if (votes >= majority) { point = candidate; }
     }
     if (point > n.commit_idx && (relay log_term_at(@n.log, point)) == n.current_term) {
-        drop note_commit(n, point, fx);
+        relay note_commit(n, point, fx);
     }
     pass NIL;
 };
@@ -559,22 +573,12 @@ func:append_reply = NIL(Node->:n, Effects->:fx, int32:from, bool:ok, int64:point
     pass NIL;
 };
 
-func:note_overwrite = NIL(Effects->:fx, int64:retained, int64:old_tail) never fails {
-    int64:i = retained;
-    while (i < old_tail) decreases old_tail - i {
-        i = i + 1i64;
-        drop list_push(@fx.overwritten, i);
-    }
-    pass NIL;
-};
-
 func:truncate = NIL(Node->:n, Store->:s, int64:idx, Effects->:fx) {
     int64:old_tail = raw log_current_idx(@n.log);
     Result<NIL>:deleted = log_delete_from(@n.log, s, idx);
     int64:kept = raw log_current_idx(@n.log);
     if (kept < old_tail) { drop replay_membership(n, true); }
     if (deleted.is_error) { fail deleted.err; }
-    drop note_overwrite(fx, kept, old_tail);
     drop report(fx, n.self_id, Event.Log(LOG_TRUNCATED));
     pass NIL;
 };
@@ -627,7 +631,7 @@ func:receive_append = NIL(Node->:n, Store->:s, int32:from, move AppendEntries:a,
     }
     // R1. A successful response also reports only this proved prefix,
     // since the leader will count it toward its own commit quorum.
-    drop note_commit(n, raw min_index(a.leader_commit, matched), fx);
+    relay note_commit(n, raw min_index(a.leader_commit, matched), fx);
     drop append_reply(n, fx, from, true, matched, raw next_index(a.prev_idx));
     pass NIL;
 };
@@ -691,7 +695,8 @@ func:snapshot_fits = bool(Limits:lim, int64:data_len, int64:members_len) never f
     pass members_len <= lim.max_snapshot && data_len <= lim.max_snapshot - members_len;
 };
 
-func:receive_snapshot = NIL(Node->:n, Store->:s, int32:from, move InstallSnapshot:a, Effects->:fx) {
+func:receive_snapshot = NIL(Node->:n, Store->:s, int32:from, move InstallSnapshot:a,
+                            Effects->:fx, SnapshotDiscard->:discarded) {
     Limits:lim = n.log.limits;
     if (!(raw snapshot_fits(lim, a.data.len, a.members.len))) { fail OverLimit; }
     relay limits_check_nodes(lim, a.members.len / MEMBER_BYTES);
@@ -722,17 +727,20 @@ func:receive_snapshot = NIL(Node->:n, Store->:s, int32:from, move InstallSnapsho
     List<Member>:checkpoint = raw member_copies(ms);
     relay store_save_snapshot(s, point, term, move(ms), move(a.data), keep);
     if (keep) {
+        // Read each committed term while the entries are still live.
+        relay note_commit(n, point, fx);
         drop log_drop_to(@n.log, point, term);
-        drop note_commit(n, point, fx);
     } else {
+        discarded.through = raw max_index(point, tail);
         int64:i = raw max_index(own_point, n.commit_idx);
         while (i < tail) decreases tail - i {
             i = i + 1i64;
             // On a discard, any local entry at the point disagrees with
             // the snapshot. Log matching rules out its suffix as well.
             // Below the point, a higher term proves replacement.
-            if (i >= point || (relay log_term_at(@n.log, i)) > term) {
-                drop list_push(@fx.overwritten, i);
+            int64:local_term = relay log_term_at(@n.log, i);
+            if (i >= point || local_term > term) {
+                drop list_push(@discarded.replaced, SnapshotReplacement{ idx: i, term: local_term });
             } else {
                 drop list_push(@fx.unknown, i);
             }
@@ -767,16 +775,24 @@ func:receive_snapshot_reply = NIL(Node->:n, Store->:s, int32:from, InstallSnapsh
     pass NIL;
 };
 
-pub func:node_on_peer = NIL(Node->:n, Store->:s, move Envelope:env, Effects->:fx) {
+pub func:node_on_peer_with_snapshot = SnapshotDiscard(Node->:n, Store->:s,
+                                                      move Envelope:env, Effects->:fx) {
+    SnapshotDiscard:discarded = raw empty_snapshot_discard();
     int32:from = env.from;
     pick (move(env.msg)) {
         (PeerMsg.RequestVote(r)) { relay receive_vote(n, s, from, r, fx); },
         (PeerMsg.RequestVoteResp(r)) { relay receive_vote_reply(n, s, from, r, fx); },
         (PeerMsg.AppendEntries(a)) { relay receive_append(n, s, from, move(a), fx); },
         (PeerMsg.AppendEntriesResp(r)) { relay receive_append_reply(n, s, from, r, fx); },
-        (PeerMsg.InstallSnapshot(a)) { relay receive_snapshot(n, s, from, move(a), fx); },
+        (PeerMsg.InstallSnapshot(a)) { relay receive_snapshot(n, s, from, move(a), fx, @discarded); },
         (PeerMsg.InstallSnapshotResp(r)) { relay receive_snapshot_reply(n, s, from, r, fx); }
     }
+    pass discarded;
+};
+
+// Callers that track tickets use node_on_peer_with_snapshot for the R5 proofs.
+pub func:node_on_peer = NIL(Node->:n, Store->:s, move Envelope:env, Effects->:fx) {
+    discard(relay node_on_peer_with_snapshot(n, s, move(env), fx));
     pass NIL;
 };
 

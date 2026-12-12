@@ -6,7 +6,7 @@ use "../store/raft_store.npk".*;
 
 pub enum:LifeMsg = { Up(int32); Down(int32, bool); };
 
-struct:Pending = { int64:idx; Channel<SubmitResp, 3i32, 2i64>:reply; };
+struct:Pending = { int64:idx; int64:term; Channel<SubmitResp, 3i32, 2i64>:reply; };
 struct:Delivery = {
     List<Pending>:pending;
     int64:dropped;   // advisory sends lost during this life
@@ -17,8 +17,7 @@ func:effects = Effects() never fails {
     pass Effects{ send: raw list_init::<Envelope>(0i64),
                   sm: raw list_init::<SmIn>(0i64),
                   events: raw list_init::<EventIn>(0i64),
-                  committed: raw list_init::<int64>(0i64),
-                  overwritten: raw list_init::<int64>(0i64),
+                  committed: raw list_init::<CommitMark>(0i64),
                   unknown: raw list_init::<int64>(0i64) };
 };
 
@@ -56,7 +55,14 @@ async func:advise = NIL(Channel<EventIn, 2i32, 64i64>:ch,
 async func:answer = NIL(Channel<SubmitResp, 3i32, 2i64>:ch, SubmitResp:resp) {
     Result<NIL>:r = await ch.send(resp, raw duration_ms(1000i64));
     if (r.is_error) {
-        if (r.err != ChannelClosed) { fail r.err; }
+        if (r.err == ChannelClosed) { pass NIL; }
+        if (r.err == StaleHandle) {
+            // A pending ticket can outlive the scope that created its
+            // reply channel: an abandoned receiver, exactly like
+            // ChannelClosed. The ticket is resolved; draining continues.
+            pass NIL;
+        }
+        fail r.err;
     }
     pass NIL;
 };
@@ -108,22 +114,37 @@ async func:send_sm = bool(Channel<SmIn, 2i32, 64i64>:ch, SmIn->:m,
     pass false;
 };
 
+func:pending_slot = int64(Delivery->:d, int64:idx) never fails {
+    for (int64:i in 0i64...d.pending.count) {
+        if (d.pending[i].idx == idx) { pass i; }
+    }
+    pass -1i64;
+};
+
 // Remove by filling the hole from the tail and popping. The pin
 // refuses list_swap_remove for this reply type (see NOTES.md).
-async func:resolve = NIL(Delivery->:d, int64:idx, SubmitResp:resp) {
+async func:resolve = NIL(Delivery->:d, int64:slot, SubmitResp:resp) {
+    Channel<SubmitResp, 3i32, 2i64>:reply = d.pending[slot].reply;
+    int64:last = d.pending.count - 1i64;
+    if (slot < last) {
+        int64:idx = d.pending[last].idx;
+        int64:term = d.pending[last].term;
+        Channel<SubmitResp, 3i32, 2i64>:ch = d.pending[last].reply;
+        d.pending[slot] = Pending{ idx: idx, term: term, reply: ch };
+    }
+    discard(raw list_pop(@d.pending));
+    relay await answer(reply, resp);
+    pass NIL;
+};
+
+async func:resolve_snapshot = NIL(Delivery->:d, SnapshotDiscard->:discarded) {
+    if (discarded.through == 0i64) { pass NIL; }
     int64:i = 0i64;
-    while (i < d.pending.count) decreases d.pending.count - i {
-        if (d.pending[i].idx == idx) {
-            Channel<SubmitResp, 3i32, 2i64>:reply = d.pending[i].reply;
-            int64:last = d.pending.count - 1i64;
-            if (i < last) {
-                int64:other = d.pending[last].idx;
-                Channel<SubmitResp, 3i32, 2i64>:ch = d.pending[last].reply;
-                d.pending[i] = Pending{ idx: other, reply: ch };
-            }
-            discard(raw list_pop(@d.pending));
-            relay await answer(reply, resp);
-            pass NIL;
+    while (i < discarded.replaced.count) decreases discarded.replaced.count - i {
+        SnapshotReplacement:proof = discarded.replaced[i];
+        int64:slot = raw pending_slot(d, proof.idx);
+        if (slot >= 0i64 && d.pending[slot].term == proof.term) {
+            relay await resolve(d, slot, SubmitResp.Overwritten(proof.idx));
         }
         i = i + 1i64;
     }
@@ -144,7 +165,8 @@ struct:Drain = { bool:removed; bool:sm_open; };
 
 // Stable order within each class. R8 is read from the core's
 // own effects even if the corresponding advisory send fails.
-async func:drain = Drain(NodeEndpoints:ep, int32:id, Delivery->:d, move Effects:fx) {
+async func:drain = Drain(NodeEndpoints:ep, int32:id, Delivery->:d, move Effects:fx,
+                         move SnapshotDiscard:discarded) {
     bool:removed = false;
     bool:sm_open = true;
     int64:i = 0i64;
@@ -175,24 +197,34 @@ async func:drain = Drain(NodeEndpoints:ep, int32:id, Delivery->:d, move Effects:
         if (raw advisory(ev.event)) { relay await advise(ep.events, ev, d); }
         i = i + 1i64;
     }
-    // The pending client owns the old entry. A single AppendEntries
-    // can truncate it and commit its replacement at the same index.
-    i = 0i64;
-    while (i < fx.overwritten.count) decreases fx.overwritten.count - i {
-        int64:idx = fx.overwritten[i];
-        relay await resolve(d, idx, SubmitResp.Overwritten(idx));
-        i = i + 1i64;
-    }
+    relay await resolve_snapshot(d, @discarded);
     i = 0i64;
     while (i < fx.unknown.count) decreases fx.unknown.count - i {
         int64:idx = fx.unknown[i];
-        relay await resolve(d, idx, SubmitResp.Unknown(idx));
+        int64:slot = raw pending_slot(d, idx);
+        if (slot >= 0i64) { relay await resolve(d, slot, SubmitResp.Unknown(idx)); }
         i = i + 1i64;
+    }
+    if (discarded.through > 0i64) {
+        // A ticket can outlive a truncation. Proof about a different
+        // local entry cannot decide that ticket.
+        i = 0i64;
+        while (i < d.pending.count) decreases d.pending.count - i {
+            int64:idx = d.pending[i].idx;
+            if (idx <= discarded.through) {
+                relay await resolve(d, i, SubmitResp.Unknown(idx));
+            } else { i = i + 1i64; }
+        }
     }
     i = 0i64;
     while (i < fx.committed.count) decreases fx.committed.count - i {
-        int64:idx = fx.committed[i];
-        relay await resolve(d, idx, SubmitResp.Committed(idx));
+        CommitMark:mark = fx.committed[i];
+        int64:slot = raw pending_slot(d, mark.idx);
+        if (slot >= 0i64) {
+            SubmitResp:resp = SubmitResp.Committed(mark.idx);
+            if (d.pending[slot].term != mark.term) { resp = SubmitResp.Overwritten(mark.idx); }
+            relay await resolve(d, slot, resp);
+        }
         i = i + 1i64;
     }
     pass Drain{ removed: removed, sm_open: sm_open };
@@ -211,7 +243,7 @@ async func:snapshot = Step(Node->:n, Mutex<Store, 1i32>->:store,
         started = relay node_on_take_snapshot(n, @g.value, @fx);
     }
     if (!started) { relay await answer_snapshot(cmd.reply, false); }
-    Drain:first = relay await drain(ep, n.self_id, d, move(fx));
+    Drain:first = relay await drain(ep, n.self_id, d, move(fx), raw empty_snapshot_discard());
     if (!started) {
         if (first.removed) { pass Step.Stop; }
         pass Step.Next;
@@ -234,7 +266,7 @@ async func:snapshot = Step(Node->:n, Mutex<Store, 1i32>->:store,
                 // reject bytes built for a different snapshot point.
                 stored = relay node_on_snapshot_data(n, @g.value, move(data.value), @finish);
             }
-            Drain:last = relay await drain(ep, n.self_id, d, move(finish));
+            Drain:last = relay await drain(ep, n.self_id, d, move(finish), raw empty_snapshot_discard());
             relay await answer_snapshot(cmd.reply, stored);
             if (first.removed || last.removed) { pass Step.Stop; }
             pass Step.Next;
@@ -248,11 +280,12 @@ async func:snapshot = Step(Node->:n, Mutex<Store, 1i32>->:store,
 async func:dispatch = Step(Node->:n, Mutex<Store, 1i32>->:store,
     NodeEndpoints:ep, Delivery->:d, move NodeMsg:msg) {
     Effects:fx = raw effects();
+    SnapshotDiscard:discarded = raw empty_snapshot_discard();
     bool:tick = false;
     pick (move(msg)) {
         (NodeMsg.Peer(env)) {
             Guard<Store>:g = relay await store.acquire(raw duration_ms(60000i64));
-            relay node_on_peer(n, @g.value, move(env), @fx);
+            discarded = relay node_on_peer_with_snapshot(n, @g.value, move(env), @fx);
         },
         (NodeMsg.Tick(ms)) {
             tick = true;
@@ -278,7 +311,9 @@ async func:dispatch = Step(Node->:n, Mutex<Store, 1i32>->:store,
             relay await answer(reply, resp);
             pick (resp) {
                 (SubmitResp.Appended(idx)) {
-                    drop list_push(@d.pending, Pending{ idx: idx, reply: reply });
+                    int64:slot = raw pending_slot(d, idx);
+                    if (slot >= 0i64) { relay await resolve(d, slot, SubmitResp.Unknown(idx)); }
+                    drop list_push(@d.pending, Pending{ idx: idx, term: raw node_term(n), reply: reply });
                 },
                 (*) { }
             }
@@ -289,7 +324,7 @@ async func:dispatch = Step(Node->:n, Mutex<Store, 1i32>->:store,
         (NodeMsg.CrashNow) { pass Step.Crash; },
         (NodeMsg.Shutdown) { pass Step.Stop; }
     }
-    Drain:done = relay await drain(ep, n.self_id, d, move(fx));
+    Drain:done = relay await drain(ep, n.self_id, d, move(fx), move(discarded));
     // Down closes the barrier for an ending incarnation (§7).
     if (done.removed) { pass Step.Stop; }
     if (tick) {

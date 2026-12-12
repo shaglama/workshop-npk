@@ -20,7 +20,30 @@ func:has_error = bool(Result<NIL>:r, Error:expected) never fails {
 };
 
 func:limits = Limits() never fails {
-    pass Limits{ max_batch: 8i32, max_nodes: 8i32, max_payload: 16i64, max_snapshot: 4i64 };
+    pass Limits{ max_batch: 8i32, max_nodes: 8i32, max_payload: 16i64, max_snapshot: 48i64 };
+};
+
+func:install_pair = NIL(Store->:disk, int64:size) {
+    List<Member>:members = raw list_init::<Member>(2i64);
+    for (int32:id in 1i32..2i32) {
+        drop list_push(@members, Member{ id: id, active: true, voting: true,
+            voting_committed: true, addition_committed: true });
+    }
+    relay store_save_snapshot(disk, 1i64, 7i64, move(members), buffer_new(size), false);
+    pass NIL;
+};
+
+func:snapshot_limit = int32() {
+    Store:disk = raw store_new(raw limits());
+    // The data alone fills the cap. Even one member puts it over.
+    if (!(raw has_error(save(@disk, 0i64, 48i64), OverLimit))) { pass 40i32; }
+    // Two encoded members leave exactly 32 bytes for data.
+    if (!(raw has_error(install_pair(@disk, 33i64), OverLimit))) { pass 44i32; }
+    if (disk.has_snapshot) { pass 41i32; }
+    relay install_pair(@disk, 32i64);
+    if (!disk.has_snapshot || disk.base != 1i64 || disk.snap_members.count != 2i64 ||
+        disk.snap_data.len != 32i64) { pass 42i32; }
+    pass 0i32;
 };
 
 // Exercise both a due failure and one with a successful write still to go.
@@ -34,7 +57,8 @@ func:precedence = int32(int64:writes) {
     e.data[0i64] = 17u8;
     relay store_offer(@disk, @e, 1i64);
     drop store_fail_after(@disk, writes);
-    if (!(raw has_error(save(@disk, 1i64, 5i64), OverLimit))) { pass 10i32; }
+    if (!(raw has_error(save(@disk, 1i64, 49i64), OverLimit))) { pass 10i32; }
+    if (!(raw has_error(save(@disk, 1i64, 41i64), OverLimit))) { pass 15i32; }
 
     Store:img = raw store_image(@disk);
     if (img.fail_after != writes || img.base != 0i64 || img.snap_idx != 0i64 ||
@@ -45,11 +69,11 @@ func:precedence = int32(int64:writes) {
         img.vote != 3i32) { pass 11i32; }
 
     if (writes == 1i64) { relay persist_vote(@disk, 4i32); }
-    if (!(raw has_error(save(@disk, 1i64, 4i64), StoreFailed))) { pass 12i32; }
+    if (!(raw has_error(save(@disk, 1i64, 40i64), StoreFailed))) { pass 12i32; }
     if (disk.fail_after != -1i64 || disk.base != 0i64 || disk.entries.count != 1i64 ||
         disk.snap_data.len != 2i64) { pass 13i32; }
-    relay save(@disk, 1i64, 4i64);
-    if (disk.base != 1i64 || disk.entries.count != 0i64 || disk.snap_data.len != 4i64 ||
+    relay save(@disk, 1i64, 40i64);
+    if (disk.base != 1i64 || disk.entries.count != 0i64 || disk.snap_data.len != 40i64 ||
         img.entries.count != 1i64 || img.fail_after != writes) { pass 14i32; }
     pass 0i32;
 };
@@ -90,7 +114,9 @@ func:restart = int32() {
 };
 
 func:main = int32(cstring[]:argv) {
-    int32:code = precedence(0i64) ?| 30i32;
+    int32:code = snapshot_limit() ?| 43i32;
+    if (code != 0i32) { exit code; }
+    code = precedence(0i64) ?| 30i32;
     if (code != 0i32) { exit code; }
     code = precedence(1i64) ?| 31i32;
     if (code != 0i32) { exit code; }

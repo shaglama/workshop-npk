@@ -1,0 +1,874 @@
+// Cluster driver and state-machine checker (INTERFACES.md §7).
+// Channel factories and recursive spawn shape from the contract build.
+mod:raft_sim;
+use "../common/raft_common.npk".*;
+use "../store/raft_store.npk".*;
+use "../node/raft_node.npk".*;
+use "../net/raft_net.npk".*;
+
+pub struct:SimConfig = {
+    int32:nodes;
+    int64:seed;
+    int64:tick_ms;
+    int64:ticks;
+    Config:node_cfg;
+    FaultCfg:faults;
+    int64:stall_limit;
+};
+
+pub struct:SimReport = {
+    bool:ok;
+    int32:fail_code;
+    int64:ticks_run;
+    int64:applied_total;
+};
+
+pub struct:CheckMsg = {
+    int32:from;
+    int32:code;
+    int64:idx;
+    int64:term;
+};
+
+// The reply-channel factory (stub-build item (g)): a channel
+// created inside a plain function is reclaimed at that
+// function's exit; `gives` hands the reclaim to the caller's
+// scope, so a caller in a loop can make one channel per Submit
+// and keep every endpoint (probe_reply).
+async func:reply_channel = Channel<SubmitResp, 3i32, 2i64>() gives {
+    Channel<SubmitResp, 3i32, 2i64>:ch = channel() ?! Unreachable;
+    pass ch;
+};
+
+// The recursive supervisor frames enclose run_ticks. Ask the run's
+// root for each fresh endpoint so its lifetime encloses those frames,
+// including their joins on an error. Only one request can be pending.
+enum:DriverRequest = { NeedReply; Finished(SimReport); Failed(Error); };
+struct:Client = {
+    Channel<DriverRequest, 3i32, 1i64>:requests;
+    Channel<Channel<SubmitResp, 3i32, 2i64>, 3i32, 1i64>:replies;
+};
+
+async func:client_channels = Client() gives {
+    Channel<DriverRequest, 3i32, 1i64>:requests = channel() ?! Unreachable;
+    Channel<Channel<SubmitResp, 3i32, 2i64>, 3i32, 1i64>:replies = channel() ?! Unreachable;
+    pass Client{ requests: requests, replies: replies };
+};
+
+async func:request_reply = Channel<SubmitResp, 3i32, 2i64>(Client:c) {
+    relay await c.requests.send(DriverRequest.NeedReply, raw duration_ms(60000i64));
+    pass relay await c.replies.recv(raw duration_ms(60000i64));
+};
+
+// The same factory shape for the per-node channels the driver
+// makes in its setup loop (item (f): a channel created in the
+// loop body itself would be reclaimed at the iteration's end).
+async func:inbox_channel = Channel<NodeMsg, 2i32, 64i64>() gives {
+    Channel<NodeMsg, 2i32, 64i64>:ch = channel() ?! Unreachable;
+    pass ch;
+};
+
+async func:life_channel = Channel<LifeMsg, 3i32, 4i64>() gives {
+    Channel<LifeMsg, 3i32, 4i64>:ch = channel() ?! Unreachable;
+    pass ch;
+};
+
+// SimConfig has no script field. run_script takes these additional
+// actions in order, at tick = number of completed ticks. Destination
+// zero on a client action selects the highest-term live leader.
+pub enum:SimOp = {
+    Submit(Entry);
+    Crash;
+    Snapshot;
+    LinkDown(int32);
+    LinkUp(int32);
+    SetFaults(FaultCfg);
+};
+pub struct:SimAction = { int64:tick; int32:node; SimOp:op; };
+
+fixed int32:ELECTION = 4i32;
+fixed int32:LOST = 5i32;
+fixed int32:STALL = 6i32;
+fixed int32:FALSE_OVERWRITTEN = 7i32;
+fixed int32:TERM_DECREASE = 8i32;
+
+// Every valid applied log is a prefix of a single immutable history.
+// A cursor per node therefore represents its entire volatile log. The
+// high water survives Restore, so even the last crash cannot erase
+// evidence of a commit. Snapshot records omit command payloads.
+struct:Cursor = { int64:point; int64:high; };
+struct:Machine = {
+    List<Entry>:history;
+    List<Cursor>:logs;
+    int64:total;
+};
+
+func:record = Entry(Entry:e) never fails {
+    pass Entry{ term: e.term, id: e.id, kind: e.kind, node: e.node, data: buffer_new(0i64) };
+};
+
+func:same = bool(Entry:a, Entry:b) never fails {
+    pass a.term == b.term && a.kind == b.kind && a.node == b.node &&
+         (a.kind != EntryKind.Normal || a.id == b.id);
+};
+
+func:accept = int32(Machine->:m, int64:slot, int64:idx, Entry:e) never fails {
+    if (idx <= 0i64 || idx - 1i64 != m.logs[slot].point) { pass 1i32; }
+    if (idx <= m.history.count) {
+        if (!raw same(m.history[idx - 1i64], e)) { pass 2i32; }
+    } else {
+        // Apply and Restore extend the same history. Every kind has a
+        // term, including no-ops and membership changes.
+        if (idx > 1i64 && e.term < m.history[idx - 2i64].term) { pass TERM_DECREASE; }
+        if (e.kind == EntryKind.Normal) {
+            int64:i = m.history.count;
+            int64:previous = 0i64;
+            while (i > 0i64) decreases i {
+                i = i - 1i64;
+                if (m.history[i].kind == EntryKind.Normal) {
+                    previous = m.history[i].id;
+                    break;
+                }
+            }
+            if (e.id <= previous) { pass 3i32; }
+        }
+        drop list_push(@m.history, raw record(e));
+    }
+    m.logs[slot].point = idx;
+    if (m.logs[slot].high < idx) { m.logs[slot].high = idx; }
+    pass 0i32;
+};
+
+func:restore = int32(Machine->:m, int64:slot, SnapRestore:r) never fails {
+    Result<List<Entry>>:decoded = entries_unpack(r.data);
+    if (decoded.is_error) { pass 2i32; }
+    List<Entry>:prefix = move(decoded.value);
+    if (prefix.count != r.last_idx) { pass 2i32; }
+    if (r.last_idx > 0i64 && prefix[r.last_idx - 1i64].term != r.last_term) { pass 2i32; }
+    m.logs[slot].point = 0i64;
+    for (int64:i in 0i64...prefix.count) {
+        int32:code = raw accept(m, slot, i + 1i64, prefix[i]);
+        if (code != 0i32) { pass code; }
+    }
+    pass 0i32;
+};
+
+// Sender zero is reserved for a driver fence, behind every Apply
+// preceding an ack. Return cursors followed by just the new history.
+// Real nodes get the prefix at the requested point, in §1 format.
+func:serialize = SnapData(Machine->:m, int32:from, int64:point) never fails {
+    List<Entry>:rows = raw list_init::<Entry>(0i64);
+    int64:start = 0i64;
+    int64:stop = point;
+    int64:answer = point;
+    if (from == 0i32) {
+        for (int64:i in 0i64...m.logs.count) {
+            drop list_push(@rows, Entry{ term: m.logs[i].high, id: m.logs[i].point,
+                kind: EntryKind.NoOp, node: 0i32, data: buffer_new(0i64) });
+        }
+        start = point;
+        stop = m.history.count;
+        answer = m.total;
+    } else if (point < 0i64 || point > m.logs[(from => int64) - 1i64].point) {
+        // A failed check can leave this incarnation short. Always
+        // release its SnapCmd, with an explicitly mismatched point.
+        pass SnapData{ last_idx: -1i64, data: buffer_new(0i64) };
+    }
+    for (int64:i in start...stop) {
+        drop list_push(@rows, raw record(m.history[i]));
+    }
+    pass SnapData{ last_idx: answer, data: raw entries_pack(@rows) };
+};
+
+pub async func:sm_run = NIL(Channel<SmIn, 2i32, 64i64>:inbox,
+                            Channel<CheckMsg, 3i32, 64i64>:checks) {
+    Machine:m = Machine{ history: raw list_init::<Entry>(0i64),
+        logs: raw list_init::<Cursor>(0i64), total: 0i64 };
+    while (true) unbounded {
+        Result<SmIn>:r = await inbox.recv(raw duration_ms(60000i64));
+        if (r.is_error) {
+            if (r.err == ChannelClosed) { pass NIL; }
+            if (r.err != DeadlineExceeded) { fail r.err; }
+            continue;
+        }
+        SmIn:item = move(r.value);
+        int32:from = item.from;
+        int64:slot = (from => int64) - 1i64;
+        while (slot >= m.logs.count) decreases slot - m.logs.count + 1i64 {
+            drop list_push(@m.logs, Cursor{ point: 0i64, high: 0i64 });
+        }
+        int32:code = 0i32;
+        int64:idx = 0i64;
+        int64:term = 0i64;
+        pick (move(item.msg)) {
+            (SmMsg.Apply(a)) {
+                idx = a.idx;
+                term = a.entry.term;
+                code = raw accept(@m, slot, idx, a.entry);
+                if (code == 0i32) { m.total = m.total + 1i64; }
+            },
+            (SmMsg.Restore(s)) {
+                idx = s.last_idx;
+                term = s.last_term;
+                code = raw restore(@m, slot, s);
+            },
+            (SmMsg.SnapReq(q)) {
+                SnapData:d = raw serialize(@m, from, q.last_idx);
+                relay await q.reply.send(move(d), raw duration_ms(60000i64));
+            }
+        }
+        if (code != 0i32) {
+            // A full checks channel already contains a failure. Do
+            // not block the other nodes short of their TickAcks.
+            Result<NIL>:sent = await checks.send(CheckMsg{
+                from: from, code: code, idx: idx, term: term }, raw duration_ms(0i64));
+            if (sent.is_error) {
+                if (sent.err != DeadlineExceeded && sent.err != ChannelClosed) { fail sent.err; }
+            }
+        }
+    }
+    pass NIL;
+};
+
+struct:Ports = {
+    Client:client;
+    Channel<NetMsg, 2i32, 128i64>:net;
+    Channel<SmIn, 2i32, 64i64>:sm;
+    Channel<CheckMsg, 3i32, 64i64>:checks;
+    Channel<EventIn, 2i32, 64i64>:events;
+    Channel<SnapData, 3i32, 1i64>:fence;
+};
+
+struct:Claim = { int64:term; int32:id; };
+struct:Status = {
+    bool:down;
+    bool:dropped;
+    bool:acked;
+    int64:leading;
+    int32:sufficient_from;
+    int64:point;
+    int64:high;
+    EntryKind:change;
+    int64:changed_at;
+};
+enum:Outcome = { Pending; Committed; Overwritten; Unknown; };
+struct:Ticket = {
+    Channel<SubmitResp, 3i32, 2i64>:reply;
+    int32:from;
+    int64:idx;
+    int64:term;
+    int64:id;
+    EntryKind:kind;
+    int32:target;
+    Outcome:outcome;
+};
+struct:Driver = {
+    SimReport:report;
+    List<Claim>:claims;
+    List<Status>:nodes;
+    List<Ticket>:tickets;
+    List<int64>:open_tickets;
+    List<Entry>:history;
+};
+
+func:reject = NIL(Driver->:d, int32:code) never fails {
+    if (d.report.ok) {
+        d.report.ok = false;
+        d.report.fail_code = code;
+    }
+    pass NIL;
+};
+
+func:leader = int32(Driver->:d) never fails {
+    int64:term = 0i64;
+    int32:id = 0i32;
+    for (int64:i in 0i64...d.nodes.count) {
+        if (!d.nodes[i].down && d.nodes[i].leading > term) {
+            term = d.nodes[i].leading;
+            id = (i =>! int32) + 1i32;
+        }
+    }
+    pass id;
+};
+
+func:observe = NIL(Driver->:d, EventIn:e) never fails {
+    int64:slot = (e.from => int64) - 1i64;
+    pick (e.event) {
+        (Event.LeaderChanged(id, term)) {
+            d.nodes[slot].leading = 0i64;
+            if (id == e.from) {
+                d.nodes[slot].leading = term;
+                for (int64:i in 0i64...d.claims.count) {
+                    if (d.claims[i].term == term) {
+                        if (d.claims[i].id != id) { drop reject(d, ELECTION); }
+                        pass NIL;
+                    }
+                }
+                drop list_push(@d.claims, Claim{ term: term, id: id });
+            }
+        },
+        (Event.SufficientLogs(id)) {
+            if (id > 0i32 && (id => int64) <= d.nodes.count) {
+                d.nodes[(id => int64) - 1i64].sufficient_from = e.from;
+            }
+        },
+        (Event.Down(crashed)) {
+            d.nodes[slot].leading = 0i64;
+            d.nodes[slot].down = !crashed;
+            d.nodes[slot].acked = true;
+        },
+        (Event.TickAck) { d.nodes[slot].acked = true; },
+        // Membership advisories may be missing. Apply, including a
+        // snapshot's prefix, is authoritative for the host's steps.
+        (*) { }
+    }
+    pass NIL;
+};
+
+// The shell sends the immediate outcome even on refusal. Only
+// Appended creates an outstanding ticket. Final outcomes already in
+// the channel at the last ack belong to this barrier.
+async func:drain = NIL(Driver->:d) {
+    // Only poll unresolved channels. Walk backwards so filling a
+    // hole from the tail never skips an unexamined channel.
+    int64:j = d.open_tickets.count;
+    while (j > 0i64) decreases j {
+        j = j - 1i64;
+        int64:i = d.open_tickets[j];
+        Channel<SubmitResp, 3i32, 2i64>:ch = d.tickets[i].reply;
+        Result<SubmitResp>:r = await ch.recv(raw duration_ms(0i64));
+        if (r.is_error) {
+            if (r.err != DeadlineExceeded) { fail r.err; }
+        } else {
+            SubmitResp:resp = r.value;
+            // The pin's list_swap_remove provenance refusal also
+            // reaches this aggregate (see NOTES.md).
+            int64:last = d.open_tickets[d.open_tickets.count - 1i64];
+            d.open_tickets[j] = last;
+            discard(raw list_pop(@d.open_tickets));
+            pick (resp) {
+                (SubmitResp.Committed(idx)) {
+                    if (idx != d.tickets[i].idx) { drop reject(d, LOST); }
+                    d.tickets[i].outcome = Outcome.Committed;
+                },
+                (SubmitResp.Overwritten(idx)) { d.tickets[i].outcome = Outcome.Overwritten; },
+                (SubmitResp.Unknown(idx)) { d.tickets[i].outcome = Outcome.Unknown; },
+                (*) { #unreachable(); }
+            }
+        }
+    }
+    pass NIL;
+};
+
+async func:settle = NIL(Driver->:d, Ports:p) {
+    int64:left = 0i64;
+    for (int64:i in 0i64...d.nodes.count) {
+        d.nodes[i].acked = d.nodes[i].down;
+        if (!d.nodes[i].down) { left = left + 1i64; }
+    }
+    while (left > 0i64) unbounded {
+        relay await drain(d);
+        EventIn:e = relay await p.events.recv(raw duration_ms(60000i64));
+        int64:slot = (e.from => int64) - 1i64;
+        bool:owed = !d.nodes[slot].acked;
+        drop observe(d, e);
+        if (owed && d.nodes[slot].acked) { left = left - 1i64; }
+    }
+    relay await drain(d);
+    pass NIL;
+};
+
+async func:fence = NIL(Driver->:d, Ports:p) {
+    SmIn:request = SmIn{ from: 0i32, msg: SmMsg.SnapReq(SnapReq{
+        last_idx: d.history.count, last_term: 0i64, members: buffer_new(0i64), reply: p.fence }) };
+    relay await p.sm.send(move(request), raw duration_ms(60000i64));
+    SnapData:answer = relay await p.fence.recv(raw duration_ms(60000i64));
+    d.report.applied_total = answer.last_idx;
+    Result<CheckMsg>:check = await p.checks.recv(raw duration_ms(0i64));
+    if (check.is_error) {
+        if (check.err != DeadlineExceeded) { fail check.err; }
+    } else { drop reject(d, check.value.code); }
+    List<Entry>:rows = relay entries_unpack(answer.data);
+    for (int64:i in 0i64...d.nodes.count) {
+        d.nodes[i].point = rows[i].id;
+        d.nodes[i].high = rows[i].term;
+    }
+    for (int64:i in d.nodes.count...rows.count) {
+        drop list_push(@d.history, raw record(rows[i]));
+        int64:slot = (rows[i].node => int64) - 1i64;
+        if (slot >= 0i64 && slot < d.nodes.count &&
+            rows[i].kind != EntryKind.NoOp && rows[i].kind != EntryKind.Normal) {
+            d.nodes[slot].change = rows[i].kind;
+            d.nodes[slot].changed_at = d.history.count;
+        }
+    }
+    pass NIL;
+};
+
+// An incarnation forgets its pending table on crash. Once any
+// node has applied the index it is settled even without that reply.
+func:outstanding = bool(Driver->:d) never fails {
+    for (int64:j in 0i64...d.open_tickets.count) {
+        if (d.tickets[d.open_tickets[j]].idx > d.history.count) { pass true; }
+    }
+    pass false;
+};
+
+async func:command = NIL(Driver->:d, NodeEndpoints:ep, int32:id,
+    Entry:e, Channel<SubmitResp, 3i32, 2i64>:ch) {
+    int64:term = d.nodes[(id => int64) - 1i64].leading;
+    Entry:copy = relay e.clone();
+    relay await ep.inbox.send(NodeMsg.Submit(Submit{ entry: move(copy), reply: ch }),
+                              raw duration_ms(60000i64));
+    SubmitResp:resp = relay await ch.recv(raw duration_ms(60000i64));
+    pick (resp) {
+        (SubmitResp.Appended(idx)) {
+            int64:i = d.tickets.count;
+            drop list_push(@d.open_tickets, i);
+            drop list_push(@d.tickets, Ticket{ reply: ch, from: id, idx: idx,
+                term: term, id: e.id, kind: e.kind, target: e.node,
+                outcome: Outcome.Pending });
+        },
+        (*) { }
+    }
+    pass NIL;
+};
+
+// Consume a scripted Down here, before issuing the next tick. The
+// next incarnation must still acknowledge that tick.
+async func:end_life = NIL(Driver->:d, Ports:p, NodeEndpoints:ep, int32:id, bool:crash) {
+    if (crash) { relay await ep.inbox.send(NodeMsg.CrashNow, raw duration_ms(60000i64)); }
+    else { relay await ep.inbox.send(NodeMsg.Shutdown, raw duration_ms(60000i64)); }
+    while (true) unbounded {
+        EventIn:e = relay await p.events.recv(raw duration_ms(60000i64));
+        drop observe(d, e);
+        if (e.from == id) {
+            pick (e.event) {
+                (Event.Down(c)) { pass NIL; },
+                (*) { }
+            }
+        }
+    }
+    pass NIL;
+};
+
+async func:snapshot = NIL(Driver->:d, Ports:p, NodeEndpoints:ep, int32:id) {
+    Channel<bool, 3i32, 1i64>:reply = channel() ?! Unreachable;
+    relay await ep.inbox.send(NodeMsg.TakeSnapshot(SnapCmd{ reply: reply }),
+                              raw duration_ms(60000i64));
+    // A failed store write can end the life instead of answering.
+    // A deadline only switches which channel is drained.
+    while (true) unbounded {
+        Result<bool>:r = await reply.recv(raw duration_ms(10i64));
+        if (!r.is_error) { break; }
+        if (r.err != DeadlineExceeded) { fail r.err; }
+        Result<EventIn>:ev = await p.events.recv(raw duration_ms(0i64));
+        if (ev.is_error) {
+            if (ev.err != DeadlineExceeded) { fail ev.err; }
+        } else {
+            EventIn:e = ev.value;
+            drop observe(d, e);
+            if (e.from == id) {
+                pick (e.event) {
+                    (Event.Down(c)) { pass NIL; },
+                    (*) { }
+                }
+            }
+        }
+    }
+    pass NIL;
+};
+
+// Reconcile each intended follow-up with the leader's actual image.
+// The applied history distinguishes a compacted Demote from a learner.
+// A later speculative change in the suffix suppresses a duplicate until
+// it applies or is truncated. A target at the same length on a stale
+// branch has not caught up.
+struct:Tail = { int64:idx; int64:term; bool:waiting; };
+
+func:inspect = Tail(Store->:s, int32:target, int64:applied) never fails {
+    int64:idx = s.base + s.entries.count;
+    int64:term = s.snap_term;
+    if (s.entries.count > 0i64) { term = s.entries[s.entries.count - 1i64].term; }
+    int64:i = s.entries.count;
+    while (i > 0i64 && s.base + i > applied) decreases i {
+        i = i - 1i64;
+        if (s.entries[i].node == target) {
+            pass Tail{ idx: idx, term: term, waiting: true };
+        }
+    }
+    pass Tail{ idx: idx, term: term, waiting: false };
+};
+
+func:caught_up = bool(Store->:s, Tail:tail) never fails {
+    if (tail.idx < s.base) { pass true; }
+    if (tail.idx == s.base) { pass s.snap_term == tail.term; }
+    int64:i = tail.idx - s.base - 1i64;
+    pass i < s.entries.count && s.entries[i].term == tail.term;
+};
+
+async func:follow = EntryKind(Driver->:d, List<Mutex<Store, 1i32>>->:stores,
+                             int32:host, int32:target) {
+    int64:h = (host => int64) - 1i64;
+    int64:t = (target => int64) - 1i64;
+    Status:s = d.nodes[t];
+    if (s.down || s.changed_at > d.nodes[h].point ||
+        (s.change != EntryKind.AddNonVoting && s.change != EntryKind.Demote)) {
+        pass EntryKind.NoOp;
+    }
+    Tail:tail;
+    {
+        Guard<Store>:g = relay await (<-stores)[h].acquire(raw duration_ms(60000i64));
+        tail = raw inspect(@g.value, target, d.nodes[h].point);
+    }
+    if (tail.waiting) { pass EntryKind.NoOp; }
+    if (s.change == EntryKind.Demote) { pass EntryKind.Remove; }
+    if (s.sufficient_from == host) { pass EntryKind.AddVoting; }
+    {
+        Guard<Store>:g = relay await (<-stores)[t].acquire(raw duration_ms(60000i64));
+        if (raw caught_up(@g.value, tail)) { pass EntryKind.AddVoting; }
+    }
+    pass EntryKind.NoOp;
+};
+
+async func:retire = NIL(Driver->:d, Ports:p, List<NodeEndpoints>->:eps) {
+    for (int64:i in 0i64...d.nodes.count) {
+        int32:id = (i =>! int32) + 1i32;
+        if (d.nodes[i].change == EntryKind.Remove && !d.nodes[i].down) {
+            relay await end_life(d, p, (<-eps)[i], id, false);
+        }
+        if (d.nodes[i].down && !d.nodes[i].dropped) {
+            relay await p.net.send(NetMsg.DropPeer(id), raw duration_ms(60000i64));
+            d.nodes[i].dropped = true;
+        }
+    }
+    pass NIL;
+};
+
+func:is_submit = bool(SimOp:op) never fails {
+    pick (op) {
+        (SimOp.Submit(e)) { pass true; },
+        (*) { pass false; }
+    }
+    pass false;
+};
+
+async func:submit_action = NIL(Driver->:d, NodeEndpoints:ep, int32:id,
+    SimOp:op, Channel<SubmitResp, 3i32, 2i64>:reply) {
+    pick (op) {
+        (SimOp.Submit(e)) { relay await command(d, ep, id, e, reply); },
+        (*) { #unreachable(); }
+    }
+    pass NIL;
+};
+
+async func:control = NIL(Driver->:d, Ports:p, List<NodeEndpoints>->:eps,
+                         int32:id, SimOp:op) {
+    int64:i = (id => int64) - 1i64;
+    pick (op) {
+        (SimOp.Crash) {
+            if (i >= 0i64 && !d.nodes[i].down) {
+                relay await end_life(d, p, (<-eps)[i], id, true);
+            }
+        },
+        (SimOp.Snapshot) {
+            if (i >= 0i64 && !d.nodes[i].down) {
+                relay await snapshot(d, p, (<-eps)[i], id);
+            }
+        },
+        (SimOp.LinkDown(to)) {
+            relay await p.net.send(NetMsg.LinkDown(id, to), raw duration_ms(60000i64));
+        },
+        (SimOp.LinkUp(to)) {
+            relay await p.net.send(NetMsg.LinkUp(id, to), raw duration_ms(60000i64));
+        },
+        (SimOp.SetFaults(f)) {
+            relay await p.net.send(NetMsg.SetFaults(f), raw duration_ms(60000i64));
+        },
+        (*) { #unreachable(); }
+    }
+    pass NIL;
+};
+
+async func:run_ticks = NIL(SimConfig->:sc, List<SimAction>->:script, bool:auto_submit,
+    Ports:p, List<NodeEndpoints>->:eps, List<Mutex<Store, 1i32>>->:stores, Driver->:d) {
+    int64:next = 0i64;
+    int64:idle = 0i64;
+    int64:t = 0i64;
+    // The configured budget bounds virtual time, even on a partition.
+    while (t < sc.ticks && d.report.ok) decreases sc.ticks - t {
+        int32:host = raw leader(d);
+        for (int64:i in 0i64...d.nodes.count) {
+            int32:target = (i =>! int32) + 1i32;
+            if (host != 0i32) {
+                EntryKind:k = relay await follow(d, stores, host, target);
+                if (k != EntryKind.NoOp) {
+                    Entry:e = Entry{ term: 0i64, kind: k, node: target, id: 0i64, data: buffer_new(0i64) };
+                    Channel<SubmitResp, 3i32, 2i64>:ch = relay await request_reply(p.client);
+                    relay await command(d, (<-eps)[(host => int64) - 1i64], host, e, ch);
+                }
+            }
+            d.nodes[i].sufficient_from = 0i32;
+        }
+        if (auto_submit && host != 0i32) {
+            Entry:e = Entry{ term: 0i64, kind: EntryKind.Normal,
+                node: 0i32, id: t + 1i64, data: buffer_new(0i64) };
+            Channel<SubmitResp, 3i32, 2i64>:ch = relay await request_reply(p.client);
+            relay await command(d, (<-eps)[(host => int64) - 1i64], host, e, ch);
+        }
+        while (next < (<-script).count && (<-script)[next].tick == t)
+            decreases (<-script).count - next {
+            int32:id = (<-script)[next].node;
+            if (id == 0i32) { id = raw leader(d); }
+            if (raw is_submit((<-script)[next].op)) {
+                int64:i = (id => int64) - 1i64;
+                if (id != 0i32 && !d.nodes[i].down) {
+                    Channel<SubmitResp, 3i32, 2i64>:ch = relay await request_reply(p.client);
+                    relay await submit_action(d, (<-eps)[i], id, (<-script)[next].op, ch);
+                }
+            } else {
+                relay await control(d, p, eps, id, (<-script)[next].op);
+            }
+            next = next + 1i64;
+        }
+        relay await p.net.send(NetMsg.Tick(sc.tick_ms), raw duration_ms(60000i64));
+        relay await settle(d, p);
+        int64:prior = d.report.applied_total;
+        relay await fence(d, p);
+        relay await retire(d, p, eps);
+        t = t + 1i64;
+        d.report.ticks_run = t;
+        if (d.report.applied_total == prior && raw outstanding(d)) {
+            idle = idle + 1i64;
+            if (idle >= sc.stall_limit) { drop reject(d, STALL); }
+        } else { idle = 0i64; }
+    }
+    pass NIL;
+};
+
+// The implicit join of a spawn in a loop would happen at the end
+// of each iteration. Keep one frame per supervisor open through the
+// closes, as in the contract build.
+async func:spawn_and_run = NIL(int32:k, SimConfig->:sc, List<SimAction>->:script,
+    bool:auto_submit, Ports:p, List<NodeEndpoints>->:eps,
+    List<Mutex<Store, 1i32>>->:stores, List<Channel<LifeMsg, 3i32, 4i64>>->:lifes,
+    Driver->:d) {
+    if (k < sc.nodes) {
+        Config:nc = raw config_clone(@sc.node_cfg);
+        nc.id = k + 1i32;
+        nc.seed = sc.seed % 2147483648i64 + (k => int64);
+        drop node_supervisor(move(nc), (<-eps)[k => int64], @(<-stores)[k => int64],
+                             (<-lifes)[k => int64]);
+        relay await spawn_and_run(k + 1i32, sc, script, auto_submit, p, eps, stores, lifes, d);
+    } else {
+        Result<NIL>:run = await run_ticks(sc, script, auto_submit, p, eps, stores, d);
+        // Never wait on a join while any of these loops still needs
+        // a close. Do this even on a driver error.
+        for (int64:i in 0i64...(<-eps).count) { relay (<-eps)[i].inbox.close(); }
+        for (int64:i in 0i64...(<-lifes).count) { relay (<-lifes)[i].close(); }
+        relay p.sm.close();
+        relay p.net.close();
+        relay p.events.close();
+        relay p.checks.close();
+        if (run.is_error) { fail run.err; }
+    }
+    pass NIL;
+};
+
+func:matches_ticket = bool(Entry:e, Ticket:t) never fails {
+    pass e.term == t.term && e.kind == t.kind && e.node == t.target &&
+         (e.kind != EntryKind.Normal || e.id == t.id);
+};
+
+// Another node can apply the entry long after the reply. Check once
+// against the full history, including prefixes learned from Restore.
+func:false_overwrite = CheckMsg?(Driver->:d) never fails {
+    for (int64:i in 0i64...d.tickets.count) {
+        Ticket:t = d.tickets[i];
+        if (t.outcome == Outcome.Overwritten && t.idx > 0i64 && t.idx <= d.history.count &&
+            raw matches_ticket(d.history[t.idx - 1i64], t)) {
+            pass CheckMsg{ from: t.from, code: FALSE_OVERWRITTEN, idx: t.idx, term: t.term };
+        }
+    }
+    pass NIL;
+};
+
+// Compare only the prefixes each store must have. A slow follower
+// can still have an entirely different uncommitted suffix. A reply
+// can certify an index before the first Apply (especially at EOF).
+func:durable = bool(Driver->:d, int64:slot, Store->:img) never fails {
+    int64:high = d.nodes[slot].high;
+    if (img.base != img.snap_idx || img.has_snapshot != (img.base > 0i64) ||
+        img.base > high || high > img.base + img.entries.count) { pass false; }
+    if (img.has_snapshot) {
+        Result<List<Entry>>:saved = entries_unpack(img.snap_data);
+        if (saved.is_error) { pass false; }
+        List<Entry>:rows = move(saved.value);
+        if (rows.count != img.base || img.snap_term != rows[img.base - 1i64].term) { pass false; }
+        for (int64:i in 0i64...img.base) {
+            if (!raw same(d.history[i], rows[i])) { pass false; }
+        }
+    }
+    for (int64:i in img.base...high) {
+        if (!raw same(d.history[i], img.entries[i - img.base])) { pass false; }
+    }
+    for (int64:i in 0i64...d.tickets.count) {
+        Ticket:t = d.tickets[i];
+        if (t.outcome != Outcome.Committed || (t.from => int64) != slot + 1i64) { continue; }
+        if (t.idx <= 0i64 || t.idx > img.base + img.entries.count) { pass false; }
+        if (t.idx <= d.history.count && !raw matches_ticket(d.history[t.idx - 1i64], t)) {
+            pass false;
+        }
+        if (t.idx > img.base && !raw matches_ticket(img.entries[t.idx - img.base - 1i64], t)) {
+            pass false;
+        }
+    }
+    pass true;
+};
+
+func:valid_faults = bool(FaultCfg:f) never fails {
+    pass f.loss_pct >= 0i32 && f.loss_pct <= 100i32 && f.dupe_pct >= 0i32 &&
+         f.dupe_pct <= 100i32 && f.max_delay_ms >= 0i64 && f.link_queue_max >= 0i64;
+};
+
+func:valid_op = bool(SimOp:op, int32:n) never fails {
+    pick (op) {
+        (SimOp.LinkDown(to)) { pass to >= 1i32 && to <= n; },
+        (SimOp.LinkUp(to)) { pass to >= 1i32 && to <= n; },
+        (SimOp.SetFaults(f)) { pass raw valid_faults(f); },
+        (*) { pass true; }
+    }
+    pass false;
+};
+
+func:validate = NIL(SimConfig->:sc, List<SimAction>->:script) {
+    if (sc.nodes < 1i32 || sc.tick_ms <= 0i64 || sc.ticks < 0i64 || sc.stall_limit < 0i64) {
+        fail BadConfig;
+    }
+    if (!raw valid_faults(sc.faults)) { fail BadConfig; }
+    sc.node_cfg.id = 1i32;
+    relay config_check(@sc.node_cfg);
+    relay limits_check_nodes(sc.node_cfg.limits, sc.nodes => int64);
+    for (int64:i in 0i64...sc.node_cfg.bootstrap.count) {
+        if (sc.node_cfg.bootstrap[i].id > sc.nodes) { fail BadConfig; }
+    }
+    int64:prior = 0i64;
+    for (int64:i in 0i64...(<-script).count) {
+        if ((<-script)[i].tick < prior || (<-script)[i].tick >= sc.ticks ||
+            (<-script)[i].node < 0i32 || (<-script)[i].node > sc.nodes) { fail BadConfig; }
+        if (!raw valid_op((<-script)[i].op, sc.nodes)) { fail BadConfig; }
+        prior = (<-script)[i].tick;
+    }
+    pass NIL;
+};
+
+async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script,
+                              bool:auto_submit, Client:client) {
+    relay validate(@sc, @script);
+    int64:n = sc.nodes => int64;
+    Channel<NetMsg, 2i32, 128i64>:net = channel() ?! Unreachable;
+    Channel<SmIn, 2i32, 64i64>:sm = channel() ?! Unreachable;
+    Channel<CheckMsg, 3i32, 64i64>:checks = channel() ?! Unreachable;
+    Channel<EventIn, 2i32, 64i64>:events = channel() ?! Unreachable;
+    Channel<SnapData, 3i32, 1i64>:sync_reply = channel() ?! Unreachable;
+    Ports:p = Ports{ client: client, net: net, sm: sm, checks: checks, events: events, fence: sync_reply };
+    List<Channel<NodeMsg, 2i32, 64i64>>:boxes = raw list_init::<Channel<NodeMsg, 2i32, 64i64>>(n);
+    List<Mutex<Store, 1i32>>:stores = raw list_init::<Mutex<Store, 1i32>>(n);
+    List<Channel<LifeMsg, 3i32, 4i64>>:lifes = raw list_init::<Channel<LifeMsg, 3i32, 4i64>>(n);
+    List<NodeEndpoints>:eps = raw list_init::<NodeEndpoints>(n);
+    Driver:d = Driver{ report: SimReport{ ok: true, fail_code: 0i32,
+        ticks_run: 0i64, applied_total: 0i64 }, claims: raw list_init::<Claim>(0i64),
+        nodes: raw list_init::<Status>(n), tickets: raw list_init::<Ticket>(0i64),
+        open_tickets: raw list_init::<int64>(0i64),
+        history: raw list_init::<Entry>(0i64) };
+    for (int64:i in 0i64...n) {
+        Channel<NodeMsg, 2i32, 64i64>:inbox = relay await inbox_channel();
+        Mutex<Store, 1i32>:mx = mutex(raw store_new(sc.node_cfg.limits)) ?! Unreachable;
+        Channel<LifeMsg, 3i32, 4i64>:life = relay await life_channel();
+        drop list_push(@boxes, inbox);
+        drop list_push(@stores, move(mx));
+        drop list_push(@lifes, life);
+        drop list_push(@eps, NodeEndpoints{ inbox: inbox, out: net, sm: sm, events: events });
+        drop list_push(@d.nodes, Status{ down: false, dropped: false, acked: false,
+            leading: 0i64, sufficient_from: 0i32, point: 0i64, high: 0i64,
+            change: EntryKind.NoOp, changed_at: 0i64 });
+    }
+    for (int64:i in 0i64...sc.node_cfg.bootstrap.count) {
+        Member:b = sc.node_cfg.bootstrap[i];
+        if (!b.voting) { d.nodes[(b.id => int64) - 1i64].change = EntryKind.AddNonVoting; }
+    }
+    {
+        drop net_run(net, move(boxes), sc.faults, sc.seed);
+        drop sm_run(sm, checks);
+        relay await spawn_and_run(0i32, @sc, @script, auto_submit, p, @eps, @stores, @lifes, @d);
+    }
+    // All joins have completed. No incarnation can mutate an image.
+    CheckMsg?:violation = raw false_overwrite(@d);
+    if (violation != NIL) {
+        CheckMsg:check = violation ??! Unreachable;
+        drop reject(@d, check.code);
+    }
+    for (int64:i in 0i64...n) {
+        Store:img;
+        {
+            Guard<Store>:g = relay await stores[i].acquire(raw duration_ms(60000i64));
+            img = raw store_image(@g.value);
+        }
+        if (!raw durable(@d, i, @img)) { drop reject(@d, LOST); }
+    }
+    pass d.report;
+};
+
+async func:drive = NIL(move SimConfig:conf, move List<SimAction>:script, bool:auto_submit, Client:c) {
+    Result<SimReport>:r = await cluster(move(conf), move(script), auto_submit, c);
+    if (r.is_error) {
+        relay await c.requests.send(DriverRequest.Failed(r.err), raw duration_ms(60000i64));
+    } else {
+        relay await c.requests.send(DriverRequest.Finished(r.value), raw duration_ms(60000i64));
+    }
+    pass NIL;
+};
+
+async func:next_request = SimReport?(Client:c) {
+    while (true) unbounded {
+        Result<DriverRequest>:r = await c.requests.recv(raw duration_ms(60000i64));
+        if (r.is_error) {
+            if (r.err != DeadlineExceeded) { fail r.err; }
+            continue;
+        }
+        DriverRequest:req = r.value;
+        pick (req) {
+            (DriverRequest.NeedReply) { pass NIL; },
+            (DriverRequest.Finished(report)) { pass report; },
+            (DriverRequest.Failed(err)) { fail err; }
+        }
+    }
+    pass NIL;
+};
+
+// Keep the gives call in each public entry point. A shared helper
+// returning after the tick loop would reclaim replies before teardown.
+pub async func:run_script = SimReport(move SimConfig:conf, move List<SimAction>:script) {
+    Client:c = relay await client_channels();
+    drop drive(move(conf), move(script), false, c);
+    while (true) unbounded {
+        SimReport?:done = relay await next_request(c);
+        if (done != NIL) { pass done ??! Unreachable; }
+        Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+        relay await c.replies.send(ch, raw duration_ms(60000i64));
+    }
+    #unreachable();
+};
+
+pub async func:run_cluster = SimReport(move SimConfig:conf) {
+    List<SimAction>:script = raw list_init::<SimAction>(0i64);
+    Client:c = relay await client_channels();
+    drop drive(move(conf), move(script), true, c);
+    while (true) unbounded {
+        SimReport?:done = relay await next_request(c);
+        if (done != NIL) { pass done ??! Unreachable; }
+        Channel<SubmitResp, 3i32, 2i64>:ch = relay await reply_channel();
+        relay await c.replies.send(ch, raw duration_ms(60000i64));
+    }
+    #unreachable();
+};

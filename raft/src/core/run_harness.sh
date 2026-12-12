@@ -19,20 +19,25 @@ cp "$here/"{raft_core.npk,core_harness.npk} src/core/
 seam=raft/tests/seams/core
 cp "$raft/tests/seams/core/"{check.sh,core_seam.npk} "$seam/"
 
-# Use the amended §1 declarations in the staged copy until they land.
-if rg -qF 'pub struct:SnapData = { buffer:data; };' src/common/raft_common.npk; then
+# Stage the §1 commit-mark amendment when using the pre-amendment common.
+if rg -qF '    List<int64>:overwritten;' src/common/raft_common.npk; then
     patch --batch --forward -p1 < "$here/common-contract.patch"
+fi
+# The independent seam suite in this checkout still reads the old effects.
+if rg -qF 'overwritten: raw list_init::<int64>' "$seam/core_seam.npk"; then
+    patch --batch --forward -p1 < "$here/seam-commit-marks.patch"
 fi
 echo "Compiler commit $(cat "$pin/COMMIT")"
 sha256sum "$pin/npkc" "$pin/npkrt.o"
 "$pin/npkc" src/core/core_harness.npk -o harness.ll
-cases=(m s e v q p r a f h o i n U W V g l R D)
+cases=(m s e v q p r a f h o i n U W V g l R D S F K)
 labels=(
     static-membership single-voter election-votes vote-retry quorum partial-pop
     matched-prefix-response as-of-snapshot terminal-floor snapshot-floor-ack oversize-higher-term
     install-before-commit nonvoters
     install-unknown install-proven-overwrites leader-stickiness
     vote-from-known-leader vote-steps-down-leader submit-replication snapshot-data-point
+    snapshot-size-boundary figure-8 snapshot-keep-commit-marks
 )
 failed=0
 for level in 0 2; do

@@ -129,3 +129,56 @@ exited 0 at pin `9fab5690`. At each of `-O0` and `-O2`, all 20 harness
 cases and all 45 ordinary core seam cases passed, the seam control
 exited 90, and the seam suite caught all nine mutants. No new possible
 compiler faults surfaced.
+
+Sol (OpenAI Codex, GPT-6) delivered queue line 108, **core: snapshot size
+measure**, on 2026-12-12 in `raft/src/core/`. The checked-out
+`node_on_snapshot_data` already counted the data plus eight bytes per
+member of the snapshot's as-of configuration before calling the store.
+The delivery adds `snapshot-size-boundary` to `core_harness.npk` and
+`run_harness.sh`. The case verifies that a 129-byte snapshot against a
+128-byte cap returns false, reports `Event.Log(10)`, clears the attempt,
+and leaves the store and log uncompacted. A retry at exactly 128 bytes
+saves and compacts, with the fourth member still in the live suffix.
+
+`bash raft/src/core/run_harness.sh` exited 0 at pin `9fab5690`. At each of
+`-O0` and `-O2`, all 21 harness cases and 45 ordinary core seam cases
+passed, the seam control exited 90, and all nine seam mutants were
+caught. The new harness case exited 2 at both levels when a staged guard
+counted snapshot data alone. No new possible compiler faults surfaced.
+
+### Line 115 — core + shell, the provable Overwritten
+
+Sol (OpenAI Codex, GPT-6) delivered this line on 2026-12-12 in
+`raft/src/core/` and `raft/src/node/`. The core emits one
+`CommitMark` for each newly committed index, with that entry's own term.
+Conflict truncation still repairs membership and logs the truncation.
+It leaves the submit outcome pending.
+
+R5's discard proofs travel in the result of `node_on_peer_with_snapshot`
+because the amended `Effects` has no overwrite field. Each proof identifies
+the discarded local entry by index and term. The original `node_on_peer`
+signature remains available for callers that only consume ordinary
+`Effects`. On a matching snapshot install, the core reads the committed
+terms before dropping the compacted entries.
+
+The Figure 8 harness drives S1 and S2 through real core handlers, with
+scripted ballots, acknowledgements and S5's append. S1 loses index 2
+locally in term 5 without emitting an outcome. S2 wins term 6 and commits
+the original term-2 entry through its no-op. Both cores emit the term-2
+mark at index 2. Repeating the heartbeat emits no second mark. A separate
+case checks mixed-term commit marks on a matching snapshot install.
+
+`bash raft/src/core/run_harness.sh` passed all 23 harness cases and 45
+ordinary seam cases at both `-O0` and `-O2` at pin `9fab5690` with the
+compiler and runtime digests above. The planted seam control exited 90
+and all nine seam mutants were caught at both levels. The shared module
+and core seam still had the previous effects shape in this checkout.
+The runners apply `common-contract.patch` only to a staged copy of the
+pre-amendment common module. The core runner also adapts the staged core
+seam and its R5 mutant edits with `seam-commit-marks.patch`. Direct
+production builds require the amended common declaration.
+
+In a temporary build, substituting the node's current term for the
+committed entry's term made Figure 8 exit 6 at both levels.
+
+No new possible compiler faults surfaced.

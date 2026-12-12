@@ -5,6 +5,17 @@ use "../common/raft_common.npk".*;
 use "../store/raft_store.npk".*;
 
 pub struct:Node = { int32:self_id; int64:term; int32:vote; };
+pub struct:SnapshotReplacement = { int64:idx; int64:term; };
+pub struct:SnapshotDiscard = {
+    int64:through;
+    List<SnapshotReplacement>:replaced;
+};
+
+pub func:empty_snapshot_discard = SnapshotDiscard() never fails {
+    pass SnapshotDiscard{ through: 0i64, replaced: raw list_init::<SnapshotReplacement>(0i64) };
+};
+
+pub func:node_term = int64(Node->:n) never fails { pass n.term; };
 
 pub func:node_new = Node(Config:conf, move Store:img) {
     if (conf.bootstrap.count != 2i64 || conf.bootstrap[1i64].id != 2i32 ||
@@ -36,8 +47,8 @@ func:batch = NIL(Effects->:fx) never fails {
     drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.Log(42i32) });
     drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.LeaderChanged(2i32, 9i64) });
     drop list_push(@fx.events, EventIn{ from: 2i32, event: Event.SufficientLogs(1i32) });
-    drop list_push(@fx.committed, 1i64);
-    drop list_push(@fx.overwritten, 2i64);
+    drop list_push(@fx.committed, CommitMark{ idx: 1i64, term: 0i64 });
+    drop list_push(@fx.committed, CommitMark{ idx: 2i64, term: 7i64 });
     drop list_push(@fx.unknown, 4i64);
     pass NIL;
 };
@@ -48,18 +59,19 @@ pub func:node_on_submit = SubmitResp(Node->:n, Store->:s, move Entry:e, Effects-
         drop batch(fx);
         fail OverLimit;
     }
-    if (e.id == 3i64) { drop list_push(@fx.committed, 3i64); }
+    if (e.id == 3i64) { drop list_push(@fx.committed, CommitMark{ idx: 3i64, term: n.term }); }
     pass SubmitResp.Appended(e.id);
 };
 
-pub func:node_on_peer = NIL(Node->:n, Store->:s, move Envelope:env, Effects->:fx) {
+pub func:node_on_peer_with_snapshot = SnapshotDiscard(Node->:n, Store->:s,
+                                                      move Envelope:env, Effects->:fx) {
     if (env.from != 1i32 || env.to != n.self_id) { fail Malformed; }
     // The first write survives a failed second write. No part of
     // this batch may escape the handler on that failure.
     drop batch(fx);
     relay persist_term(s, 9i64);
     relay persist_vote(s, 2i32);
-    pass NIL;
+    pass raw empty_snapshot_discard();
 };
 
 pub func:node_on_tick = NIL(Node->:n, Store->:s, int64:elapsed_ms, Effects->:fx) {
@@ -69,11 +81,11 @@ pub func:node_on_tick = NIL(Node->:n, Store->:s, int64:elapsed_ms, Effects->:fx)
         drop list_push(@fx.events, EventIn{ from: n.self_id,
             event: Event.Membership(n.self_id, false) });
         drop list_push(@fx.events, EventIn{ from: n.self_id, event: Event.Log(42i32) });
-        drop list_push(@fx.committed, 1i64);
+        drop list_push(@fx.committed, CommitMark{ idx: 1i64, term: n.term });
     } else if (elapsed_ms == 3i64) {
         drop list_push(@fx.events, EventIn{ from: n.self_id,
             event: Event.LeaderChanged(n.vote, n.term) });
-        drop list_push(@fx.committed, 1i64);
+        drop list_push(@fx.committed, CommitMark{ idx: 1i64, term: n.term });
     } else if (elapsed_ms == 4i64) {
         drop list_push(@fx.events, EventIn{ from: n.self_id, event: Event.Log(42i32) });
     } else { fail LogRange; }
