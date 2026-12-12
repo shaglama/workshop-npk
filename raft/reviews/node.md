@@ -52,3 +52,30 @@ is the same fault, a widening, or a new one is the compiler manager's to
 say. The part's workaround (copy the last slot's fields into the gap,
 then list_pop) is the sanctioned pattern. The minimal repro is in the
 part's NOTES.md (file take.npk) and reproduces verbatim.
+
+## Addendum, 2026-12-12: the node seam suite has run
+
+Sol's seam tests: node (89cfd4f1) delivered and re-run by Muse at pin
+9fab5690 on cloud3: production mode exit 0 — eight ordinary traces plus
+the planted control at -O0 and -O2 — and stub mode exit 0 with the
+labelled mailbox-close gap (103 on the stub, whose mailbox loop exits
+without publishing Down; production requires and gets 0). The suite
+covers the §5 surface this review could not: the store guard held
+across a handler call while a tick waits to publish its effects, a
+durable restart that restores snapshot bytes and rejoins on a matching
+heartbeat, a failed vote write crashing the incarnation with no effects
+sent, and the submit-outcomes case — one append that overwrites index 3
+and commits its replacement, the old client receiving exactly one final
+reply, Overwritten(3). With the node fix (drain order) also delivered
+and verified, the acceptance item left open in this review is closed:
+the node part stands SOUND including its seam suite.
+
+Two records from the suite's NOTES. Its POSSIBLE FAULT (the `r.err`
+read in the right operand of `!r.is_error || ...` refused TAINT-001)
+is DEF-399, already ruled by the compiler manager (LOW, fails closed;
+the guard must be an if or pick on is_error) — the suite's explicit
+branch is the ruled workaround, and the fault is not re-reported. And
+a contract gap, carried to management with this review: §5 promises a
+submit an immediate SubmitResp but names no outcome for an OverLimit
+submit, so the suite asserts nothing about what that reply channel
+receives.
