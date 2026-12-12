@@ -21,7 +21,8 @@ async func:inject = NIL(NodeEndpoints:ep, Mutex<Store, 1i32>->:store,
                         int32:id, int64:mode) {
     int64:idx = is (mode == 1i64) : 2i64 : 1i64;
     int64:command = is (mode == 2i64) : id => int64 : 1i64;
-    Entry:e = Entry{ term: 1i64, id: command, kind: EntryKind.Normal,
+    int64:term = is (mode == ('t' => int64)) : 2i64 : 1i64;
+    Entry:e = Entry{ term: term, id: command, kind: EntryKind.Normal,
                     node: 0i32, data: buffer_new(0i64) };
     {
         Guard<Store>:g = relay await store.acquire(raw duration_ms(5000i64));
@@ -64,12 +65,20 @@ pub async func:node_supervisor = NIL(move Config:conf, NodeEndpoints:ep,
                     relay await event(ep, id, Event.Down(false));
                     pass NIL;
                 }
+                // The letter modes apply (index 1, term 1, id 1) on a
+                // different node after the reply, except 't' uses term 2.
+                if (mode >= ('a' => int64) && id == 2i32 && tick == 4i64) {
+                    relay await inject(ep, store, id, mode);
+                }
                 relay await event(ep, id, Event.TickAck);
             },
             (NodeMsg.Submit(s)) {
-                relay await s.reply.send(SubmitResp.Appended(1i64), raw duration_ms(5000i64));
-                if (mode == 7i64) {
-                    relay await s.reply.send(SubmitResp.Unknown(1i64), raw duration_ms(5000i64));
+                int64:idx = is (mode == ('x' => int64)) : 2i64 : 1i64;
+                relay await s.reply.send(SubmitResp.Appended(idx), raw duration_ms(5000i64));
+                if (mode == 7i64 || mode == ('u' => int64)) {
+                    relay await s.reply.send(SubmitResp.Unknown(idx), raw duration_ms(5000i64));
+                } else if (mode >= ('a' => int64)) {
+                    relay await s.reply.send(SubmitResp.Overwritten(idx), raw duration_ms(5000i64));
                 } else {
                     relay await s.reply.send(SubmitResp.Committed(1i64), raw duration_ms(5000i64));
                 }

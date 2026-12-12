@@ -27,6 +27,9 @@ The host handles follow-ups in ID order. Applied membership entries distinguish 
 | 4 | Different leaders made their own claims in the same term, even in separate lives |
 | 5 | A final image lost or changed an applied entry or acknowledged commit |
 | 6 | No apply progress for the configured number of ticks while a submit was outstanding |
+| 7 | A ticket answered Overwritten matches the committed history at its index |
+
+The driver retains each ticket's outcome after it stops polling the reply channel. After the final barrier and joins, it checks Overwritten tickets against the full history from Apply and Restore. This catches a commit witnessed by another node even after the reply. Code 7 identifies the answering node, index and term in a `CheckMsg`. The comparison uses the same entry identity as the durability check, including the command ID for Normal entries. Unknown remains neutral.
 
 The first failure wins. A trap exits through the harness failsafe. The driver closes mailboxes, life channels, state-machine inbox, network inbox, events and checks before unwinding the supervisor frames and joining the tasks. Only then does it compare each final image, snapshot and live suffix against that node's obligations. A lagging node need not have applied every other node's commits.
 
@@ -39,7 +42,7 @@ npkc     ea32b53810aafce8236710b6d3d598b251dabbffc3e087e2198a35ee571d6ebd
 npkrt.o  9720172130fe5f21658a1e835e14b9dfa24f710fb876ffce76e91e43ea97ff13
 ```
 
-All 22 cases matched the expected exits at both levels.
+All 28 cases matched the expected exits at both levels.
 
 | Cases | Exit |
 | --- | --- |
@@ -49,6 +52,8 @@ All 22 cases matched the expected exits at both levels.
 | Node limit, unordered script | 105, 104 |
 | Fixture skipped index, divergent command, conflicting leaders, lost apply on restart | 1, 2, 4, 5 |
 | Fixture Unknown, phantom commit, deliberate trap, clean Down without ack | 0, 5, 211, 0 |
+| G1 on the default run, Overwritten before another node's later apply (`g`) | 7, 7 |
+| Different term (`t`), ID (`i`) or index (`x`), Unknown before a matching apply (`u`) | 0, 0, 0, 0 |
 
 For the playback checks the runner instruments temporary copies at successful network deliveries and final image reads. The real network has no trace endpoint. Each trace contains the virtual delivery times, routes, all RPC fields and buffers in order, and every final store field. Two runs per level compared byte-for-byte equal within and across levels. Suppressing advisory events in the temporary node copy also reproduced the full membership trace at both levels.
 
@@ -93,3 +98,5 @@ func:failsafe = int32(Error:e) {
 Astra (OpenAI Codex, GPT-6) delivered queue line 100, **sim part**, on 2026-12-12 in `raft/src/sim/` with `raft_sim.npk`, `sim_harness.npk`, `run_harness.sh`, `fixture/` and these notes.
 
 Astra (OpenAI Codex, GPT-6) delivered queue line 111, **sim: harness default figure**, on 2026-12-12 in `raft/src/sim/sim_harness.npk` and `raft/src/sim/run_harness.sh`. Both network configurations use `default_link_queue_max` for the §6 bound of `2 × max_snapshot + 65536` bytes. Case `f` reads both constructed `FaultCfg` values and expects 33,619,968 bytes at the plan's 16 MiB snapshot limit and 2,162,688 bytes at the harness's existing 1 MiB limit. The old fixed bound failed with exit 84 at both levels. With the fix, `bash raft/src/sim/run_harness.sh` exited 0 at pin `9fab5690` with the compiler and runtime hashes above. All 22 cases, playback comparisons and membership checks without advisories passed at `-O0` and `-O2`.
+
+Astra (OpenAI Codex, GPT-6) delivered queue line 113, **sim: false-Overwritten check**, on 2026-12-12 in `raft/src/sim/` (`raft_sim.npk`, `sim_harness.npk`, `fixture/raft_node.npk` and `run_harness.sh`). Duet's G1 changes Committed to Overwritten in a temporary copy of the node. Both G1 and fixture `g` exited 0 before the change and 7 afterward at `-O0` and `-O2`. At pin `9fab5690` with the hashes above, `bash raft/src/sim/run_harness.sh` and `raft/tests/seams/sim/check.py` both exited 0. The seam runner's temporary build directory was redirected under `raft/src/sim/`. All three playback hashes stayed unchanged.

@@ -69,6 +69,7 @@ pub struct:SimAction = { int64:tick; int32:node; SimOp:op; };
 fixed int32:ELECTION = 4i32;
 fixed int32:LOST = 5i32;
 fixed int32:STALL = 6i32;
+fixed int32:FALSE_OVERWRITTEN = 7i32;
 
 // Every valid applied log is a prefix of a single immutable history.
 // A cursor per node therefore represents its entire volatile log. The
@@ -225,6 +226,7 @@ struct:Status = {
     EntryKind:change;
     int64:changed_at;
 };
+enum:Outcome = { Pending; Committed; Overwritten; Unknown; };
 struct:Ticket = {
     Channel<SubmitResp, 3i32, 2i64>:reply;
     int32:from;
@@ -233,7 +235,7 @@ struct:Ticket = {
     int64:id;
     EntryKind:kind;
     int32:target;
-    bool:committed;
+    Outcome:outcome;
 };
 struct:Driver = {
     SimReport:report;
@@ -322,10 +324,10 @@ async func:drain = NIL(Driver->:d) {
             pick (resp) {
                 (SubmitResp.Committed(idx)) {
                     if (idx != d.tickets[i].idx) { drop reject(d, LOST); }
-                    d.tickets[i].committed = true;
+                    d.tickets[i].outcome = Outcome.Committed;
                 },
-                (SubmitResp.Overwritten(idx)) { },
-                (SubmitResp.Unknown(idx)) { }, // neither loss nor commitment
+                (SubmitResp.Overwritten(idx)) { d.tickets[i].outcome = Outcome.Overwritten; },
+                (SubmitResp.Unknown(idx)) { d.tickets[i].outcome = Outcome.Unknown; },
                 (*) { #unreachable(); }
             }
         }
@@ -400,7 +402,7 @@ async func:command = NIL(Driver->:d, NodeEndpoints:ep, int32:id,
             drop list_push(@d.open_tickets, i);
             drop list_push(@d.tickets, Ticket{ reply: ch, from: id, idx: idx,
                 term: term, id: e.id, kind: e.kind, target: e.node,
-                committed: false });
+                outcome: Outcome.Pending });
         },
         (*) { }
     }
@@ -653,6 +655,19 @@ func:matches_ticket = bool(Entry:e, Ticket:t) never fails {
          (e.kind != EntryKind.Normal || e.id == t.id);
 };
 
+// Another node can apply the entry long after the reply. Check once
+// against the full history, including prefixes learned from Restore.
+func:false_overwrite = CheckMsg?(Driver->:d) never fails {
+    for (int64:i in 0i64...d.tickets.count) {
+        Ticket:t = d.tickets[i];
+        if (t.outcome == Outcome.Overwritten && t.idx > 0i64 && t.idx <= d.history.count &&
+            raw matches_ticket(d.history[t.idx - 1i64], t)) {
+            pass CheckMsg{ from: t.from, code: FALSE_OVERWRITTEN, idx: t.idx, term: t.term };
+        }
+    }
+    pass NIL;
+};
+
 // Compare only the prefixes each store must have. A slow follower
 // can still have an entirely different uncommitted suffix. A reply
 // can certify an index before the first Apply (especially at EOF).
@@ -674,7 +689,7 @@ func:durable = bool(Driver->:d, int64:slot, Store->:img) never fails {
     }
     for (int64:i in 0i64...d.tickets.count) {
         Ticket:t = d.tickets[i];
-        if (!t.committed || (t.from => int64) != slot + 1i64) { continue; }
+        if (t.outcome != Outcome.Committed || (t.from => int64) != slot + 1i64) { continue; }
         if (t.idx <= 0i64 || t.idx > img.base + img.entries.count) { pass false; }
         if (t.idx <= d.history.count && !raw matches_ticket(d.history[t.idx - 1i64], t)) {
             pass false;
@@ -762,6 +777,11 @@ async func:cluster = SimReport(move SimConfig:sc, move List<SimAction>:script, b
         relay await spawn_and_run(0i32, @sc, @script, auto_submit, p, @eps, @stores, @lifes, @d);
     }
     // All joins have completed. No incarnation can mutate an image.
+    CheckMsg?:violation = raw false_overwrite(@d);
+    if (violation != NIL) {
+        CheckMsg:check = violation ??! Unreachable;
+        drop reject(@d, check.code);
+    }
     for (int64:i in 0i64...n) {
         Store:img;
         {

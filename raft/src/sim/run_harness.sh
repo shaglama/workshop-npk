@@ -56,6 +56,13 @@ check q burst
 check l stall 6
 check v node-limit 105
 check w unordered-script 104
+echo "Duet G1"
+# Change only the build copy. The same default run above must now fail
+# specifically because the node denies commits that reach history.
+sed 's/SubmitResp\.Committed(/SubmitResp.Overwritten(/g' "$src/node/raft_node.npk" > node/raft_node.npk
+! cmp -s "$src/node/raft_node.npk" node/raft_node.npk || exit 1
+build
+check a committed-as-overwritten 7
 echo "Checker challenges"
 cp "$here/fixture/raft_node.npk" node/
 build
@@ -67,6 +74,11 @@ check 7 unknown
 check 8 phantom-commit 5
 check 9 trap 211
 check 0 down-without-ack
+check g overwritten-before-later-apply 7
+check t overwritten-different-term
+check i overwritten-different-id
+check x overwritten-different-index
+check u unknown-before-later-apply
 echo "Same-seed playback"
 cp "$src/node/raft_node.npk" node/
 cat "$here/fixture/trace.inc" >> common/raft_common.npk

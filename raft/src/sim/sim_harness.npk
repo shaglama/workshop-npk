@@ -119,6 +119,13 @@ async func:run = int32(uint8:k) {
             drop add(@s, 21i64, 1i32, raw submit(i, EntryKind.Normal, 0i32));
         }
         min = 161i64;
+    } else if (k == ('g' => uint8) || k == ('t' => uint8) || k == ('i' => uint8) ||
+               k == ('x' => uint8) || k == ('u' => uint8)) {
+        // Node 1 answers at tick 1. Node 2 alone applies at the last tick.
+        sc = raw config(2i32, 2i32, 4i64, 1234i64);
+        sc.node_cfg.election_ms = k => int64;
+        int64:id = is (k == ('i' => uint8)) : 2i64 : 1i64;
+        drop add(@s, 1i64, 1i32, raw submit(id, EntryKind.Normal, 0i32));
     } else if (k >= ('0' => uint8) && k <= ('9' => uint8)) {
         // Fixture modes 1,2,4,5,7,8,9 and 0 (clean Down instead of ack).
         int64:mode = (k => int64) - 48i64;
