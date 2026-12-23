@@ -8,8 +8,9 @@ Personal side projects written in [Nitpick](https://github.com/alternative-intel
 
 | Folder | What it is | State |
 |---|---|---|
-| `commonmark/` | A port of a CommonMark Markdown-to-HTML converter, checked against the CommonMark spec's examples | planned |
-| `png/` | A static PNG decoder with its own Inflate, ported from libspng and puff, checked against PngSuite | planned |
+| `commonmark/` | A port of a CommonMark Markdown-to-HTML converter, checked against the CommonMark spec's examples | complete |
+| `png/` | A static PNG decoder with its own Inflate, ported from libspng and puff, checked against PngSuite | complete |
+| `raft/` | A port of the Raft consensus protocol (after willemt/raft), restructured around per-node tasks with a simulated network | complete |
 
 ## How the work is done
 
