@@ -1,0 +1,783 @@
+mod:compress;
+
+error:E9;
+
+// Raw DEFLATE compressor. Each block is stored, fixed Huffman, or dynamic
+// Huffman, whichever is shortest. A stored block carries at most 65535 bytes.
+// Huffman blocks look back at most 32768 bytes. The bit writer packs data bits
+// least-significant first and Huffman codes most-significant bit first.
+
+struct:BitsOut = {
+    List<uint8>:bytes;
+    int64:cur;
+    int64:nbits;
+};
+
+func:out_new = BitsOut() never fails {
+    List<uint8>:bytes = raw list_init::<uint8>(64i64);
+    pass BitsOut{ bytes: move(bytes), cur: 0i64, nbits: 0i64 };
+};
+
+func:put_bit = NIL(BitsOut->:w, int64:bit) never fails {
+    if (bit != 0i64) {
+        w.cur = w.cur | (1i64 << w.nbits);
+    }
+    w.nbits = w.nbits + 1i64;
+    if (w.nbits == 8i64) {
+        drop list_push(@(w.bytes), w.cur =>! uint8);
+        w.cur = 0i64;
+        w.nbits = 0i64;
+    }
+    pass NIL;
+};
+
+func:put_bits = NIL(BitsOut->:w, int64:value, int64:count) never fails {
+    int64:i = 0i64;
+    while (i < count) decreases count - i {
+        drop put_bit(w, (value >> i) & 1i64);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:put_code = NIL(BitsOut->:w, int64:code, int64:len) never fails {
+    int64:i = len - 1i64;
+    while (i >= 0i64) decreases i + 1i64 {
+        drop put_bit(w, (code >> i) & 1i64);
+        if (i == 0i64) { break; }
+        i = i - 1i64;
+    }
+    pass NIL;
+};
+
+func:align_out = NIL(BitsOut->:w) never fails {
+    if (w.nbits != 0i64) {
+        drop list_push(@(w.bytes), w.cur =>! uint8);
+        w.cur = 0i64;
+        w.nbits = 0i64;
+    }
+    pass NIL;
+};
+
+func:bit_count = int64(BitsOut->:w) never fails {
+    pass ((w.bytes.count * 8i64) + w.nbits);
+};
+
+func:copy_bits = NIL(BitsOut->:dst, BitsOut->:src) never fails {
+    int64:i = 0i64;
+    while (i < src.bytes.count) decreases src.bytes.count - i {
+        uint8:byte = src.bytes[i];
+        int64:b = 0i64;
+        while (b < 8i64) decreases 8i64 - b {
+            drop put_bit(dst, ((byte => int64) >> b) & 1i64);
+            b = b + 1i64;
+        }
+        i = i + 1i64;
+    }
+    int64:b = 0i64;
+    while (b < src.nbits) decreases src.nbits - b {
+        drop put_bit(dst, (src.cur >> b) & 1i64);
+        b = b + 1i64;
+    }
+    pass NIL;
+};
+
+func:bytes_of_bits = string(BitsOut->:w) {
+    buffer:blob = buffer_new(w.bytes.count);
+    int64:i = 0i64;
+    while (i < w.bytes.count) decreases w.bytes.count - i {
+        blob[i] = w.bytes[i];
+        i = i + 1i64;
+    }
+    pass (string_concat(string_from_bytes(blob.ptr, blob.len), ""));
+};
+
+func:ensure_i = NIL(List<int64>->:xs, int64:n) never fails {
+    while (xs.count < n) decreases n - xs.count {
+        drop list_push(xs, 0i64);
+    }
+    pass NIL;
+};
+
+func:len_base = int64(int64:sym) never fails {
+    if (sym <= 264i64) { pass (sym - 254i64); }
+    if (sym <= 268i64) { pass (11i64 + ((sym - 265i64) * 2i64)); }
+    if (sym <= 272i64) { pass (19i64 + ((sym - 269i64) * 4i64)); }
+    if (sym <= 276i64) { pass (35i64 + ((sym - 273i64) * 8i64)); }
+    if (sym <= 280i64) { pass (67i64 + ((sym - 277i64) * 16i64)); }
+    if (sym <= 284i64) { pass (131i64 + ((sym - 281i64) * 32i64)); }
+    pass 258i64;
+};
+
+func:len_extra = int64(int64:sym) never fails {
+    if (sym <= 264i64) { pass 0i64; }
+    if (sym <= 268i64) { pass 1i64; }
+    if (sym <= 272i64) { pass 2i64; }
+    if (sym <= 276i64) { pass 3i64; }
+    if (sym <= 280i64) { pass 4i64; }
+    if (sym <= 284i64) { pass 5i64; }
+    pass 0i64;
+};
+
+func:dist_base = int64(int64:sym) never fails {
+    if (sym <= 3i64) { pass (sym + 1i64); }
+    int64:extra = (sym - 2i64) / 2i64;
+    int64:step = 1i64;
+    int64:k = 0i64;
+    while (k < extra) decreases extra - k {
+        step = step * 2i64;
+        k = k + 1i64;
+    }
+    int64:base = (step * 2i64) + 1i64;
+    if ((sym % 2i64) == 1i64) { base = base + step; }
+    pass base;
+};
+
+func:dist_extra = int64(int64:sym) never fails {
+    if (sym <= 3i64) { pass 0i64; }
+    pass ((sym - 2i64) / 2i64);
+};
+
+func:length_sym = int64(int64:len) {
+    int64:sym = 257i64;
+    while (sym <= 285i64) decreases 286i64 - sym {
+        int64:base = raw len_base(sym);
+        int64:extra = raw len_extra(sym);
+        int64:span = 1i64;
+        int64:k = 0i64;
+        while (k < extra) decreases extra - k {
+            span = span * 2i64;
+            k = k + 1i64;
+        }
+        if (len >= base && len < (base + span)) { pass sym; }
+        if (sym == 285i64 && len == 258i64) { pass 285i64; }
+        sym = sym + 1i64;
+    }
+    pass 285i64;
+};
+
+func:dist_sym = int64(int64:dist) {
+    int64:sym = 0i64;
+    while (sym <= 29i64) decreases 30i64 - sym {
+        int64:base = dist_base(sym) ?! E9;
+        int64:extra = dist_extra(sym) ?! E9;
+        int64:span = 1i64;
+        int64:k = 0i64;
+        while (k < extra) decreases extra - k {
+            span = span * 2i64;
+            k = k + 1i64;
+        }
+        if (dist >= base && dist < (base + span)) { pass sym; }
+        sym = sym + 1i64;
+    }
+    pass 29i64;
+};
+
+func:fill_fixed_lit = NIL(List<int64>->:lens) never fails {
+    int64:i = 0i64;
+    while (i < 288i64) decreases 288i64 - i {
+        int64:len = 8i64;
+        if (i >= 144i64 && i <= 255i64) { len = 9i64; }
+        if (i >= 256i64 && i <= 279i64) { len = 7i64; }
+        if (i >= 280i64) { len = 8i64; }
+        drop list_push(lens, len);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:assign_codes = NIL(List<int64>->:lens, int64:n, List<int64>->:codes) never fails {
+    List<int64>:counts = raw list_init::<int64>(16i64);
+    drop ensure_i(@counts, 16i64);
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        int64:len = (<-lens)[i];
+        if (len > 0i64) { counts[len] = counts[len] + 1i64; }
+        i = i + 1i64;
+    }
+    List<int64>:next = raw list_init::<int64>(16i64);
+    drop ensure_i(@next, 16i64);
+    int64:code = 0i64;
+    int64:bits = 1i64;
+    while (bits <= 15i64) decreases 16i64 - bits {
+        code = (code + counts[bits - 1i64]) * 2i64;
+        next[bits] = code;
+        bits = bits + 1i64;
+    }
+    i = 0i64;
+    while (i < n) decreases n - i {
+        int64:len = (<-lens)[i];
+        if (len == 0i64) {
+            drop list_push(codes, 0i64);
+        } else {
+            drop list_push(codes, next[len]);
+            next[len] = next[len] + 1i64;
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:hash3 = int64(string:data, int64:pos) {
+    int64:b0 = data.ptr[pos] => int64;
+    int64:b1 = data.ptr[pos + 1i64] => int64;
+    int64:b2 = data.ptr[pos + 2i64] => int64;
+    pass (((b0 * 257i64) + b1) * 257i64 + b2) % 4096i64;
+};
+
+func:match_len = int64(string:data, int64:a, int64:b, int64:cap) never fails {
+    int64:n = 0i64;
+    while (n < cap) decreases cap - n {
+        if (data.ptr[a + n] != data.ptr[b + n]) { pass n; }
+        n = n + 1i64;
+    }
+    pass n;
+};
+
+struct:Match = {
+    int64:len;
+    int64:dist;
+};
+
+func:find_match = Match(string:data, int64:pos, List<int64>->:head, List<int64>->:prev) {
+    Match:best = Match{ len: 0i64, dist: 0i64 };
+    if (pos + 2i64 >= data.len) { pass best; }
+    int64:cap = data.len - pos;
+    if (cap > 258i64) { cap = 258i64; }
+    int64:cand = (<-head)[hash3(data, pos) ?! E9];
+    int64:steps = 0i64;
+    // Each trip looks at one earlier position with the same 3-byte hash.
+    while (cand >= 0i64 && steps < 48i64) unbounded {
+        int64:dist = pos - cand;
+        if (dist > 32768i64) { break; }
+        if (dist >= 1i64) {
+            int64:got = raw match_len(data, cand, pos, cap);
+            if (got > best.len) {
+                best.len = got;
+                best.dist = dist;
+                if (got == cap) { break; }
+            }
+        }
+        cand = (<-prev)[cand];
+        steps = steps + 1i64;
+    }
+    pass best;
+};
+
+func:insert_hash = NIL(string:data, int64:pos, List<int64>->:head, List<int64>->:prev) {
+    if (pos + 2i64 >= data.len) { pass NIL; }
+    int64:h = hash3(data, pos) ?! E9;
+    (<-prev)[pos] = (<-head)[h];
+    (<-head)[h] = pos;
+    pass NIL;
+};
+
+func:write_header = NIL(BitsOut->:w, bool:final, int64:kind) never fails {
+    if (final) { drop put_bit(w, 1i64); } else { drop put_bit(w, 0i64); }
+    drop put_bit(w, kind & 1i64);
+    drop put_bit(w, (kind >> 1i64) & 1i64);
+    pass NIL;
+};
+
+func:write_stored = NIL(BitsOut->:w, string:data, int64:start, int64:stop, bool:final) never fails {
+    drop write_header(w, final, 0i64);
+    drop align_out(w);
+    int64:len = stop - start;
+    drop list_push(@(w.bytes), (len & 255i64) =>! uint8);
+    drop list_push(@(w.bytes), ((len >> 8i64) & 255i64) =>! uint8);
+    int64:nlen = len ^ 65535i64;
+    drop list_push(@(w.bytes), (nlen & 255i64) =>! uint8);
+    drop list_push(@(w.bytes), ((nlen >> 8i64) & 255i64) =>! uint8);
+    int64:i = start;
+    while (i < stop) decreases stop - i {
+        drop list_push(@(w.bytes), data.ptr[i]);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:write_fixed = NIL(BitsOut->:w, List<int64>->:kinds, List<int64>->:vals, List<int64>->:dists, int64:from, int64:to, bool:final) {
+    drop write_header(w, final, 1i64);
+    List<int64>:lit_lens = raw list_init::<int64>(288i64);
+    drop fill_fixed_lit(@lit_lens);
+    List<int64>:lit_codes = raw list_init::<int64>(288i64);
+    drop assign_codes(@lit_lens, 288i64, @lit_codes);
+    List<int64>:dist_lens = raw list_init::<int64>(32i64);
+    int64:i = 0i64;
+    while (i < 32i64) decreases 32i64 - i {
+        drop list_push(@dist_lens, 5i64);
+        i = i + 1i64;
+    }
+    List<int64>:dist_codes = raw list_init::<int64>(32i64);
+    drop assign_codes(@dist_lens, 32i64, @dist_codes);
+    i = from;
+    while (i < to) decreases to - i {
+        if ((<-kinds)[i] == 0i64) {
+            int64:sym = (<-vals)[i];
+            drop put_code(w, lit_codes[sym], lit_lens[sym]);
+        } else {
+            int64:len = (<-vals)[i];
+            int64:dist = (<-dists)[i];
+            int64:lsym = length_sym(len) ?! E9;
+            drop put_code(w, lit_codes[lsym], lit_lens[lsym]);
+            int64:extra = raw len_extra(lsym);
+            int64:base = raw len_base(lsym);
+            drop put_bits(w, len - base, extra);
+            int64:dsym = dist_sym(dist) ?! E9;
+            drop put_code(w, dist_codes[dsym], dist_lens[dsym]);
+            int64:dextra = dist_extra(dsym) ?! E9;
+            int64:dbase = dist_base(dsym) ?! E9;
+            drop put_bits(w, dist - dbase, dextra);
+        }
+        i = i + 1i64;
+    }
+    drop put_code(w, lit_codes[256i64], lit_lens[256i64]);
+    pass NIL;
+};
+
+func:cl_slot = int64(int64:i) never fails {
+    if (i == 0i64) { pass 16i64; }
+    if (i == 1i64) { pass 17i64; }
+    if (i == 2i64) { pass 18i64; }
+    if (i == 3i64) { pass 0i64; }
+    if (i == 4i64) { pass 8i64; }
+    if (i == 5i64) { pass 7i64; }
+    if (i == 6i64) { pass 9i64; }
+    if (i == 7i64) { pass 6i64; }
+    if (i == 8i64) { pass 10i64; }
+    if (i == 9i64) { pass 5i64; }
+    if (i == 10i64) { pass 11i64; }
+    if (i == 11i64) { pass 4i64; }
+    if (i == 12i64) { pass 12i64; }
+    if (i == 13i64) { pass 3i64; }
+    if (i == 14i64) { pass 13i64; }
+    if (i == 15i64) { pass 2i64; }
+    if (i == 16i64) { pass 14i64; }
+    if (i == 17i64) { pass 1i64; }
+    pass 15i64;
+};
+
+func:zero_lens = NIL(List<int64>->:lens, int64:n) never fails {
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        drop list_push(lens, 0i64);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:sort_packs = NIL(List<int64>->:weights, List<int64>->:starts, List<int64>->:counts) never fails {
+    int64:n = weights.count;
+    int64:i = 1i64;
+    while (i < n) decreases n - i {
+        int64:w = (<-weights)[i];
+        int64:s = (<-starts)[i];
+        int64:c = (<-counts)[i];
+        int64:j = i;
+        while (j > 0i64 && (<-weights)[j - 1i64] > w) decreases j {
+            (<-weights)[j] = (<-weights)[j - 1i64];
+            (<-starts)[j] = (<-starts)[j - 1i64];
+            (<-counts)[j] = (<-counts)[j - 1i64];
+            j = j - 1i64;
+        }
+        (<-weights)[j] = w;
+        (<-starts)[j] = s;
+        (<-counts)[j] = c;
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:add_pack = NIL(List<int64>->:weights, List<int64>->:starts, List<int64>->:counts, List<int64>->:members, int64:weight, List<int64>->:src, int64:src_start, int64:src_count, List<int64>->:extra, int64:extra_start, int64:extra_count) never fails {
+    int64:at = members.count;
+    int64:i = 0i64;
+    while (i < src_count) decreases src_count - i {
+        drop list_push(members, (<-src)[src_start + i]);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < extra_count) decreases extra_count - i {
+        drop list_push(members, (<-extra)[extra_start + i]);
+        i = i + 1i64;
+    }
+    drop list_push(weights, weight);
+    drop list_push(starts, at);
+    drop list_push(counts, src_count + extra_count);
+    pass NIL;
+};
+
+// Length-limited Huffman lengths. Symbols with a zero frequency stay at length 0.
+func:package_lengths = NIL(List<int64>->:freq, int64:n, int64:caplen, List<int64>->:lens) never fails {
+    drop zero_lens(lens, n);
+    List<int64>:coin_w = raw list_init::<int64>(n);
+    List<int64>:coin_s = raw list_init::<int64>(n);
+    List<int64>:coin_c = raw list_init::<int64>(n);
+    List<int64>:members = raw list_init::<int64>(n);
+    int64:used = 0i64;
+    int64:only = 0i64;
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        if ((<-freq)[i] > 0i64) {
+            drop add_pack(@coin_w, @coin_s, @coin_c, @members, (<-freq)[i], freq, 0i64, 0i64, freq, 0i64, 0i64);
+            // The pack above added no symbols. Replace its member with this symbol.
+            int64:last = coin_c.count - 1i64;
+            coin_s[last] = members.count;
+            drop list_push(@members, i);
+            coin_c[last] = 1i64;
+            used = used + 1i64;
+            only = i;
+        }
+        i = i + 1i64;
+    }
+    if (used == 0i64) { pass NIL; }
+    if (used == 1i64) {
+        (<-lens)[only] = 1i64;
+        pass NIL;
+    }
+    drop sort_packs(@coin_w, @coin_s, @coin_c);
+    List<int64>:cur_w = raw list_init::<int64>(used);
+    List<int64>:cur_s = raw list_init::<int64>(used);
+    List<int64>:cur_c = raw list_init::<int64>(used);
+    i = 0i64;
+    while (i < used) decreases used - i {
+        drop list_push(@cur_w, coin_w[i]);
+        drop list_push(@cur_s, coin_s[i]);
+        drop list_push(@cur_c, coin_c[i]);
+        i = i + 1i64;
+    }
+    int64:level = 1i64;
+    while (level < caplen) decreases caplen - level {
+        List<int64>:pack_w = raw list_init::<int64>(used);
+        List<int64>:pack_s = raw list_init::<int64>(used);
+        List<int64>:pack_c = raw list_init::<int64>(used);
+        int64:pairs = cur_w.count / 2i64;
+        int64:p = 0i64;
+        while (p < pairs) decreases pairs - p {
+            int64:a = p * 2i64;
+            int64:b = a + 1i64;
+            drop add_pack(@pack_w, @pack_s, @pack_c, @members, cur_w[a] + cur_w[b], @members, cur_s[a], cur_c[a], @members, cur_s[b], cur_c[b]);
+            p = p + 1i64;
+        }
+        List<int64>:next_w = raw list_init::<int64>(used * 2i64);
+        List<int64>:next_s = raw list_init::<int64>(used * 2i64);
+        List<int64>:next_c = raw list_init::<int64>(used * 2i64);
+        int64:ia = 0i64;
+        int64:ib = 0i64;
+        while (ia < pack_w.count || ib < coin_w.count) unbounded {
+            bool:take_pack = false;
+            if (ib >= coin_w.count) { take_pack = true; }
+            else if (ia < pack_w.count && pack_w[ia] <= coin_w[ib]) { take_pack = true; }
+            if (take_pack) {
+                drop list_push(@next_w, pack_w[ia]);
+                drop list_push(@next_s, pack_s[ia]);
+                drop list_push(@next_c, pack_c[ia]);
+                ia = ia + 1i64;
+            } else {
+                drop list_push(@next_w, coin_w[ib]);
+                drop list_push(@next_s, coin_s[ib]);
+                drop list_push(@next_c, coin_c[ib]);
+                ib = ib + 1i64;
+            }
+        }
+        cur_w = move(next_w);
+        cur_s = move(next_s);
+        cur_c = move(next_c);
+        level = level + 1i64;
+    }
+    int64:take = (used * 2i64) - 2i64;
+    i = 0i64;
+    while (i < take) decreases take - i {
+        int64:k = 0i64;
+        while (k < cur_c[i]) decreases cur_c[i] - k {
+            int64:sym = members[cur_s[i] + k];
+            (<-lens)[sym] = (<-lens)[sym] + 1i64;
+            k = k + 1i64;
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:push_rle = NIL(List<int64>->:seq, List<int64>->:syms, List<int64>->:extra, List<int64>->:bits) never fails {
+    int64:i = 0i64;
+    int64:n = seq.count;
+    while (i < n) decreases n - i {
+        int64:val = (<-seq)[i];
+        int64:run = 1i64;
+        while ((i + run) < n && (<-seq)[i + run] == val) decreases n - (i + run) {
+            run = run + 1i64;
+        }
+        if (val == 0i64) {
+            int64:left = run;
+            while (left >= 11i64) unbounded {
+                int64:chunk = left;
+                if (chunk > 138i64) { chunk = 138i64; }
+                drop list_push(syms, 18i64);
+                drop list_push(extra, chunk - 11i64);
+                drop list_push(bits, 7i64);
+                left = left - chunk;
+            }
+            if (left >= 3i64) {
+                drop list_push(syms, 17i64);
+                drop list_push(extra, left - 3i64);
+                drop list_push(bits, 3i64);
+                left = 0i64;
+            }
+            while (left > 0i64) decreases left {
+                drop list_push(syms, 0i64);
+                drop list_push(extra, 0i64);
+                drop list_push(bits, 0i64);
+                left = left - 1i64;
+            }
+        } else {
+            drop list_push(syms, val);
+            drop list_push(extra, 0i64);
+            drop list_push(bits, 0i64);
+            int64:left = run - 1i64;
+            while (left >= 3i64) unbounded {
+                int64:chunk = left;
+                if (chunk > 6i64) { chunk = 6i64; }
+                drop list_push(syms, 16i64);
+                drop list_push(extra, chunk - 3i64);
+                drop list_push(bits, 2i64);
+                left = left - chunk;
+            }
+            while (left > 0i64) decreases left {
+                drop list_push(syms, val);
+                drop list_push(extra, 0i64);
+                drop list_push(bits, 0i64);
+                left = left - 1i64;
+            }
+        }
+        i = i + run;
+    }
+    pass NIL;
+};
+
+func:write_dynamic = NIL(BitsOut->:w, List<int64>->:kinds, List<int64>->:vals, List<int64>->:dists, int64:from, int64:to, bool:final) {
+    drop write_header(w, final, 2i64);
+    List<int64>:lit_freq = raw list_init::<int64>(288i64);
+    List<int64>:dist_freq = raw list_init::<int64>(30i64);
+    drop zero_lens(@lit_freq, 288i64);
+    drop zero_lens(@dist_freq, 30i64);
+    lit_freq[256i64] = 1i64;
+    int64:i = from;
+    while (i < to) decreases to - i {
+        if ((<-kinds)[i] == 0i64) {
+            int64:sym = (<-vals)[i];
+            lit_freq[sym] = lit_freq[sym] + 1i64;
+        } else {
+            int64:lsym = length_sym((<-vals)[i]) ?! E9;
+            lit_freq[lsym] = lit_freq[lsym] + 1i64;
+            int64:dsym = dist_sym((<-dists)[i]) ?! E9;
+            dist_freq[dsym] = dist_freq[dsym] + 1i64;
+        }
+        i = i + 1i64;
+    }
+    bool:any_dist = false;
+    i = 0i64;
+    while (i < 30i64) decreases 30i64 - i {
+        if (dist_freq[i] > 0i64) { any_dist = true; }
+        i = i + 1i64;
+    }
+    if (!any_dist) { dist_freq[0i64] = 1i64; }
+    List<int64>:lit_lens = raw list_init::<int64>(288i64);
+    List<int64>:dist_lens = raw list_init::<int64>(30i64);
+    drop package_lengths(@lit_freq, 288i64, 15i64, @lit_lens);
+    drop package_lengths(@dist_freq, 30i64, 15i64, @dist_lens);
+    List<int64>:lit_codes = raw list_init::<int64>(288i64);
+    List<int64>:dist_codes = raw list_init::<int64>(30i64);
+    drop assign_codes(@lit_lens, 288i64, @lit_codes);
+    drop assign_codes(@dist_lens, 30i64, @dist_codes);
+
+    int64:nlit = 257i64;
+    i = 287i64;
+    while (i >= 257i64) decreases i - 256i64 {
+        if (lit_lens[i] != 0i64) {
+            nlit = i + 1i64;
+            break;
+        }
+        i = i - 1i64;
+    }
+    int64:ndist = 1i64;
+    i = 29i64;
+    while (i >= 1i64) decreases i {
+        if (dist_lens[i] != 0i64) {
+            ndist = i + 1i64;
+            break;
+        }
+        if (i == 1i64) { break; }
+        i = i - 1i64;
+    }
+    List<int64>:seq = raw list_init::<int64>(nlit + ndist);
+    i = 0i64;
+    while (i < nlit) decreases nlit - i {
+        drop list_push(@seq, lit_lens[i]);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < ndist) decreases ndist - i {
+        drop list_push(@seq, dist_lens[i]);
+        i = i + 1i64;
+    }
+    List<int64>:cl_syms = raw list_init::<int64>(64i64);
+    List<int64>:cl_extra = raw list_init::<int64>(64i64);
+    List<int64>:cl_bits = raw list_init::<int64>(64i64);
+    drop push_rle(@seq, @cl_syms, @cl_extra, @cl_bits);
+    List<int64>:cl_freq = raw list_init::<int64>(19i64);
+    drop zero_lens(@cl_freq, 19i64);
+    i = 0i64;
+    while (i < cl_syms.count) decreases cl_syms.count - i {
+        int64:sym = cl_syms[i];
+        cl_freq[sym] = cl_freq[sym] + 1i64;
+        i = i + 1i64;
+    }
+    List<int64>:cl_lens = raw list_init::<int64>(19i64);
+    drop package_lengths(@cl_freq, 19i64, 7i64, @cl_lens);
+    List<int64>:cl_codes = raw list_init::<int64>(19i64);
+    drop assign_codes(@cl_lens, 19i64, @cl_codes);
+    int64:ncode = 4i64;
+    i = 18i64;
+    while (i >= 4i64) decreases i - 3i64 {
+        int64:slot = raw cl_slot(i);
+        if (cl_lens[slot] != 0i64) {
+            ncode = i + 1i64;
+            break;
+        }
+        i = i - 1i64;
+    }
+    drop put_bits(w, nlit - 257i64, 5i64);
+    drop put_bits(w, ndist - 1i64, 5i64);
+    drop put_bits(w, ncode - 4i64, 4i64);
+    i = 0i64;
+    while (i < ncode) decreases ncode - i {
+        drop put_bits(w, cl_lens[raw cl_slot(i)], 3i64);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < cl_syms.count) decreases cl_syms.count - i {
+        int64:sym = cl_syms[i];
+        drop put_code(w, cl_codes[sym], cl_lens[sym]);
+        if (cl_bits[i] > 0i64) { drop put_bits(w, cl_extra[i], cl_bits[i]); }
+        i = i + 1i64;
+    }
+    i = from;
+    while (i < to) decreases to - i {
+        if ((<-kinds)[i] == 0i64) {
+            int64:sym = (<-vals)[i];
+            drop put_code(w, lit_codes[sym], lit_lens[sym]);
+        } else {
+            int64:len = (<-vals)[i];
+            int64:dist = (<-dists)[i];
+            int64:lsym = length_sym(len) ?! E9;
+            drop put_code(w, lit_codes[lsym], lit_lens[lsym]);
+            drop put_bits(w, len - (raw len_base(lsym)), raw len_extra(lsym));
+            int64:dsym = dist_sym(dist) ?! E9;
+            drop put_code(w, dist_codes[dsym], dist_lens[dsym]);
+            drop put_bits(w, dist - (dist_base(dsym) ?! E9), dist_extra(dsym) ?! E9);
+        }
+        i = i + 1i64;
+    }
+    drop put_code(w, lit_codes[256i64], lit_lens[256i64]);
+    pass NIL;
+};
+
+func:pad_bits = int64(int64:used) never fails {
+    int64:rem = used % 8i64;
+    if (rem == 0i64) { pass 0i64; }
+    pass (8i64 - rem);
+};
+
+func:emit_block = NIL(BitsOut->:out, string:data, List<int64>->:kinds, List<int64>->:vals, List<int64>->:dists, int64:sym_from, int64:sym_to, int64:start, int64:stop, bool:final) {
+    BitsOut:stored = raw out_new();
+    drop write_stored(@stored, data, start, stop, final);
+    BitsOut:huff = raw out_new();
+    relay write_fixed(@huff, kinds, vals, dists, sym_from, sym_to, final);
+    BitsOut:dyna = raw out_new();
+    relay write_dynamic(@dyna, kinds, vals, dists, sym_from, sym_to, final);
+    // Stored length bytes start on a byte boundary of the real stream, so the
+    // stored cost includes the padding this writer still needs.
+    int64:stored_bits = (raw bit_count(@stored)) + (raw pad_bits(out.nbits + 3i64));
+    int64:huff_bits = raw bit_count(@huff);
+    int64:dyna_bits = raw bit_count(@dyna);
+    if (final) {
+        stored_bits = stored_bits + (raw pad_bits(out.nbits + stored_bits));
+        huff_bits = huff_bits + (raw pad_bits(out.nbits + huff_bits));
+        dyna_bits = dyna_bits + (raw pad_bits(out.nbits + dyna_bits));
+    }
+    int64:choice = 0i64;
+    int64:best = stored_bits;
+    if (huff_bits < best) {
+        best = huff_bits;
+        choice = 1i64;
+    }
+    if (dyna_bits < best) { choice = 2i64; }
+    if (choice == 0i64) {
+        drop write_stored(out, data, start, stop, final);
+    } else if (choice == 1i64) {
+        drop copy_bits(out, @huff);
+    } else {
+        drop copy_bits(out, @dyna);
+    }
+    pass NIL;
+};
+
+// Compress the whole input to raw DEFLATE. Empty input is one final stored block.
+
+pub func:deflate_raw = string(string:data) {
+    BitsOut:out = raw out_new();
+    if (data.len == 0i64) {
+        drop write_stored(@out, data, 0i64, 0i64, true);
+        pass (bytes_of_bits(@out) ?! E9);
+    }
+
+    List<int64>:head = raw list_init::<int64>(4096i64);
+    int64:i = 0i64;
+    while (i < 4096i64) decreases 4096i64 - i {
+        drop list_push(@head, 0i64 - 1i64);
+        i = i + 1i64;
+    }
+    List<int64>:prev = raw list_init::<int64>(data.len);
+    i = 0i64;
+    while (i < data.len) decreases data.len - i {
+        drop list_push(@prev, 0i64 - 1i64);
+        i = i + 1i64;
+    }
+
+    List<int64>:kinds = raw list_init::<int64>(64i64);
+    List<int64>:vals = raw list_init::<int64>(64i64);
+    List<int64>:dists = raw list_init::<int64>(64i64);
+
+    int64:pos = 0i64;
+    int64:block_start = 0i64;
+    int64:sym_from = 0i64;
+    // Each trip emits one literal or one match, then may close a block.
+    while (pos < data.len) unbounded {
+        Match:got = find_match(data, pos, @head, @prev) ?! E9;
+        if (got.len >= 3i64) {
+            drop list_push(@kinds, 1i64);
+            drop list_push(@vals, got.len);
+            drop list_push(@dists, got.dist);
+            int64:k = 0i64;
+            while (k < got.len) decreases got.len - k {
+                relay insert_hash(data, pos + k, @head, @prev);
+                k = k + 1i64;
+            }
+            pos = pos + got.len;
+        } else {
+            drop list_push(@kinds, 0i64);
+            drop list_push(@vals, data.ptr[pos] => int64);
+            drop list_push(@dists, 0i64);
+            relay insert_hash(data, pos, @head, @prev);
+            pos = pos + 1i64;
+        }
+        bool:last = pos == data.len;
+        if (last || (pos - block_start) >= 32768i64) {
+            relay emit_block(@out, data, @kinds, @vals, @dists, sym_from, kinds.count, block_start, pos, last);
+            block_start = pos;
+            sym_from = kinds.count;
+        }
+    }
+    drop align_out(@out);
+    pass (bytes_of_bits(@out) ?! E9);
+};

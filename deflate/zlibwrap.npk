@@ -1,0 +1,80 @@
+mod:zlibwrap;
+use "./checksum.npk".*;
+use "./inflate.npk".*;
+use "./compress.npk".*;
+
+error:E9;
+error:BadZlib;
+
+// RFC 1950. The last four bytes are the Adler-32 of the inflated bytes,
+// most significant byte first. A preset dictionary is refused.
+
+pub func:inflate_zlib = NIL(string:data, List<uint8>->:out) {
+    if (data.len < 2i64) { fail Truncated; }
+    int64:cmf = data.ptr[0i64] => int64;
+    int64:flg = data.ptr[1i64] => int64;
+    int64:method = cmf & 15i64;
+    int64:cinfo = cmf >> 4i64;
+    if (method != 8i64 || cinfo > 7i64) { fail BadZlib; }
+    if (((cmf * 256i64) + flg) % 31i64 != 0i64) { fail BadZlib; }
+    if ((flg & 32i64) != 0i64) { fail BadZlib; }
+
+    int64:body_len = data.len - 2i64;
+    string:body = "";
+    int64:i = 0i64;
+    // Bytes after the header. The Adler-32 starts where the raw stream ends.
+    while (i < body_len) decreases body_len - i {
+        int64:at = i + 2i64;
+        buffer:one = buffer_new(1i64);
+        one[0i64] = data.ptr[at];
+        body = string_concat(body, string_from_bytes(one.ptr, one.len));
+        i = i + 1i64;
+    }
+
+    Result<int64>:decoded = inflate_raw_used(body, out);
+    if (decoded.is_error) {
+        if (decoded.err == Truncated) { fail Truncated; }
+        fail BadZlib;
+    }
+    int64:used = decoded.value;
+    if (body.len < used + 4i64) { fail Truncated; }
+
+    string:plain = bytes_of_local(out) ?! E9;
+    uint32:got = adler32(plain) ?! E9;
+    int64:a0 = body.ptr[used] => int64;
+    int64:a1 = body.ptr[used + 1i64] => int64;
+    int64:a2 = body.ptr[used + 2i64] => int64;
+    int64:a3 = body.ptr[used + 3i64] => int64;
+    uint32:want = ((((a0 << 8i64) | a1) << 8i64) | a2) =>! uint32;
+    want = (want << 8u32) | (a3 =>! uint32);
+    if (got != want) { fail BadZlib; }
+    pass NIL;
+};
+
+// RFC 1950 wrapper. CMF 0x78, FLG 0x01, then the raw stream, then Adler-32
+// most significant byte first.
+
+pub func:deflate_zlib = string(string:data) {
+    string:body = deflate_raw(data) ?! E9;
+    uint32:adler = adler32(data) ?! E9;
+    buffer:head = buffer_new(2i64);
+    head[0i64] = 120u8;
+    head[1i64] = 1u8;
+    string:out = string_concat(string_from_bytes(head.ptr, head.len), body);
+    buffer:tail = buffer_new(4i64);
+    tail[0i64] = ((adler >> 24u32) & 255u32) =>! uint8;
+    tail[1i64] = ((adler >> 16u32) & 255u32) =>! uint8;
+    tail[2i64] = ((adler >> 8u32) & 255u32) =>! uint8;
+    tail[3i64] = (adler & 255u32) =>! uint8;
+    pass (string_concat(out, string_from_bytes(tail.ptr, tail.len)));
+};
+
+func:bytes_of_local = string(List<uint8>->:out) {
+    buffer:blob = buffer_new(out.count);
+    int64:i = 0i64;
+    while (i < out.count) decreases out.count - i {
+        blob[i] = (<-out)[i];
+        i = i + 1i64;
+    }
+    pass (string_concat(string_from_bytes(blob.ptr, blob.len), ""));
+};

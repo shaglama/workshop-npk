@@ -1,0 +1,901 @@
+mod:inflate;
+
+error:E9;
+error:BadDeflate;
+error:Truncated;
+error:NeedMore;
+
+// The default output cap: a stream decoded through the plain entry points
+// (inflate_raw, inflate_raw_used, inflate_chunked, inflate_zlib) may not grow
+// past this many output bytes. The _cap entry points take the limit from the
+// caller instead; the cap is a maximum output size, and a stream that would
+// grow past it is refused with BadDeflate, exactly as the fixed cap was.
+func:default_cap = int64() never fails {
+    pass 1048576i64;
+};
+
+// Bit reader over a raw DEFLATE stream. Data bits come out least-significant
+// first. Huffman codes are read most-significant bit first, as RFC 1951 says.
+// `bit` is the next bit index inside the byte at `pos`.
+
+struct:Bits = {
+    string:data;
+    int64:pos;
+    int64:bit;
+    bool:eof;
+};
+
+func:read_bit = uint8(Bits->:b) {
+    if (b.pos >= b.data.len) {
+        if (b.eof) { fail Truncated; }
+        fail NeedMore;
+    }
+    uint8:cur = b.data.ptr[b.pos];
+    uint8:shift = b.bit =>! uint8;
+    uint8:one = (cur >> shift) & 1u8;
+    b.bit = b.bit + 1i64;
+    if (b.bit == 8i64) {
+        b.bit = 0i64;
+        b.pos = b.pos + 1i64;
+    }
+    pass one;
+};
+
+func:read_bits = int64(Bits->:b, int64:count) {
+    int64:value = 0i64;
+    int64:i = 0i64;
+    while (i < count) decreases count - i {
+        int64:bit = (relay read_bit(b)) => int64;
+        value = value | (bit << i);
+        i = i + 1i64;
+    }
+    pass value;
+};
+
+func:align = NIL(Bits->:b) {
+    if (b.bit != 0i64) {
+        b.bit = 0i64;
+        b.pos = b.pos + 1i64;
+    }
+    pass NIL;
+};
+
+func:read_byte = uint8(Bits->:b) {
+    if (b.pos >= b.data.len) {
+        if (b.eof) { fail Truncated; }
+        fail NeedMore;
+    }
+    uint8:v = b.data.ptr[b.pos];
+    b.pos = b.pos + 1i64;
+    pass v;
+};
+
+func:read_u16 = int64(Bits->:b) {
+    int64:lo = (relay read_byte(b)) => int64;
+    int64:hi = (relay read_byte(b)) => int64;
+    pass (lo | (hi << 8i64));
+};
+
+func:ensure = NIL(List<int64>->:xs, int64:n) never fails {
+    while (xs.count < n) decreases n - xs.count {
+        drop list_push(xs, 0i64);
+    }
+    pass NIL;
+};
+
+func:zero_list = NIL(List<int64>->:xs, int64:n) never fails {
+    drop ensure(xs, n);
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        (<-xs)[i] = 0i64;
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+// Canonical Huffman tables. counts[len] is the number of codes of that length.
+// counts[0] is the number of symbols with no code. symbols holds those symbols
+// in length order, then symbol order. used is how many symbols were stored.
+// The return value is the unused code space: 0 for a complete code, positive
+// for an incomplete code. An over-subscribed code is refused here. No codes at
+// all returns 0, matching puff and zlib, and a later decode fails if a symbol
+// is needed.
+
+func:build_tree = int64(List<uint8>->:lens, int64:n, List<int64>->:counts, List<int64>->:symbols, List<int64>->:used) {
+    drop zero_list(counts, 16i64);
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        int64:len = (<-lens)[i] => int64;
+        if (len > 15i64) { fail BadDeflate; }
+        if (len > 0i64) { (<-counts)[len] = (<-counts)[len] + 1i64; }
+        else { (<-counts)[0i64] = (<-counts)[0i64] + 1i64; }
+        i = i + 1i64;
+    }
+    if ((<-counts)[0i64] == n) {
+        drop ensure(used, 1i64);
+        (<-used)[0i64] = 0i64;
+        pass 0i64;
+    }
+    int64:left = 1i64;
+    int64:len = 1i64;
+    while (len <= 15i64) decreases 16i64 - len {
+        left = left * 2i64;
+        left = left - (<-counts)[len];
+        if (left < 0i64) { fail BadDeflate; }
+        len = len + 1i64;
+    }
+    List<int64>:offs = raw list_init::<int64>(16i64);
+    drop ensure(@offs, 16i64);
+    int64:next = 0i64;
+    len = 1i64;
+    while (len <= 15i64) decreases 16i64 - len {
+        offs[len] = next;
+        next = next + (<-counts)[len];
+        len = len + 1i64;
+    }
+    drop ensure(symbols, next);
+    i = 0i64;
+    while (i < n) decreases n - i {
+        int64:sym_len = (<-lens)[i] => int64;
+        if (sym_len > 0i64) {
+            int64:at = offs[sym_len];
+            (<-symbols)[at] = i;
+            offs[sym_len] = at + 1i64;
+        }
+        i = i + 1i64;
+    }
+    drop ensure(used, 1i64);
+    (<-used)[0i64] = next;
+    pass left;
+};
+
+func:decode_sym = int64(Bits->:b, List<int64>->:counts, List<int64>->:symbols) {
+    int64:code = 0i64;
+    int64:first = 0i64;
+    int64:index = 0i64;
+    int64:len = 1i64;
+    while (len <= 15i64) decreases 16i64 - len {
+        int64:bit = (relay read_bit(b)) => int64;
+        code = (code << 1i64) | bit;
+        int64:count = (<-counts)[len];
+        if ((code - first) < count) {
+            pass (<-symbols)[index + (code - first)];
+        }
+        index = index + count;
+        first = (first + count) << 1i64;
+        len = len + 1i64;
+    }
+    fail BadDeflate;
+};
+
+func:len_base = int64(int64:sym) never fails {
+    if (sym <= 264i64) { pass (sym - 254i64); }
+    if (sym <= 268i64) { pass (11i64 + ((sym - 265i64) * 2i64)); }
+    if (sym <= 272i64) { pass (19i64 + ((sym - 269i64) * 4i64)); }
+    if (sym <= 276i64) { pass (35i64 + ((sym - 273i64) * 8i64)); }
+    if (sym <= 280i64) { pass (67i64 + ((sym - 277i64) * 16i64)); }
+    if (sym <= 284i64) { pass (131i64 + ((sym - 281i64) * 32i64)); }
+    pass 258i64;
+};
+
+func:len_extra = int64(int64:sym) never fails {
+    if (sym <= 264i64) { pass 0i64; }
+    if (sym <= 268i64) { pass 1i64; }
+    if (sym <= 272i64) { pass 2i64; }
+    if (sym <= 276i64) { pass 3i64; }
+    if (sym <= 280i64) { pass 4i64; }
+    if (sym <= 284i64) { pass 5i64; }
+    pass 0i64;
+};
+
+func:dist_base = int64(int64:sym) never fails {
+    if (sym <= 3i64) { pass (sym + 1i64); }
+    int64:extra = (sym - 2i64) / 2i64;
+    int64:step = 1i64;
+    int64:k = 0i64;
+    while (k < extra) decreases extra - k {
+        step = step * 2i64;
+        k = k + 1i64;
+    }
+    int64:base = (step * 2i64) + 1i64;
+    if ((sym % 2i64) == 1i64) { base = base + step; }
+    pass base;
+};
+
+func:dist_extra = int64(int64:sym) never fails {
+    if (sym <= 3i64) { pass 0i64; }
+    pass ((sym - 2i64) / 2i64);
+};
+
+func:copy_match = NIL(List<uint8>->:out, int64:dist, int64:len, int64:cap) {
+    if (dist < 1i64 || dist > out.count) { fail BadDeflate; }
+    int64:i = 0i64;
+    while (i < len) decreases len - i {
+        if (out.count >= cap) { fail BadDeflate; }
+        int64:at = out.count - dist;
+        uint8:byte = (<-out)[at];
+        drop list_push(out, byte);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:inflate_codes = NIL(Bits->:bits, List<uint8>->:out, List<int64>->:lit_counts, List<int64>->:lit_syms, List<int64>->:dist_counts, List<int64>->:dist_syms, int64:cap) {
+    bool:done = false;
+    // Each trip decodes one literal or one length/distance pair. A fault returns.
+    while (!done) unbounded {
+        int64:sym = relay decode_sym(bits, lit_counts, lit_syms);
+        if (sym < 256i64) {
+            if (out.count >= cap) { fail BadDeflate; }
+            drop list_push(out, sym =>! uint8);
+        } else if (sym == 256i64) {
+            done = true;
+        } else {
+            if (sym > 285i64) { fail BadDeflate; }
+            int64:len = (raw len_base(sym)) + (relay read_bits(bits, raw len_extra(sym)));
+            int64:dsym = relay decode_sym(bits, dist_counts, dist_syms);
+            if (dsym > 29i64) { fail BadDeflate; }
+            int64:dist = (dist_base(dsym) ?! E9) + (relay read_bits(bits, dist_extra(dsym) ?! E9));
+            relay copy_match(out, dist, len, cap);
+        }
+    }
+    pass NIL;
+};
+
+func:fill_fixed = NIL(List<uint8>->:lit, List<uint8>->:dist) never fails {
+    int64:i = 0i64;
+    while (i < 288i64) decreases 288i64 - i {
+        uint8:len = 8u8;
+        if (i >= 144i64 && i <= 255i64) { len = 9u8; }
+        if (i >= 256i64 && i <= 279i64) { len = 7u8; }
+        if (i >= 280i64) { len = 8u8; }
+        drop list_push(lit, len);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < 32i64) decreases 32i64 - i {
+        drop list_push(dist, 5u8);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:order_at = int64(int64:i) never fails {
+    if (i == 0i64) { pass 16i64; }
+    if (i == 1i64) { pass 17i64; }
+    if (i == 2i64) { pass 18i64; }
+    if (i == 3i64) { pass 0i64; }
+    if (i == 4i64) { pass 8i64; }
+    if (i == 5i64) { pass 7i64; }
+    if (i == 6i64) { pass 9i64; }
+    if (i == 7i64) { pass 6i64; }
+    if (i == 8i64) { pass 10i64; }
+    if (i == 9i64) { pass 5i64; }
+    if (i == 10i64) { pass 11i64; }
+    if (i == 11i64) { pass 4i64; }
+    if (i == 12i64) { pass 12i64; }
+    if (i == 13i64) { pass 3i64; }
+    if (i == 14i64) { pass 13i64; }
+    if (i == 15i64) { pass 2i64; }
+    if (i == 16i64) { pass 14i64; }
+    if (i == 17i64) { pass 1i64; }
+    pass 15i64;
+};
+
+func:read_dynamic = NIL(Bits->:bits, List<uint8>->:lit, List<uint8>->:dist) {
+    int64:nlit = (relay read_bits(bits, 5i64)) + 257i64;
+    int64:ndist = (relay read_bits(bits, 5i64)) + 1i64;
+    int64:ncode = (relay read_bits(bits, 4i64)) + 4i64;
+    if (nlit > 286i64 || ndist > 30i64) { fail BadDeflate; }
+    List<uint8>:clen = raw list_init::<uint8>(19i64);
+    int64:i = 0i64;
+    while (i < 19i64) decreases 19i64 - i {
+        drop list_push(@clen, 0u8);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < ncode) decreases ncode - i {
+        int64:slot = raw order_at(i);
+        clen[slot] = (relay read_bits(bits, 3i64)) =>! uint8;
+        i = i + 1i64;
+    }
+    List<int64>:ccounts = raw list_init::<int64>(16i64);
+    List<int64>:csyms = raw list_init::<int64>(19i64);
+    List<int64>:cused = raw list_init::<int64>(1i64);
+    int64:cl_left = relay build_tree(@clen, 19i64, @ccounts, @csyms, @cused);
+    if (cl_left != 0i64) { fail BadDeflate; }
+
+    int64:total = nlit + ndist;
+    List<uint8>:lens = raw list_init::<uint8>(total);
+    int64:filled = 0i64;
+    int64:prev = 0i64 - 1i64;
+    // Each trip stores one code length or one repeat. A fault returns.
+    while (filled < total) unbounded {
+        int64:sym = relay decode_sym(bits, @ccounts, @csyms);
+        if (sym <= 15i64) {
+            drop list_push(@lens, sym =>! uint8);
+            prev = sym;
+            filled = filled + 1i64;
+        } else if (sym == 16i64) {
+            if (prev < 0i64) { fail BadDeflate; }
+            int64:rep = 3i64 + (relay read_bits(bits, 2i64));
+            if (filled + rep > total) { fail BadDeflate; }
+            int64:k = 0i64;
+            while (k < rep) decreases rep - k {
+                drop list_push(@lens, prev =>! uint8);
+                k = k + 1i64;
+            }
+            filled = filled + rep;
+        } else if (sym == 17i64) {
+            int64:rep = 3i64 + (relay read_bits(bits, 3i64));
+            if (filled + rep > total) { fail BadDeflate; }
+            int64:k = 0i64;
+            while (k < rep) decreases rep - k {
+                drop list_push(@lens, 0u8);
+                k = k + 1i64;
+            }
+            filled = filled + rep;
+            prev = 0i64;
+        } else if (sym == 18i64) {
+            int64:rep = 11i64 + (relay read_bits(bits, 7i64));
+            if (filled + rep > total) { fail BadDeflate; }
+            int64:k = 0i64;
+            while (k < rep) decreases rep - k {
+                drop list_push(@lens, 0u8);
+                k = k + 1i64;
+            }
+            filled = filled + rep;
+            prev = 0i64;
+        } else {
+            fail BadDeflate;
+        }
+    }
+    i = 0i64;
+    while (i < nlit) decreases nlit - i {
+        drop list_push(lit, lens[i]);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < ndist) decreases ndist - i {
+        drop list_push(dist, lens[nlit + i]);
+        i = i + 1i64;
+    }
+    if ((<-lit)[256i64] == 0u8) { fail BadDeflate; }
+    pass NIL;
+};
+
+func:inflate_huff = NIL(Bits->:bits, List<uint8>->:out, bool:dynamic, int64:cap) {
+    List<uint8>:lit = raw list_init::<uint8>(288i64);
+    List<uint8>:dist = raw list_init::<uint8>(32i64);
+    if (dynamic) {
+        relay read_dynamic(bits, @lit, @dist);
+    } else {
+        drop fill_fixed(@lit, @dist);
+    }
+    List<int64>:lit_counts = raw list_init::<int64>(16i64);
+    List<int64>:lit_syms = raw list_init::<int64>(288i64);
+    List<int64>:lit_used = raw list_init::<int64>(1i64);
+    List<int64>:dist_counts = raw list_init::<int64>(16i64);
+    List<int64>:dist_syms = raw list_init::<int64>(32i64);
+    List<int64>:dist_used = raw list_init::<int64>(1i64);
+    int64:lit_left = relay build_tree(@lit, lit.count, @lit_counts, @lit_syms, @lit_used);
+    if (lit_left > 0i64 && lit.count != (lit_counts[0i64] + lit_counts[1i64])) { fail BadDeflate; }
+    int64:dist_left = relay build_tree(@dist, dist.count, @dist_counts, @dist_syms, @dist_used);
+    if (dist_left > 0i64 && dist.count != (dist_counts[0i64] + dist_counts[1i64])) { fail BadDeflate; }
+    relay inflate_codes(bits, out, @lit_counts, @lit_syms, @dist_counts, @dist_syms, cap);
+    pass NIL;
+};
+
+func:inflate_one_stored = NIL(Bits->:bits, List<uint8>->:out, int64:cap) {
+    relay align(bits);
+    int64:len = relay read_u16(bits);
+    int64:nlen = relay read_u16(bits);
+    if ((len ^ nlen) != 65535i64) { fail BadDeflate; }
+    int64:i = 0i64;
+    while (i < len) decreases len - i {
+        uint8:byte = relay read_byte(bits);
+        if (out.count >= cap) { fail BadDeflate; }
+        drop list_push(out, byte);
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+// Raw DEFLATE. A final block ends the stream. Bytes after that block are left
+// unread, which is what zlib raw inflate does.
+
+func:consumed_of = int64(Bits->:bits) never fails {
+    if (bits.bit == 0i64) { pass bits.pos; }
+    pass (bits.pos + 1i64);
+};
+
+func:inflate_blocks = NIL(Bits->:bits, List<uint8>->:out, int64:cap) {
+    bool:done = false;
+    // Each trip consumes one block. A fault returns.
+    while (!done) unbounded {
+        uint8:final = relay read_bit(bits);
+        uint8:t0 = relay read_bit(bits);
+        uint8:t1 = relay read_bit(bits);
+        int64:kind = (t0 => int64) | ((t1 => int64) << 1i64);
+        if (kind == 0i64) {
+            relay inflate_one_stored(bits, out, cap);
+        } else if (kind == 1i64) {
+            relay inflate_huff(bits, out, false, cap);
+        } else if (kind == 2i64) {
+            relay inflate_huff(bits, out, true, cap);
+        } else {
+            fail BadDeflate;
+        }
+        if (final != 0u8) { done = true; }
+    }
+    pass NIL;
+};
+
+// Raw DEFLATE. A final block ends the stream. Bytes after that block are left
+// unread, which is what zlib raw inflate does.
+
+pub func:inflate_raw = NIL(string:data, List<uint8>->:out) {
+    discard (relay inflate_raw_used(data, out));
+    pass NIL;
+};
+
+pub func:inflate_raw_used = int64(string:data, List<uint8>->:out) {
+    pass (relay inflate_raw_used_cap(data, out, raw default_cap()));
+};
+
+// Raw DEFLATE with a caller-supplied output cap, for streams whose plaintext
+// is legitimately larger than the default cap (a PNG image's scanlines, say).
+// Behaviour is otherwise identical to inflate_raw_used: the same refusals,
+// and the return value is still the number of input bytes the stream used.
+pub func:inflate_raw_cap = NIL(string:data, List<uint8>->:out, int64:cap) {
+    discard (relay inflate_raw_used_cap(data, out, cap));
+    pass NIL;
+};
+
+pub func:inflate_raw_used_cap = int64(string:data, List<uint8>->:out, int64:cap) {
+    Bits:bits = Bits{ data: data.clone() ?! E9, pos: 0i64, bit: 0i64, eof: true };
+    relay inflate_blocks(@bits, out, cap);
+    pass (raw consumed_of(@bits));
+};
+
+func:slice_bytes = string(string:data, int64:start, int64:stop) {
+    buffer:blob = buffer_new(stop - start);
+    int64:i = 0i64;
+    while (i < blob.len) decreases blob.len - i {
+        blob[i] = data.ptr[start + i];
+        i = i + 1i64;
+    }
+    pass (string_concat(string_from_bytes(blob.ptr, blob.len), ""));
+};
+
+// ---- Incremental inflate -------------------------------------------------
+//
+// An Inflater decodes one raw DEFLATE stream fed in pieces. inflater_feed
+// appends a piece and decodes as far as the bytes allow, then returns
+// whether the stream is finished. Everything the decoder needs to resume
+// lives in the struct: the bit position, the block phase, the current
+// block's Huffman tables, and the half-read dynamic header. The caller's
+// output list doubles as the window for distance copies, so it must not be
+// touched between feeds.
+//
+// Work is never redone. Each feed decodes whole units (a block header, a
+// stored run, one Huffman symbol, one code-length symbol); if the bytes
+// run out in the middle of a unit, the bit position rolls back to the
+// unit's start and the unit is decoded again whole when more bytes
+// arrive. At most one unit of work repeats per feed, however small the
+// pieces are — unlike the old chunked decoder, which reparsed the whole
+// stream from byte 0 for every piece.
+//
+// The `final` argument to inflater_feed says no more pieces are coming:
+// a stream still unfinished then fails Truncated instead of waiting.
+// Feeding after the stream has finished returns true at once and ignores
+// the piece; bytes past the end of the stream are left unread, as in
+// one-shot inflate. inflater_used reports how many of the fed bytes the
+// stream consumed, and is meaningful once the stream is finished.
+
+pub struct:Inflater = {
+    List<uint8>:data;
+    int64:pos;
+    int64:bit;
+    bool:finished;
+    bool:final_seen;
+    int64:cap;
+    int64:phase;
+    bool:bfinal;
+    int64:stored_left;
+    List<int64>:lit_counts;
+    List<int64>:lit_syms;
+    List<int64>:dist_counts;
+    List<int64>:dist_syms;
+    int64:nlit;
+    int64:ndist;
+    int64:ncode;
+    List<int64>:cl_counts;
+    List<int64>:cl_syms;
+    List<uint8>:lens;
+    int64:filled;
+    int64:prev;
+};
+
+// Phases: 0 block header, 1 stored header, 2 stored data, 3 dynamic
+// counts, 4 dynamic code-length lengths, 5 dynamic code lengths, 6 Huffman
+// data, 7 finished.
+
+pub func:inflater_new = Inflater() {
+    pass (relay inflater_new_cap(raw default_cap()));
+};
+
+pub func:inflater_new_cap = Inflater(int64:cap) {
+    List<uint8>:data = raw list_init::<uint8>(64i64);
+    List<int64>:lit_counts = raw list_init::<int64>(16i64);
+    List<int64>:lit_syms = raw list_init::<int64>(288i64);
+    List<int64>:dist_counts = raw list_init::<int64>(16i64);
+    List<int64>:dist_syms = raw list_init::<int64>(32i64);
+    List<int64>:cl_counts = raw list_init::<int64>(16i64);
+    List<int64>:cl_syms = raw list_init::<int64>(19i64);
+    List<uint8>:lens = raw list_init::<uint8>(316i64);
+    int64:i = 0i64;
+    while (i < 316i64) decreases 316i64 - i {
+        drop list_push(@lens, 0u8);
+        i = i + 1i64;
+    }
+    pass Inflater{
+        data: move(data), pos: 0i64, bit: 0i64,
+        finished: false, final_seen: false, cap: cap,
+        phase: 0i64, bfinal: false, stored_left: 0i64,
+        lit_counts: move(lit_counts), lit_syms: move(lit_syms),
+        dist_counts: move(dist_counts), dist_syms: move(dist_syms),
+        nlit: 0i64, ndist: 0i64, ncode: 0i64,
+        cl_counts: move(cl_counts), cl_syms: move(cl_syms),
+        lens: move(lens), filled: 0i64, prev: 0i64 - 1i64
+    };
+};
+
+pub func:inflater_feed = bool(Inflater->:inf, string:piece, bool:final, List<uint8>->:out) {
+    if (inf.finished) { pass true; }
+    int64:i = 0i64;
+    while (i < piece.len) decreases piece.len - i {
+        drop list_push(@(inf.data), piece.ptr[i]);
+        i = i + 1i64;
+    }
+    if (final) { inf.final_seen = true; }
+    relay inflater_run(inf, out);
+    pass inf.finished;
+};
+
+pub func:inflater_used = int64(Inflater->:inf) never fails {
+    if (inf.bit == 0i64) { pass inf.pos; }
+    pass (inf.pos + 1i64);
+};
+
+func:inflater_run = NIL(Inflater->:inf, List<uint8>->:out) {
+    // Each trip decodes one unit. Running out of input is a normal stop.
+    while (!inf.finished) unbounded {
+        Result<NIL>:step = inflater_step(inf, out);
+        if (step.is_error) {
+            if (step.err == NeedMore) { pass NIL; }
+            if (step.err == Truncated) { fail Truncated; }
+            if (step.err == BadDeflate) { fail BadDeflate; }
+            fail E9;
+        }
+    }
+    pass NIL;
+};
+
+// One unit of decoding, with the bit position checkpointed: a unit that
+// runs out of input leaves the position exactly where it started, so the
+// next feed decodes that unit again from its first bit.
+func:inflater_step = NIL(Inflater->:inf, List<uint8>->:out) {
+    int64:sp = inf.pos;
+    int64:sb = inf.bit;
+    Result<NIL>:step = inflater_unit(inf, out);
+    if (step.is_error) {
+        if (step.err == NeedMore) {
+            inf.pos = sp;
+            inf.bit = sb;
+            fail NeedMore;
+        }
+        if (step.err == Truncated) { fail Truncated; }
+        if (step.err == BadDeflate) { fail BadDeflate; }
+        fail E9;
+    }
+    pass NIL;
+};
+
+func:inflater_unit = NIL(Inflater->:inf, List<uint8>->:out) {
+    if (inf.phase == 0i64) { relay inf_step_head(inf); }
+    else if (inf.phase == 1i64) { relay inf_step_stored_head(inf); }
+    else if (inf.phase == 2i64) { relay inf_step_stored(inf, out); }
+    else if (inf.phase == 3i64) { relay inf_step_dyn_counts(inf); }
+    else if (inf.phase == 4i64) { relay inf_step_dyn_cllens(inf); }
+    else if (inf.phase == 5i64) { relay inf_step_dyn_lens(inf); }
+    else if (inf.phase == 6i64) { relay inf_step_codes(inf, out); }
+    else { fail BadDeflate; }
+    pass NIL;
+};
+
+func:inf_read_bit = uint8(Inflater->:inf) {
+    if (inf.pos >= inf.data.count) {
+        if (inf.final_seen) { fail Truncated; }
+        fail NeedMore;
+    }
+    uint8:cur = inf.data[inf.pos];
+    uint8:shift = inf.bit =>! uint8;
+    uint8:one = (cur >> shift) & 1u8;
+    inf.bit = inf.bit + 1i64;
+    if (inf.bit == 8i64) {
+        inf.bit = 0i64;
+        inf.pos = inf.pos + 1i64;
+    }
+    pass one;
+};
+
+func:inf_read_bits = int64(Inflater->:inf, int64:count) {
+    int64:value = 0i64;
+    int64:i = 0i64;
+    while (i < count) decreases count - i {
+        int64:bit = (relay inf_read_bit(inf)) => int64;
+        value = value | (bit << i);
+        i = i + 1i64;
+    }
+    pass value;
+};
+
+// Only called with the reader on a byte boundary (stored blocks).
+func:inf_read_byte = uint8(Inflater->:inf) {
+    if (inf.pos >= inf.data.count) {
+        if (inf.final_seen) { fail Truncated; }
+        fail NeedMore;
+    }
+    uint8:v = inf.data[inf.pos];
+    inf.pos = inf.pos + 1i64;
+    pass v;
+};
+
+func:inf_decode_sym = int64(Inflater->:inf, List<int64>->:counts, List<int64>->:symbols) {
+    int64:code = 0i64;
+    int64:first = 0i64;
+    int64:index = 0i64;
+    int64:len = 1i64;
+    while (len <= 15i64) decreases 16i64 - len {
+        int64:bit = (relay inf_read_bit(inf)) => int64;
+        code = (code << 1i64) | bit;
+        int64:count = (<-counts)[len];
+        if ((code - first) < count) {
+            pass (<-symbols)[index + (code - first)];
+        }
+        index = index + count;
+        first = (first + count) << 1i64;
+        len = len + 1i64;
+    }
+    fail BadDeflate;
+};
+
+func:inf_block_end = NIL(Inflater->:inf) never fails {
+    if (inf.bfinal) {
+        inf.finished = true;
+        inf.phase = 7i64;
+    } else {
+        inf.phase = 0i64;
+    }
+    pass NIL;
+};
+
+// Build the current block's tables into the Inflater, with the same
+// incomplete-code rule inflate_huff applies.
+func:inf_build_tables = NIL(Inflater->:inf, List<uint8>->:lit, List<uint8>->:dist) {
+    List<int64>:lit_used = raw list_init::<int64>(1i64);
+    List<int64>:dist_used = raw list_init::<int64>(1i64);
+    int64:lit_left = relay build_tree(lit, lit.count, @(inf.lit_counts), @(inf.lit_syms), @lit_used);
+    if (lit_left > 0i64 && lit.count != (inf.lit_counts[0i64] + inf.lit_counts[1i64])) { fail BadDeflate; }
+    int64:dist_left = relay build_tree(dist, dist.count, @(inf.dist_counts), @(inf.dist_syms), @dist_used);
+    if (dist_left > 0i64 && dist.count != (inf.dist_counts[0i64] + inf.dist_counts[1i64])) { fail BadDeflate; }
+    pass NIL;
+};
+
+func:inf_step_head = NIL(Inflater->:inf) {
+    uint8:final = relay inf_read_bit(inf);
+    uint8:t0 = relay inf_read_bit(inf);
+    uint8:t1 = relay inf_read_bit(inf);
+    int64:kind = (t0 => int64) | ((t1 => int64) << 1i64);
+    inf.bfinal = final != 0u8;
+    if (kind == 0i64) {
+        inf.phase = 1i64;
+    } else if (kind == 1i64) {
+        List<uint8>:lit = raw list_init::<uint8>(288i64);
+        List<uint8>:dist = raw list_init::<uint8>(32i64);
+        drop fill_fixed(@lit, @dist);
+        relay inf_build_tables(inf, @lit, @dist);
+        inf.phase = 6i64;
+    } else if (kind == 2i64) {
+        inf.phase = 3i64;
+    } else {
+        fail BadDeflate;
+    }
+    pass NIL;
+};
+
+func:inf_step_stored_head = NIL(Inflater->:inf) {
+    if (inf.bit != 0i64) {
+        inf.bit = 0i64;
+        inf.pos = inf.pos + 1i64;
+    }
+    int64:lo = (relay inf_read_byte(inf)) => int64;
+    int64:hi = (relay inf_read_byte(inf)) => int64;
+    int64:len = lo | (hi << 8i64);
+    int64:nlo = (relay inf_read_byte(inf)) => int64;
+    int64:nhi = (relay inf_read_byte(inf)) => int64;
+    int64:nlen = nlo | (nhi << 8i64);
+    if ((len ^ nlen) != 65535i64) { fail BadDeflate; }
+    inf.stored_left = len;
+    inf.phase = 2i64;
+    pass NIL;
+};
+
+func:inf_step_stored = NIL(Inflater->:inf, List<uint8>->:out) {
+    if (inf.stored_left == 0i64) {
+        drop inf_block_end(inf);
+        pass NIL;
+    }
+    int64:avail = inf.data.count - inf.pos;
+    if (avail <= 0i64) {
+        if (inf.final_seen) { fail Truncated; }
+        fail NeedMore;
+    }
+    int64:n = inf.stored_left;
+    if (avail < n) { n = avail; }
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        if (out.count >= inf.cap) { fail BadDeflate; }
+        drop list_push(out, inf.data[inf.pos]);
+        inf.pos = inf.pos + 1i64;
+        i = i + 1i64;
+    }
+    inf.stored_left = inf.stored_left - n;
+    if (inf.stored_left == 0i64) { drop inf_block_end(inf); }
+    pass NIL;
+};
+
+func:inf_step_dyn_counts = NIL(Inflater->:inf) {
+    int64:nlit = (relay inf_read_bits(inf, 5i64)) + 257i64;
+    int64:ndist = (relay inf_read_bits(inf, 5i64)) + 1i64;
+    int64:ncode = (relay inf_read_bits(inf, 4i64)) + 4i64;
+    if (nlit > 286i64 || ndist > 30i64) { fail BadDeflate; }
+    inf.nlit = nlit;
+    inf.ndist = ndist;
+    inf.ncode = ncode;
+    inf.phase = 4i64;
+    pass NIL;
+};
+
+func:inf_step_dyn_cllens = NIL(Inflater->:inf) {
+    List<uint8>:clen = raw list_init::<uint8>(19i64);
+    int64:i = 0i64;
+    while (i < 19i64) decreases 19i64 - i {
+        drop list_push(@clen, 0u8);
+        i = i + 1i64;
+    }
+    i = 0i64;
+    while (i < inf.ncode) decreases inf.ncode - i {
+        int64:slot = raw order_at(i);
+        clen[slot] = (relay inf_read_bits(inf, 3i64)) =>! uint8;
+        i = i + 1i64;
+    }
+    List<int64>:cused = raw list_init::<int64>(1i64);
+    int64:cl_left = relay build_tree(@clen, 19i64, @(inf.cl_counts), @(inf.cl_syms), @cused);
+    if (cl_left != 0i64) { fail BadDeflate; }
+    inf.filled = 0i64;
+    inf.prev = 0i64 - 1i64;
+    inf.phase = 5i64;
+    pass NIL;
+};
+
+func:inf_step_dyn_lens = NIL(Inflater->:inf) {
+    int64:total = inf.nlit + inf.ndist;
+    int64:sym = relay inf_decode_sym(inf, @(inf.cl_counts), @(inf.cl_syms));
+    if (sym <= 15i64) {
+        inf.lens[inf.filled] = sym =>! uint8;
+        inf.prev = sym;
+        inf.filled = inf.filled + 1i64;
+    } else if (sym == 16i64) {
+        if (inf.prev < 0i64) { fail BadDeflate; }
+        int64:rep = 3i64 + (relay inf_read_bits(inf, 2i64));
+        if (inf.filled + rep > total) { fail BadDeflate; }
+        int64:k = 0i64;
+        while (k < rep) decreases rep - k {
+            inf.lens[inf.filled] = inf.prev =>! uint8;
+            inf.filled = inf.filled + 1i64;
+            k = k + 1i64;
+        }
+    } else if (sym == 17i64) {
+        int64:rep = 3i64 + (relay inf_read_bits(inf, 3i64));
+        if (inf.filled + rep > total) { fail BadDeflate; }
+        int64:k = 0i64;
+        while (k < rep) decreases rep - k {
+            inf.lens[inf.filled] = 0u8;
+            inf.filled = inf.filled + 1i64;
+            k = k + 1i64;
+        }
+        inf.prev = 0i64;
+    } else if (sym == 18i64) {
+        int64:rep = 11i64 + (relay inf_read_bits(inf, 7i64));
+        if (inf.filled + rep > total) { fail BadDeflate; }
+        int64:k = 0i64;
+        while (k < rep) decreases rep - k {
+            inf.lens[inf.filled] = 0u8;
+            inf.filled = inf.filled + 1i64;
+            k = k + 1i64;
+        }
+        inf.prev = 0i64;
+    } else {
+        fail BadDeflate;
+    }
+    if (inf.filled == total) {
+        List<uint8>:lit = raw list_init::<uint8>(inf.nlit);
+        List<uint8>:dist = raw list_init::<uint8>(inf.ndist);
+        int64:i = 0i64;
+        while (i < inf.nlit) decreases inf.nlit - i {
+            drop list_push(@lit, inf.lens[i]);
+            i = i + 1i64;
+        }
+        i = 0i64;
+        while (i < inf.ndist) decreases inf.ndist - i {
+            drop list_push(@dist, inf.lens[inf.nlit + i]);
+            i = i + 1i64;
+        }
+        if (lit[256i64] == 0u8) { fail BadDeflate; }
+        relay inf_build_tables(inf, @lit, @dist);
+        inf.phase = 6i64;
+    }
+    pass NIL;
+};
+
+func:inf_step_codes = NIL(Inflater->:inf, List<uint8>->:out) {
+    int64:sym = relay inf_decode_sym(inf, @(inf.lit_counts), @(inf.lit_syms));
+    if (sym < 256i64) {
+        if (out.count >= inf.cap) { fail BadDeflate; }
+        drop list_push(out, sym =>! uint8);
+    } else if (sym == 256i64) {
+        drop inf_block_end(inf);
+    } else {
+        if (sym > 285i64) { fail BadDeflate; }
+        int64:len = (raw len_base(sym)) + (relay inf_read_bits(inf, raw len_extra(sym)));
+        int64:dsym = relay inf_decode_sym(inf, @(inf.dist_counts), @(inf.dist_syms));
+        if (dsym > 29i64) { fail BadDeflate; }
+        int64:dist = (dist_base(dsym) ?! E9) + (relay inf_read_bits(inf, dist_extra(dsym) ?! E9));
+        relay copy_match(out, dist, len, inf.cap);
+    }
+    pass NIL;
+};
+
+// Chunked inflate, expressed on the incremental decoder: the pieces are
+// fed in order and the decoder resumes where the last piece stopped. The
+// finished bytes match one-shot inflate of the whole input. A stream that
+// ends early ignores later bytes, which is also what one-shot inflate
+// does. One difference from the old reparsing chunk decoder: on a refusal
+// the output list holds the bytes decoded before the fault, exactly as
+// one-shot inflate leaves it.
+
+pub func:inflate_chunked = NIL(string:data, int64:chunk, List<uint8>->:out) {
+    relay inflate_chunked_cap(data, chunk, out, raw default_cap());
+    pass NIL;
+};
+
+pub func:inflate_chunked_cap = NIL(string:data, int64:chunk, List<uint8>->:out, int64:cap) {
+    if (chunk < 1i64) { fail BadDeflate; }
+    Inflater:inf = relay inflater_new_cap(cap);
+    int64:at = 0i64;
+    bool:done = false;
+    // Each trip feeds one piece. The last piece is fed as final, so a
+    // stream that runs out early fails Truncated inside the feed.
+    while (!done) unbounded {
+        int64:stop = at + chunk;
+        if (stop > data.len) { stop = data.len; }
+        string:piece = slice_bytes(data, at, stop) ?! E9;
+        bool:last = stop >= data.len;
+        bool:fin = relay inflater_feed(@inf, piece, last, out);
+        at = stop;
+        if (fin) { done = true; }
+    }
+    pass NIL;
+};

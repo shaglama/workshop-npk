@@ -1,0 +1,10 @@
+started: 2026-12-12 18:55:44 EST
+npkc: /home/randy/Workspace/GROK_BUILD/.tools/bin/npkc
+llc: /home/randy/.local/bin/llc
+Ubuntu LLVM version 20.1.8
+  Optimized build.
+runtime: /home/randy/Workspace/GROK_BUILD/.tools/lib/npkrt.o
+zlib reference: /home/randy/Workspace/GROK_BUILD/.tools/zlib_ref
+
+=== /home/randy/Workspace/GROK_BUILD/.tools/bin/npkbuild deflate.npk deflate ===
+npkbuild_exit=0

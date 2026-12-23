@@ -1,0 +1,131 @@
+mod:inctest;
+use "../nio.npk".*;
+use "../inflate.npk".*;
+
+// inctest FILE PIECESIZE -- feed FILE to the incremental inflater in
+// pieces of PIECESIZE bytes (the last piece final) and write the
+// plaintext to stdout. Exit 0 finished, 4 refused, 5 truncated,
+// 6 = feed reported unfinished after the final piece (a decoder bug).
+
+error:E9;
+
+func:parse_pos = int64(string:s) {
+    int64:v = 0i64;
+    int64:i = 0i64;
+    if (s.len == 0i64) { fail E9; }
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        if (c < 48u8 || c > 57u8) { fail E9; }
+        v = (v * 10i64) + ((c - 48u8) => int64);
+        i = i + 1i64;
+    }
+    pass v;
+};
+
+func:slice_str = string(string:data, int64:start, int64:stop) {
+    buffer:blob = buffer_new(stop - start);
+    int64:i = 0i64;
+    while (i < blob.len) decreases blob.len - i {
+        blob[i] = data.ptr[start + i];
+        i = i + 1i64;
+    }
+    pass (string_concat(string_from_bytes(blob.ptr, blob.len), ""));
+};
+
+func:bytes_of = string(List<uint8>->:out) {
+    buffer:blob = buffer_new(out.count);
+    int64:i = 0i64;
+    while (i < out.count) decreases out.count - i {
+        blob[i] = (<-out)[i];
+        i = i + 1i64;
+    }
+    pass (string_concat(string_from_bytes(blob.ptr, blob.len), ""));
+};
+
+func:main = int32(cstring[]:argv) {
+    NioW:out = raw nio_stdout();
+    NioW:err = raw nio_stderr();
+
+    if (argv.len != 3i64) {
+        nio_line(@err, "usage: inctest FILE PIECESIZE") ?| NIL;
+        nio_end(@err) ?| NIL;
+        exit 2i32;
+    }
+
+    string:path = string_from_bytes(argv[1i64].ptr, argv[1i64].len);
+    string:psz_s = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+    int64:psz = parse_pos(psz_s) ?! E9;
+    if (psz < 1i64) {
+        nio_line(@err, "piece size must be positive") ?| NIL;
+        nio_end(@err) ?| NIL;
+        exit 2i32;
+    }
+    cstring:in_c = to_cstring(path) ?! E9;
+    Result<string>:got = read_file(in_c);
+    if (got.is_error) {
+        nio_line(@err, "could not read the file") ?| NIL;
+        nio_end(@err) ?| NIL;
+        exit 3i32;
+    }
+    string:data = move(got.value);
+
+    Inflater:inf = inflater_new() ?! E9;
+    List<uint8>:bytes = raw list_init::<uint8>(64i64);
+    int64:at = 0i64;
+    bool:fin = false;
+    bool:failed = false;
+    int64:fail_code = 0i64;
+    // Each trip feeds one piece. A refusal stops the loop and is reported.
+    while (!fin && !failed) unbounded {
+        int64:stop = at + psz;
+        if (stop > data.len) { stop = data.len; }
+        string:piece = slice_str(data, at, stop) ?! E9;
+        bool:last = stop >= data.len;
+        Result<bool>:r = inflater_feed(@inf, piece, last, @bytes);
+        if (r.is_error) {
+            failed = true;
+            if (r.err == Truncated) { fail_code = 5i64; }
+            else { fail_code = 4i64; }
+        } else {
+            fin = r.value;
+            at = stop;
+            if (!fin && last) { fail_code = 6i64; failed = true; }
+        }
+    }
+    if (failed) {
+        nio_end(@out) ?| NIL;
+        nio_end(@err) ?| NIL;
+        exit (fail_code =>! int32);
+    }
+    string:payload = bytes_of(@bytes) ?! E9;
+    nio_put(@out, payload) ?! E9;
+    nio_end(@out) ?! E9;
+    nio_end(@err) ?| NIL;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)                { exit 9i32; },
+        (inflate.E9)        { exit 9i32; },
+        (inflate.NeedMore)  { exit 5i32; },
+        (BadDeflate)        { exit 4i32; },
+        (Truncated)         { exit 5i32; },
+        (RequiresViolated)  { exit 42i32; },
+        (LimitViolated)     { exit 90i32; },
+        (IntOverflow)       { exit 91i32; },
+        (OutOfBounds)       { exit 92i32; },
+        (DecreasesViolated) { exit 93i32; },
+        (HeapOom)           { exit 94i32; },
+        (HeapBadRequest)    { exit 95i32; },
+        (Unreachable)       { exit 96i32; },
+        (WildLeak)          { exit 97i32; },
+        (StackExhausted)    { exit 98i32; },
+        (MachineFault)      { exit 99i32; },
+        (ShiftRange)        { exit 100i32; },
+        (DivByZero)         { exit 101i32; },
+        (DivOverflow)       { exit 102i32; },
+        (*)                 { exit 103i32; }
+    }
+    exit 103i32;
+};
